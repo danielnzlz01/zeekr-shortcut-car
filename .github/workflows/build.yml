@@ -2,10 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -13,6 +10,8 @@ permissions:
 
 jobs:
   build:
+    # sync-upstream.yml already runs unit tests, builds the APK, and publishes the release in one run
+    if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
 
     steps:
