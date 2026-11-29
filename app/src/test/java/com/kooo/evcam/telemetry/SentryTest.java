@@ -44,12 +44,12 @@ public class SentryTest {
     }
 
     @Test
-    public void decisionsStillSeeOnlyOffOnArmed() {
+    public void decisionsTreatAlertAndAlarmAsArmed() {
         assertEquals(Integer.valueOf(0), Sentry.forDecisions(0));
         assertEquals(Integer.valueOf(1), Sentry.forDecisions(1));
         assertEquals(Integer.valueOf(2), Sentry.forDecisions(2));
-        assertNull("警戒照旧算读不到", Sentry.forDecisions(Sentry.ALERT));
-        assertNull("报警照旧算读不到", Sentry.forDecisions(Sentry.ALARM));
+        assertEquals(Integer.valueOf(Sentry.ARMED), Sentry.forDecisions(Sentry.ALERT));
+        assertEquals(Integer.valueOf(Sentry.ARMED), Sentry.forDecisions(Sentry.ALARM));
         assertNull(Sentry.forDecisions(null));
     }
 
@@ -70,8 +70,7 @@ public class SentryTest {
     }
 
     /**
-     * 第一步的界线：主代码里直接读哨兵读数的地方只有这几处（显示、记录），做判断的地方都经 {@link Sentry#forDecisions}。
-     * 新加一处读它的，要先想清楚是显示还是判断，再加进这里。
+     * 主代码里直接读哨兵原值（0–4）的地方只有显示、记录和哨兵提醒触发判断，其余做判断的地方经 {@link Sentry#forDecisions}。
      */
     @Test
     public void decisionsGoThroughOnePlace() throws IOException {
@@ -92,6 +91,7 @@ public class SentryTest {
             }
         }
         List<String> shown = Arrays.asList(
+                "alarm/SentryAlerts.java",               // 哨兵提醒需要识别 3（警戒）和 4（报警）触发推送
                 "telemetry/VehicleStateMapper.java",     // 快照：信息条、设置里那一行照实显示
                 "zeekr/DiagnosticsCollector.java",       // 诊断报告
                 "screen/ScreenState.java",               // 遥控挪车那一段只记录
