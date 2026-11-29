@@ -1838,12 +1838,17 @@ public class AppConfig {
      * 检查更新时接不接收 Alpha 版（项目所有者 2026-10-23）。默认不接收：alpha 是开发过程里发的，没验证过。
      * 只在「接收 Beta 版」也开着时算数（update.UpdateFlow）—— 一档比一档新，要 Alpha 先得要 Beta。
      */
+    private static final String KEY_FORK_UPDATE_ALPHA = "fork_update_include_alpha";
+
     public boolean isUpdateAlphaEnabled() {
-        return prefs.getBoolean(KEY_UPDATE_ALPHA, false);
+        return prefs.getBoolean(KEY_FORK_UPDATE_ALPHA, true);
     }
 
     public void setUpdateAlphaEnabled(boolean enabled) {
-        prefs.edit().putBoolean(KEY_UPDATE_ALPHA, enabled).apply();
+        prefs.edit()
+                .putBoolean(KEY_UPDATE_ALPHA, enabled)
+                .putBoolean(KEY_FORK_UPDATE_ALPHA, enabled)
+                .apply();
     }
 
     /** 录制时减少装饰性动效（编码器在用 GPU，界面不跟它抢）。默认关（项目所有者 2026-10-23；原来默认开）。 */

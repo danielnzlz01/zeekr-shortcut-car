@@ -17,8 +17,8 @@ import os
 import re
 import sys
 
-APP_NAME = "Zeekr Shortcut (Car Version)"
-REPO = "https://github.com/dts88/zeekr-shortcut-car"
+APP_NAME = "Zeekr Shortcut (Modified Fork)"
+REPO = "https://github.com/danielnzlz01/zeekr-shortcut-car"
 
 
 def changelog_section(version):
@@ -67,26 +67,13 @@ def main():
             out.append(promote_headings(section))
             out.append("")
     else:
-        out.append("Download the `.apk` below and sideload it through App Lab.")
+        out.append("Download the `.apk` below (or use **Settings \u2192 Updates & about \u2192 Check** directly on the head unit).")
         out.append("")
         if section:
             out.append("## What changed")
             out.append("")
             out.append(section)
             out.append("")
-
-    out.append("## Getting started")
-    out.append("")
-    out.append("First time? See [First install](" + REPO + "/wiki/First-install) on the wiki; the "
-               "app's first-time setup takes you through the rest. A USB drive on the USB-A port is "
-               "recommended: the Type-C port loses power after you leave the car.")
-    out.append("")
-    out.append("Something wrong? Restart the app. If it keeps happening, open an [issue](" + REPO
-               + "/issues) and describe what happened. A diagnostics report from "
-               "**Settings \u2192 General \u2192 Diagnostics** helps the most, but it includes your "
-               "settings, so please don't post it in public: send it to dts88 by private message in "
-               "the owners' group chat.")
-    out.append("")
 
     out.append("## Safety")
     out.append("")
@@ -97,17 +84,16 @@ def main():
     out.append("- It does not replace the factory dash cam, reversing camera or blind-spot monitor.")
     out.append("- Do not operate it while driving, and do not judge distances or obstacles from "
                "its picture.")
-    if not stable:
-        out.append("- It competes with the head unit for resources and **may** affect factory "
-                   "features; stop using it and uninstall if anything behaves oddly.")
     out.append("- Recordings on the USB drive are not encrypted and can contain faces and plate "
                "numbers. Follow your local law.")
     out.append("")
 
     out.append("## Credits")
     out.append("")
-    out.append("Released under **GPL-3.0**, based on "
-               "[EVCam](https://github.com/suyunkai/EVCam) by suyunkai.")
+    out.append("Released under **GPL-3.0**. Based on "
+               "[Zeekr Shortcut](https://github.com/dts88/zeekr-shortcut-car) by dts88 and "
+               "[EVCam](https://github.com/suyunkai/EVCam) by suyunkai. "
+               "ntfy alerts designed by [Fab (Fabbbrrr)](https://github.com/Fabbbrrr).")
     out.append("")
     sys.stdout.write("\n".join(out) + "\n")
 

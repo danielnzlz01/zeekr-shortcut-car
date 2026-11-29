@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.23.1-alpha] - 2026-11-29
+
+- Sentry alerts (ntfy): enabled live Sentry warning (3) and alarm (4) triggers and kept dark-screen recording active during triggers.
+- Updates: Check for updates now tracks danielnzlz01/zeekr-shortcut-car releases (including Alpha builds by default).
+
 ## [4.23.0-alpha] - 2026-11-29
 
 - Floating button: when not recording, a shown speed limit has a full red ring, like a road sign; waiting for cameras keeps the gray ring.

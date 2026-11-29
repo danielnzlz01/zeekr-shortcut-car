@@ -1,0 +1,195 @@
+name: Sync Upstream & Release APK
+
+on:
+  schedule:
+    # Check dts88/zeekr-shortcut-car every 4 hours for new v* release tags
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-release
+  cancel-in-progress: false
+
+jobs:
+  sync-and-release:
+    if: github.repository_owner == 'danielnzlz01'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check upstream dts88/zeekr-shortcut-car for newer release tag
+        id: check
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/dts88/zeekr-shortcut-car.git || true
+          git fetch upstream main --tags --force
+
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          def split_core(v):
+              s = v.strip().lstrip("vV").split("+", 1)[0]
+              return s.split("-", 1) if "-" in s else [s, ""]
+
+          def nums(core):
+              if not core:
+                  return []
+              out = []
+              for p in core.split("."):
+                  if not p.strip().isdigit():
+                      return []
+                  out.append(int(p.strip()))
+              return out
+
+          def cmp_ver(a, b):
+              ca, cb = split_core(a), split_core(b)
+              na, nb = nums(ca[0]), nums(cb[0])
+              if not na or not nb:
+                  return 0
+              n = max(len(na), len(nb))
+              for i in range(n):
+                  xa = na[i] if i < len(na) else 0
+                  xb = nb[i] if i < len(nb) else 0
+                  if xa != xb:
+                      return -1 if xa < xb else 1
+              pa, pb = bool(ca[1]), bool(cb[1])
+              if pa != pb:
+                  return -1 if pa else 1
+              return -1 if ca[1] < cb[1] else (1 if ca[1] > cb[1] else 0)
+
+          gradle = open("app/build.gradle.kts", encoding="utf-8").read()
+          cur_ver = re.search(r'versionName\s*=\s*"([^"]+)"', gradle).group(1)
+          cur_vc = int(re.search(r'versionCode\s*=\s*(\d+)', gradle).group(1))
+
+          raw_tags = subprocess.check_output(
+              ["git", "ls-remote", "--tags", "--refs", "upstream", "refs/tags/v*"],
+              text=True,
+          ).splitlines()
+          tags = [line.split("refs/tags/", 1)[1].strip() for line in raw_tags if "refs/tags/" in line]
+          tags = [t for t in tags if nums(split_core(t)[0])]
+
+          best = None
+          for t in tags:
+              if best is None or cmp_ver(t, best) > 0:
+                  best = t
+
+          gh_out = os.environ["GITHUB_OUTPUT"]
+          with open(gh_out, "a", encoding="utf-8") as f:
+              if best and cmp_ver(best, cur_ver) > 0:
+                  print(f"Found newer upstream tag {best} (current fork versionName={cur_ver}, versionCode={cur_vc})")
+                  f.write("has_update=true\n")
+                  f.write(f"tag={best}\n")
+                  f.write(f"version={best.lstrip('vV')}\n")
+                  f.write(f"prev_vc={cur_vc}\n")
+              else:
+                  print(f"Up to date: upstream best={best}, fork current={cur_ver}")
+                  f.write("has_update=false\n")
+          PY
+
+      - name: Merge upstream tag & preserve fork settings
+        if: steps.check.outputs.has_update == 'true'
+        env:
+          UPSTREAM_TAG: ${{ steps.check.outputs.tag }}
+          TARGET_VER: ${{ steps.check.outputs.version }}
+          PREV_VC: ${{ steps.check.outputs.prev_vc }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git merge --no-edit -X ours "refs/tags/${UPSTREAM_TAG}"
+
+          UPSTREAM_GRADLE=$(git show "refs/tags/${UPSTREAM_TAG}:app/build.gradle.kts")
+          UPSTREAM_VC=$(echo "$UPSTREAM_GRADLE" | grep -E 'versionCode[[:space:]]*=' | head -1 | grep -oE '[0-9]+')
+          NEXT_VC=$(( PREV_VC + 1 ))
+          if [ "${UPSTREAM_VC:-0}" -gt "$NEXT_VC" ]; then
+            NEXT_VC="$UPSTREAM_VC"
+          fi
+
+          python3 - "$TARGET_VER" "$NEXT_VC" <<'PY'
+          import re, sys
+          ver, vc = sys.argv[1], sys.argv[2]
+
+          p = "app/build.gradle.kts"
+          s = open(p, encoding="utf-8").read()
+          s = re.sub(r'(versionCode\s*=\s*)\d+', rf'\g<1>{vc}', s, count=1)
+          s = re.sub(r'(versionName\s*=\s*)"[^"]+"', rf'\g<1>"{ver}"', s, count=1)
+          open(p, "w", encoding="utf-8").write(s)
+
+          gh_rel = "app/src/main/java/com/kooo/evcam/update/GithubReleases.java"
+          g = open(gh_rel, encoding="utf-8").read()
+          g = re.sub(r'OWNER\s*=\s*"[^"]+"', 'OWNER = "danielnzlz01"', g, count=1)
+          open(gh_rel, "w", encoding="utf-8").write(g)
+
+          b_yml = ".github/workflows/build.yml"
+          b = open(b_yml, encoding="utf-8").read()
+          b = re.sub(r'draft:\s*true', 'draft: false', b)
+          open(b_yml, "w", encoding="utf-8").write(b)
+          PY
+
+          if ! git diff --quiet; then
+            git add -A
+            git commit -m "chore(sync): merge upstream ${UPSTREAM_TAG} into fork (versionCode=${NEXT_VC})"
+          fi
+
+      - name: Set up JDK 17
+        if: steps.check.outputs.has_update == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        if: steps.check.outputs.has_update == 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Set up Gradle
+        if: steps.check.outputs.has_update == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests & build signed release APK
+        if: steps.check.outputs.has_update == 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest assembleRelease --stacktrace
+
+      - name: Prepare APK & push synced main + tag
+        if: steps.check.outputs.has_update == 'true'
+        id: apk
+        env:
+          UPSTREAM_TAG: ${{ steps.check.outputs.tag }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          SRC=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          OUT="ZeekrShortcut-${VERSION}-${SHORT_SHA}.apk"
+          cp "$SRC" "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+
+          python3 .github/scripts/release_notes.py "${VERSION}" > RELEASE_NOTES.md
+
+          git tag -f "${UPSTREAM_TAG}" HEAD
+          git push origin main
+          git push origin "refs/tags/${UPSTREAM_TAG}" --force
+
+      - name: Publish fork GitHub Release
+        if: steps.check.outputs.has_update == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.check.outputs.tag }}
+          name: ${{ steps.check.outputs.version }}
+          files: ${{ steps.apk.outputs.path }}
+          prerelease: ${{ contains(steps.check.outputs.version, '-') }}
+          draft: false
+          body_path: RELEASE_NOTES.md

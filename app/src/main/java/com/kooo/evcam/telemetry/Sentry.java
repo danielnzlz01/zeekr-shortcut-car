@@ -33,10 +33,13 @@ public final class Sentry {
     }
 
     /**
-     * 做判断的地方看到的哨兵读数。第一步：警戒、报警照旧算读不到（null），判断和以前一模一样；读不到本来就照上一次真读到的算。
+     * 做判断的地方看到的哨兵读数：警戒（3）、报警（4）当成「布防着」（2），让熄屏持续录制在触发期间继续录。
      */
     public static Integer forDecisions(Integer reading) {
-        return reading != null && reading > ARMED ? null : reading;
+        if (reading == null) {
+            return null;
+        }
+        return reading == ALERT || reading == ALARM ? Integer.valueOf(ARMED) : reading;
     }
 
     /** 警戒或报警。 */

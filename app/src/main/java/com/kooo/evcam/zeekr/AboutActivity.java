@@ -81,9 +81,9 @@ public class AboutActivity extends AppCompatActivity {
     private String buildVersionLine() {
         try {
             String name = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return getString(R.string.app_name_full) + "  v" + name;
+            return getString(R.string.app_name_full) + "  v" + name + " (Modified Fork)";
         } catch (Exception e) {
-            return getString(R.string.app_name_full);
+            return getString(R.string.app_name_full) + " (Modified Fork)";
         }
     }
 
