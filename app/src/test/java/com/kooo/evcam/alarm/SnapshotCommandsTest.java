@@ -1,0 +1,154 @@
+/*
+ * Zeekr Shortcut - https://github.com/dts88/zeekr-shortcut-car
+ * Copyright (C) 2026 dts88
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Additional terms under GPL-3.0 section 7 apply to dts88's code; see NOTICE.md.
+ */
+
+package com.kooo.evcam.alarm;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import com.kooo.evcam.alarm.ntfy.NtfyRequest;
+
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+public class SnapshotCommandsTest {
+
+    private static final String TOPIC = "zeekrsc_" + "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY3zA5bC7d";
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    @Test
+    public void commandTopicAndAlertTagsMatchContract() {
+        String cmdTopic = NtfyRequest.commandTopic(TOPIC);
+        assertEquals(TOPIC + "-cmd", cmdTopic);
+        assertTrue(NtfyRequest.looksLikeTopic(cmdTopic));
+        assertEquals("https://ntfy.sh/" + TOPIC + "-cmd/json?since=now",
+                NtfyRequest.commandStreamUrl("", TOPIC));
+
+        String alarmUrl = NtfyRequest.photoUrl("", TOPIC, "Alert", "Body", "alert_1.jpg",
+                NtfyRequest.TAGS_ALARM, NtfyRequest.PRIORITY_MAX);
+        assertTrue(alarmUrl.contains("tags=car%2Cwarning%2Calarm"));
+        assertTrue(alarmUrl.contains("priority=5"));
+
+        String alertUrl = NtfyRequest.textUrl("", TOPIC, "Alert",
+                NtfyRequest.TAGS_ALERT, NtfyRequest.PRIORITY);
+        assertTrue(alertUrl.contains("tags=car%2Cwarning%2Calert"));
+    }
+
+    @Test
+    public void commandParserAcceptsFreshCommandsAndDropsStaleOnes() {
+        long now = 1_733_000_100L;
+        String ndjson = "{\"id\":\"abc\",\"time\":1733000095,\"event\":\"message\","
+                + "\"message\":\"{\\\"cmd\\\":\\\"snap\\\",\\\"reqId\\\":\\\"r_101\\\","
+                + "\\\"view\\\":\\\"front\\\",\\\"quality\\\":\\\"high\\\",\\\"ts\\\":1733000090}\"}";
+        SnapshotCommands.CommandSpec spec = SnapshotCommands.CommandSpec.parseNdjsonLine(ndjson, now);
+        assertNotNull(spec);
+        assertEquals(SnapshotCommands.CommandKind.SNAP, spec.kind);
+        assertEquals("r_101", spec.reqId);
+        assertEquals(SnapshotCommands.ViewMode.FRONT, spec.view);
+        assertEquals(SnapshotCommands.QualityTier.HIGH, spec.quality);
+
+        // Older than 60s -> ignored
+        assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine(ndjson, now + 65L));
+
+        // Keepalive line -> ignored
+        assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine("{\"event\":\"keepalive\",\"time\":1733000100}", now));
+
+        // Event command requires eventTimeSec
+        String badEvent = "{\"event\":\"message\",\"time\":1733000100,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"event\\\",\\\"reqId\\\":\\\"r_2\\\"}\"}";
+        assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine(badEvent, now));
+
+        String goodEvent = "{\"event\":\"message\",\"time\":1733000100,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"event\\\",\\\"reqId\\\":\\\"r_3\\\","
+                + "\\\"eventTimeSec\\\":1732990000,\\\"eventId\\\":\\\"ev99\\\"}\"}";
+        SnapshotCommands.CommandSpec evSpec = SnapshotCommands.CommandSpec.parseNdjsonLine(goodEvent, now);
+        assertNotNull(evSpec);
+        assertEquals(SnapshotCommands.CommandKind.EVENT, evSpec.kind);
+        assertEquals(1_732_990_000L, evSpec.eventTimeSec);
+        assertTrue(SnapshotCommands.replyTags(evSpec, false).contains("ev_ev99"));
+    }
+
+    @Test
+    public void rateLimiterEnforces15sCooldown40PerHourAnd10HighPerHour() {
+        SnapshotCommands.RateLimiter limiter = new SnapshotCommands.RateLimiter();
+        long t = 100_000L;
+
+        assertEquals(SnapshotCommands.RateLimiter.Decision.ALLOW,
+                limiter.evaluateAndAcquire("id_0", SnapshotCommands.QualityTier.HIGH, t));
+        assertEquals(SnapshotCommands.RateLimiter.Decision.DUPLICATE,
+                limiter.evaluateAndAcquire("id_0", SnapshotCommands.QualityTier.STANDARD, t + 20_000L));
+        assertEquals(SnapshotCommands.RateLimiter.Decision.COOLDOWN,
+                limiter.evaluateAndAcquire("id_early", SnapshotCommands.QualityTier.STANDARD, t + 14_000L));
+
+        for (int i = 1; i < 10; i++) {
+            t += 16_000L;
+            assertEquals(SnapshotCommands.RateLimiter.Decision.ALLOW,
+                    limiter.evaluateAndAcquire("high_" + i, SnapshotCommands.QualityTier.HIGH, t));
+        }
+        t += 16_000L;
+        assertEquals(SnapshotCommands.RateLimiter.Decision.HIGH_QUALITY_CAP,
+                limiter.evaluateAndAcquire("high_11", SnapshotCommands.QualityTier.HIGH, t));
+
+        for (int i = 10; i < 40; i++) {
+            t += 16_000L;
+            assertEquals(SnapshotCommands.RateLimiter.Decision.ALLOW,
+                    limiter.evaluateAndAcquire("std_" + i, SnapshotCommands.QualityTier.STANDARD, t));
+        }
+        t += 16_000L;
+        assertEquals(SnapshotCommands.RateLimiter.Decision.HOURLY_CAP,
+                limiter.evaluateAndAcquire("std_41", SnapshotCommands.QualityTier.STANDARD, t));
+
+        t += 3_600_000L;
+        assertEquals(SnapshotCommands.RateLimiter.Decision.ALLOW,
+                limiter.evaluateAndAcquire("after_hour", SnapshotCommands.QualityTier.HIGH, t));
+    }
+
+    @Test
+    public void captureCacheExpiresAfter15MinutesAndUsbLookupFindsClosestSurroundPhoto() throws Exception {
+        File dir = tmp.newFolder("photos");
+        long baseEpochSec = 1_733_000_000L;
+        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT)
+                .format(new Date(baseEpochSec * 1000L));
+        File surroundFile = new File(dir, stamp + "_surround.jpg");
+        try (FileOutputStream out = new FileOutputStream(surroundFile)) {
+            out.write(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9});
+        }
+
+        SnapshotCommands.LastCaptureCache cache = new SnapshotCommands.LastCaptureCache();
+        cache.record(surroundFile, 1_000L);
+        assertEquals(surroundFile, cache.getIfFresh(1_000L + 14 * 60_000L));
+        assertNull(cache.getIfFresh(1_000L + 16 * 60_000L));
+
+        File matched = SnapshotCommands.findEventPhotoOnUsb(dir, baseEpochSec + 4L);
+        assertEquals(surroundFile, matched);
+        assertNull(SnapshotCommands.findEventPhotoOnUsb(dir, baseEpochSec + 600L));
+    }
+
+    @Test
+    public void viewAndQualityMappingMatchesCarQuadrantOrderAndBudgets() {
+        assertEquals(0, SnapshotCommands.ViewMode.FRONT.laneIndex);
+        assertEquals(1, SnapshotCommands.ViewMode.REAR.laneIndex);
+        assertEquals(2, SnapshotCommands.ViewMode.LEFT.laneIndex);
+        assertEquals(3, SnapshotCommands.ViewMode.RIGHT.laneIndex);
+        assertEquals(-1, SnapshotCommands.ViewMode.ALL.laneIndex);
+
+        assertTrue(SnapshotCommands.QualityTier.QUICK.gridMaxBytes < SnapshotCommands.QualityTier.STANDARD.gridMaxBytes);
+        assertTrue(SnapshotCommands.QualityTier.STANDARD.gridMaxBytes < SnapshotCommands.QualityTier.HIGH.gridMaxBytes);
+        assertTrue(SnapshotCommands.QualityTier.HIGH.singleMaxBytes < SnapshotCommands.QualityTier.HIGH.gridMaxBytes);
+    }
+}

@@ -86,6 +86,16 @@ public interface AlertChannel {
     /** 发一张图：标题、说明。Send one picture with a title and a caption. */
     Result sendPhoto(String title, String caption, byte[] jpeg);
 
+    /** 发一张带自定义标签、文件名和优先级的图。 */
+    default Result sendPhoto(String title, String caption, byte[] jpeg, String tags, String filename, int priority) {
+        return sendPhoto(title, caption, jpeg);
+    }
+
     /** 没有图的时候只发一句话。Send one line when there is no picture. */
     Result sendText(String title, String text);
+
+    /** 发一句带自定义标签和优先级的文字。 */
+    default Result sendText(String title, String text, String tags, int priority) {
+        return sendText(title, text);
+    }
 }

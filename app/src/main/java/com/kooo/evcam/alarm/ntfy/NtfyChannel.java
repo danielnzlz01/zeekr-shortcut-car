@@ -71,19 +71,29 @@ public final class NtfyChannel implements AlertChannel {
 
     @Override
     public Result sendPhoto(String title, String caption, byte[] jpeg) {
+        return sendPhoto(title, caption, jpeg, NtfyRequest.TAGS, null, NtfyRequest.PRIORITY);
+    }
+
+    @Override
+    public Result sendPhoto(String title, String caption, byte[] jpeg, String tags, String filename, int priority) {
         Kind blocked = blockedReason();
         if (blocked != Kind.OK) {
             return Result.fail(blocked, 0, blocked.name());
         }
-        return NtfySender.sendPhoto(server, topic, title, caption, jpeg);
+        return NtfySender.sendPhoto(server, topic, title, caption, jpeg, tags, filename, priority);
     }
 
     @Override
     public Result sendText(String title, String text) {
+        return sendText(title, text, NtfyRequest.TAGS, NtfyRequest.PRIORITY);
+    }
+
+    @Override
+    public Result sendText(String title, String text, String tags, int priority) {
         Kind blocked = blockedReason();
         if (blocked != Kind.OK) {
             return Result.fail(blocked, 0, blocked.name());
         }
-        return NtfySender.sendText(server, topic, title, text);
+        return NtfySender.sendText(server, topic, title, text, tags, priority);
     }
 }
