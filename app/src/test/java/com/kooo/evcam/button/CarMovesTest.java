@@ -1563,4 +1563,25 @@ public class CarMovesTest {
         assertEquals(Float.valueOf(0f), car.floats.get(WINDOW_POS + "@" + shadeZone));
         assertEquals(2, car.writes.size());
     }
+
+    @Test
+    public void sunshadeFallsBackToDiscreteWhenFloatProducesNoMovement() {
+        FakeCar car = new FakeCar() {
+            @Override
+            public boolean writeFloat(int id, int zone, float value) {
+                writes.add(id + "@" + zone + "=" + value);
+                // Accepted by HAL, but float does not move this vehicle's shade
+                return true;
+            }
+        };
+        car.speed = 18.0f;
+        int shadeZone = Signal.SUNROOF_SHADE.zone;
+        car.floats.put(WINDOW_POS + "@" + shadeZone, 0f);
+        car.set(Signal.SUNROOF_SHADE.id, shadeZone, 0);
+
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(true)));
+        assertEquals(2, car.writes.size());
+        assertTrue(car.writes.get(0).startsWith(WINDOW_POS + "@" + shadeZone + "="));
+        assertTrue(car.writes.get(1).startsWith(Signal.SUNROOF_SHADE.id + "@" + shadeZone + "="));
+    }
 }

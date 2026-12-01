@@ -1066,7 +1066,7 @@ public final class CarMoves {
     /**
      * 天窗遮阳帘打开 / 关闭：车机本地通过 ECARX {@code IBcm.BCM_FUNC_WINDOW_POS}（0–100%，同四门车窗旋钮）
      * 或 {@link Signal#SUNROOF_SHADE}（{@code 0x20080100}，区域 {@code 0x8}）控制，不走远控 T-Box，因此行驶中（D 挡）
-     * 到了日落也能正常开关。
+     * 到了日落也能正常开关。若浮点写入受理后未见位置变化，自动降级尝试离散指令，避免 7X 等车型只认离散信号时静默无动作。
      */
     public static Job sunshade(boolean open) {
         return c -> {
@@ -1087,53 +1087,79 @@ public final class CarMoves {
                 return Result.DONE;
             }
 
-            boolean floatAccepted = false;
+            boolean anyAccepted = false;
+
+            // Step 1: Try continuous float position (BCM_FUNC_WINDOW_POS 0..100%)
             if (posId != null) {
                 String st = c.access.status(posId, zone);
                 if (st == null || active(st)) {
-                    floatAccepted = c.access.writeFloat(posId, zone, targetPos);
+                    boolean floatAccepted = c.access.writeFloat(posId, zone, targetPos);
                     c.note("writeFloat " + (floatAccepted ? "ok" : "refused"));
+                    if (floatAccepted) {
+                        anyAccepted = true;
+                        if (waitSunshadeMove(c, posId, zone, posBefore, rawBefore, targetPos)) {
+                            return Result.DONE;
+                        }
+                    }
                 } else {
                     c.note("pos status " + st);
                 }
             }
 
-            boolean discreteAccepted = false;
-            if (!floatAccepted) {
-                Integer cmdConst = c.function(open ? "WINDOW_OPEN" : "WINDOW_CLOSE", "IBcm");
-                int discreteVal = cmdConst != null ? cmdConst : (Signal.SUNROOF_SHADE.id + (open ? 1 : 2));
-                discreteAccepted = c.write(Signal.SUNROOF_SHADE.id, zone, discreteVal);
-                if (!discreteAccepted) {
-                    discreteAccepted = c.write(Signal.SUNROOF_SHADE.id, zone, open ? 1 : 0);
-                }
-            }
-
-            if (!floatAccepted && !discreteAccepted) {
-                return Result.UNAVAILABLE;
-            }
-
-            for (long n = BACK_MS / BACK_STEP_MS, waited = BACK_STEP_MS; n > 0; n--, waited += BACK_STEP_MS) {
-                c.sleeper.sleep(BACK_STEP_MS);
-                Float posNow = posId == null ? null : c.access.readFloat(posId, zone);
-                Integer rawNow = c.read(Signal.SUNROOF_SHADE.id, zone);
-                boolean posMoved = posNow != null && (Math.abs(posNow - targetPos) < 1.0f
-                        || (posBefore != null && Math.abs(posNow - posBefore) >= 1.0f));
-                boolean rawMoved = rawNow != null && rawBefore != null && !rawNow.equals(rawBefore);
-                if (posMoved || rawMoved) {
-                    c.note(String.format(Locale.US, "moving after %d ms (pos=%s raw=%s)",
-                            waited,
-                            posNow == null ? "?" : String.format(Locale.US, "%.1f", posNow),
-                            hex(rawNow)));
+            // Step 2: Fallback to discrete Signal.SUNROOF_SHADE (WINDOW_OPEN/CLOSE enum, then 1/0)
+            Integer cmdConst = c.function(open ? "WINDOW_OPEN" : "WINDOW_CLOSE", "IBcm");
+            int discreteVal = cmdConst != null ? cmdConst : (Signal.SUNROOF_SHADE.id + (open ? 1 : 2));
+            boolean discreteAccepted = c.write(Signal.SUNROOF_SHADE.id, zone, discreteVal);
+            c.note("discrete " + hex(discreteVal) + " " + (discreteAccepted ? "ok" : "refused"));
+            if (discreteAccepted) {
+                anyAccepted = true;
+                if (waitSunshadeMove(c, posId, zone, posBefore, rawBefore, targetPos)) {
                     return Result.DONE;
                 }
             }
-            // 全景遮阳帘行程约 6 秒，有的车机在行程结束前不推中间百分比；只要写入已受理且未报不可用即视为已触发电机
-            if (posBefore == null && (floatAccepted || discreteAccepted)) {
+
+            int simpleVal = open ? 1 : 0;
+            if (simpleVal != discreteVal) {
+                boolean simpleAccepted = c.write(Signal.SUNROOF_SHADE.id, zone, simpleVal);
+                c.note("discrete " + simpleVal + " " + (simpleAccepted ? "ok" : "refused"));
+                if (simpleAccepted) {
+                    anyAccepted = true;
+                    if (waitSunshadeMove(c, posId, zone, posBefore, rawBefore, targetPos)) {
+                        return Result.DONE;
+                    }
+                }
+            }
+
+            if (!anyAccepted) {
+                return Result.UNAVAILABLE;
+            }
+            // Some head units do not expose intermediate shade travel sensors; if no sensor existed before and write succeeded, treat as DONE.
+            if (posBefore == null && rawBefore == null) {
                 c.note("accepted (position sensor not exposed during travel)");
                 return Result.DONE;
             }
             return Result.NO_CHANGE;
         };
+    }
+
+    private static boolean waitSunshadeMove(Car c, Integer posId, int zone, Float posBefore,
+                                            Integer rawBefore, float targetPos) {
+        for (long n = BACK_MS / BACK_STEP_MS, waited = BACK_STEP_MS; n > 0; n--, waited += BACK_STEP_MS) {
+            c.sleeper.sleep(BACK_STEP_MS);
+            Float posNow = posId == null ? null : c.access.readFloat(posId, zone);
+            Integer rawNow = c.read(Signal.SUNROOF_SHADE.id, zone);
+            boolean posMoved = posNow != null && (Math.abs(posNow - targetPos) < 1.0f
+                    || (posBefore != null && Math.abs(posNow - posBefore) >= 1.0f));
+            boolean rawMoved = rawNow != null && rawBefore != null && !rawNow.equals(rawBefore);
+            if (posMoved || rawMoved) {
+                c.note(String.format(Locale.US, "moving after %d ms (pos=%s raw=%s)",
+                        waited,
+                        posNow == null ? "?" : String.format(Locale.US, "%.1f", posNow),
+                        hex(rawNow)));
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 是 1 写 0，别的都写 1（360、充电灯语）。 */

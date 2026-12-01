@@ -82,6 +82,7 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
     private AutomationRows automationRows;
     /** 同一页上的「地点」那一组；别的页是 null。 */
     private PlaceRows placeRows;
+    private AutoSunshadeRows autoSunshadeRows;
     /** 绑定前要「附近的设备」权限（扫描、连接），结果交给那几组。登记规矩同上。 */
     private final androidx.activity.result.ActivityResultLauncher<String[]> bluetoothPermissions =
             registerForActivityResult(
@@ -264,6 +265,9 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
         syncRows();
         if (placeRows != null) {
             placeRows.resume();
+        }
+        if (autoSunshadeRows != null) {
+            autoSunshadeRows.refresh();
         }
         // 「限速数据」那一页里可能下载、删除过
         SwitchNavPreference speedLimit = findPreference("pref_speed_limit_on_button");
@@ -1575,6 +1579,10 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
                 placeRows.resume();
             }
         }
+        if (findPreference(AutoSunshadeRows.KEY_ENABLED) != null) {
+            autoSunshadeRows = new AutoSunshadeRows(this);
+            autoSunshadeRows.bind();
+        }
     }
 
     private void detachAutomation() {
@@ -1586,6 +1594,7 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
             placeRows.detach();
             placeRows = null;
         }
+        autoSunshadeRows = null;
     }
 
     @Override

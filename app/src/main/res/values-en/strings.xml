@@ -1596,4 +1596,21 @@
     <string name="sl_failed_not_wifi">Not on Wi-Fi. Nothing downloaded</string>
     <string name="sl_action_update">Update</string>
     <string name="sl_note">Speed limit data comes from OpenStreetMap (© OpenStreetMap contributors) under the ODbL. It downloads only when you tap, only on Wi-Fi, and is used only after it passes verification.</string>
+
+    <string name="auto_sunshade_group">Auto Sunshade (BT + Sunset)</string>
+    <string name="auto_sunshade_title">Auto Sunshade</string>
+    <string name="auto_sunshade_summary_off">100% offline: opens once after sunset on phone BT connect, closes once after sunrise</string>
+    <string name="auto_sunshade_summary_on">Sunrise %1$s · Sunset %2$s</string>
+    <string name="auto_sunshade_summary_on_status">Sunrise %1$s · Sunset %2$s · %3$s</string>
+    <string name="auto_sunshade_phone_title">Target phone (Bluetooth)</string>
+    <string name="auto_sunshade_phone_any">Any paired phone</string>
+    <string name="auto_sunshade_phone_item_connected">%1$s (Connected · %2$s)</string>
+    <string name="auto_sunshade_location_title">Sunrise / Sunset coordinates</string>
+    <string name="auto_sunshade_location_none">Waiting for car GPS (tap to set manually)</string>
+    <string name="auto_sunshade_location_hint">Uses car GPS automatically; enter "lat, lon" manually if GPS is unavailable</string>
+    <string name="auto_sunshade_location_invalid">Invalid coordinates. Use "lat, lon"</string>
+    <string name="auto_sunshade_test_open">Test: Open sunshade now</string>
+    <string name="auto_sunshade_test_close">Test: Close sunshade now</string>
+    <string name="auto_sunshade_testing_open">Testing sunshade open…</string>
+    <string name="auto_sunshade_testing_close">Testing sunshade close…</string>
 </resources>

@@ -342,6 +342,33 @@
                 android:key="pref_place_add"
                 android:title="@string/auto_place_add" />
         </PreferenceCategory>
+
+        <PreferenceCategory
+            android:key="cat_auto_sunshade"
+            android:title="@string/auto_sunshade_group">
+
+            <SwitchPreferenceCompat
+                android:key="pref_auto_sunshade_enabled"
+                android:defaultValue="false"
+                android:title="@string/auto_sunshade_title"
+                android:summary="@string/auto_sunshade_summary_off" />
+
+            <Preference
+                android:key="pref_auto_sunshade_phone"
+                android:title="@string/auto_sunshade_phone_title" />
+
+            <Preference
+                android:key="pref_auto_sunshade_location"
+                android:title="@string/auto_sunshade_location_title" />
+
+            <Preference
+                android:key="pref_auto_sunshade_test_open"
+                android:title="@string/auto_sunshade_test_open" />
+
+            <Preference
+                android:key="pref_auto_sunshade_test_close"
+                android:title="@string/auto_sunshade_test_close" />
+        </PreferenceCategory>
     </PreferenceScreen>
 
     <!-- ==================== 通用 ==================== -->
