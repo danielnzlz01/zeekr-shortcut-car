@@ -1,0 +1,962 @@
+/*
+ * Zeekr Shortcut - https://github.com/dts88/zeekr-shortcut-car
+ * Copyright (C) 2026 dts88
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Additional terms under GPL-3.0 section 7 apply to dts88's code; see NOTICE.md.
+ */
+
+package com.kooo.evcam.alarm;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.kooo.evcam.AppConfig;
+import com.kooo.evcam.AppLog;
+import com.kooo.evcam.StorageHelper;
+import com.kooo.evcam.UserExit;
+import com.kooo.evcam.alarm.media.AlertPicture;
+import com.kooo.evcam.alarm.media.PictureBudget;
+import com.kooo.evcam.alarm.ntfy.NtfyRequest;
+import com.kooo.evcam.blackbox.BlackBox;
+import com.kooo.evcam.button.CarMoves;
+import com.kooo.evcam.camera.CameraKeeper;
+import com.kooo.evcam.camera.CameraSlots;
+import com.kooo.evcam.camera.MultiCameraManager;
+import com.kooo.evcam.screen.Parked;
+import com.kooo.evcam.screen.ScreenState;
+import com.kooo.evcam.telemetry.Readings;
+import com.kooo.evcam.telemetry.Telemetry;
+import com.kooo.evcam.zeekr.LaneCycle;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
+import java.util.Collection;
+import java.util.Date;
+import java.util.Deque;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 手机按需远程抓拍与画质增强命令通道（监听 {@code TOPIC-cmd}，回传到 {@code TOPIC}）。
+ *
+ * <h3>生命周期规矩</h3>
+ * <ul>
+ *   <li>只在车机醒着且允许工作时保持流连接：车主在车上（{@code !ScreenState.dark()}），或哨兵模式熄屏持续录制正在录。</li>
+ *   <li>其余停车休眠时段立即断开流连接，不占用后台网络与唤醒资源。</li>
+ *   <li>超过 60 秒的陈旧命令直接丢弃；限流：最短间隔 15 秒、每小时最多 40 次、High 画质每小时最多 10 次。</li>
+ *   <li>最近一次抓拍缓存保留 15 分钟供 {@code enhance} 复发同一时刻的高清或单路视角；{@code event} 可按时间戳从 U 盘找回历史哨兵原图。</li>
+ *   <li>话题名与服务器绝不写入日志或黑匣子。</li>
+ * </ul>
+ */
+public final class SnapshotCommands implements Telemetry.Listener, ScreenState.Listener, CameraKeeper.Listener {
+
+    private static final String TAG = "SnapshotCommands";
+
+    public static final long MAX_COMMAND_AGE_SEC = 60L;
+    public static final long MAX_SUNSHADE_COMMAND_AGE_SEC = 180L;
+    public static final long ENHANCE_RETENTION_MS = 15 * 60_000L;
+    public static final long MIN_INTERVAL_MS = 15_000L;
+    public static final int MAX_PER_HOUR = 40;
+    public static final int MAX_HIGH_PER_HOUR = 10;
+    public static final long EVENT_MATCH_TOLERANCE_SEC = 120L;
+
+    private static final long PHOTO_WAIT_MS = 20_000L;
+    private static final int STREAM_CONNECT_TIMEOUT_MS = 15_000;
+    private static final int STREAM_READ_TIMEOUT_MS = 75_000;
+
+    private static SnapshotCommands instance;
+
+    private static synchronized SnapshotCommands instance() {
+        if (instance == null) {
+            instance = new SnapshotCommands();
+        }
+        return instance;
+    }
+
+    public enum ViewMode {
+        ALL("all", -1),
+        FRONT("front", LaneCycle.FRONT),
+        REAR("rear", LaneCycle.REAR),
+        LEFT("left", LaneCycle.LEFT),
+        RIGHT("right", LaneCycle.RIGHT);
+
+        public final String wire;
+        public final int laneIndex;
+
+        ViewMode(String wire, int laneIndex) {
+            this.wire = wire;
+            this.laneIndex = laneIndex;
+        }
+
+        public boolean isSingleCamera() {
+            return laneIndex >= 0;
+        }
+
+        public static ViewMode fromWire(String raw) {
+            if (raw == null) return ALL;
+            switch (raw.trim().toLowerCase(Locale.ROOT)) {
+                case "front": return FRONT;
+                case "rear": return REAR;
+                case "left": return LEFT;
+                case "right": return RIGHT;
+                default: return ALL;
+            }
+        }
+    }
+
+    public enum QualityTier {
+        QUICK("quick", 160 * 1024, 65 * 1024, 1280, 960, 75),
+        STANDARD("standard", 420 * 1024, 260 * 1024, 1920, 1280, 82),
+        HIGH("high", 1536 * 1024, 640 * 1024, 2570, 1285, 92);
+
+        public final String wire;
+        public final int gridMaxBytes;
+        public final int singleMaxBytes;
+        public final int gridMaxSidePx;
+        public final int singleMaxSidePx;
+        public final int topJpegQuality;
+
+        QualityTier(String wire, int gridMaxBytes, int singleMaxBytes,
+                    int gridMaxSidePx, int singleMaxSidePx, int topJpegQuality) {
+            this.wire = wire;
+            this.gridMaxBytes = gridMaxBytes;
+            this.singleMaxBytes = singleMaxBytes;
+            this.gridMaxSidePx = gridMaxSidePx;
+            this.singleMaxSidePx = singleMaxSidePx;
+            this.topJpegQuality = topJpegQuality;
+        }
+
+        public int maxBytes(boolean singleCamera) {
+            return singleCamera ? singleMaxBytes : gridMaxBytes;
+        }
+
+        public int maxSidePx(boolean singleCamera) {
+            return singleCamera ? singleMaxSidePx : gridMaxSidePx;
+        }
+
+        public static QualityTier fromWire(String raw) {
+            if (raw == null) return STANDARD;
+            switch (raw.trim().toLowerCase(Locale.ROOT)) {
+                case "quick": return QUICK;
+                case "high": return HIGH;
+                default: return STANDARD;
+            }
+        }
+    }
+
+    public enum CommandKind {
+        SNAP("snap"),
+        ENHANCE("enhance"),
+        EVENT("event"),
+        SUNSHADE("sunshade");
+
+        public final String wire;
+
+        CommandKind(String wire) {
+            this.wire = wire;
+        }
+
+        public static CommandKind fromWire(String raw) {
+            if (raw == null) return null;
+            switch (raw.trim().toLowerCase(Locale.ROOT)) {
+                case "snap": return SNAP;
+                case "enhance": return ENHANCE;
+                case "event": return EVENT;
+                case "sunshade": return SUNSHADE;
+                default: return null;
+            }
+        }
+    }
+
+    /** 解析并校验过时效的单条远程抓拍或车机联动指令。 */
+    public static final class CommandSpec {
+        public final CommandKind kind;
+        public final String reqId;
+        public final ViewMode view;
+        public final QualityTier quality;
+        public final long timestampSec;
+        public final long eventTimeSec;
+        public final String eventId;
+        public final String sunshadeAction;
+
+        CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
+                    long timestampSec, long eventTimeSec, String eventId, String sunshadeAction) {
+            this.kind = kind;
+            this.reqId = reqId;
+            this.view = view;
+            this.quality = quality;
+            this.timestampSec = timestampSec;
+            this.eventTimeSec = eventTimeSec;
+            this.eventId = eventId;
+            this.sunshadeAction = sunshadeAction == null ? "" : sunshadeAction;
+        }
+
+        /**
+         * 解析来自 {@code TOPIC-cmd/json} 的单行 NDJSON（或直接的命令 JSON）。
+         * 超过时效窗口的陈旧指令、心跳行或非法参数返回 {@code null}。
+         */
+        public static CommandSpec parseNdjsonLine(String line, long nowEpochSec) {
+            if (line == null || line.trim().isEmpty()) {
+                return null;
+            }
+            try {
+                JsonElement rootEl = JsonParser.parseString(line.trim());
+                if (!rootEl.isJsonObject()) return null;
+                JsonObject root = rootEl.getAsJsonObject();
+
+                JsonObject payload = root;
+                long outerTimeSec = getLong(root, "time", 0L);
+                String eventType = getString(root, "event");
+                if (!eventType.isEmpty()) {
+                    if (!"message".equals(eventType)) {
+                        return null;
+                    }
+                    String innerMsg = getString(root, "message");
+                    if (innerMsg.isEmpty()) return null;
+                    JsonElement innerEl = JsonParser.parseString(innerMsg);
+                    if (!innerEl.isJsonObject()) return null;
+                    payload = innerEl.getAsJsonObject();
+                }
+
+                CommandKind kind = CommandKind.fromWire(getString(payload, "cmd"));
+                if (kind == null) return null;
+
+                String reqId = sanitizeToken(getString(payload, "reqId"), 40);
+                if (reqId.isEmpty()) return null;
+
+                long cmdTs = getLong(payload, "ts", outerTimeSec);
+                long effectiveTs = cmdTs > 0 ? cmdTs : outerTimeSec;
+                long maxAgeSec = kind == CommandKind.SUNSHADE ? MAX_SUNSHADE_COMMAND_AGE_SEC : MAX_COMMAND_AGE_SEC;
+                if (effectiveTs <= 0 || Math.abs(nowEpochSec - effectiveTs) > maxAgeSec) {
+                    return null;
+                }
+
+                String sunshadeAction = "";
+                if (kind == CommandKind.SUNSHADE) {
+                    String rawAct = getString(payload, "action").toLowerCase(Locale.ROOT);
+                    if (!"open".equals(rawAct) && !"close".equals(rawAct)) {
+                        return null;
+                    }
+                    sunshadeAction = rawAct;
+                }
+
+                ViewMode view = ViewMode.fromWire(getString(payload, "view"));
+                QualityTier quality = QualityTier.fromWire(getString(payload, "quality"));
+                long eventTimeSec = getLong(payload, "eventTimeSec", 0L);
+                if (kind == CommandKind.EVENT && eventTimeSec <= 0L) {
+                    return null;
+                }
+                String eventId = sanitizeToken(getString(payload, "eventId"), 32);
+                return new CommandSpec(kind, reqId, view, quality, effectiveTs, eventTimeSec, eventId, sunshadeAction);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        private static String getString(JsonObject obj, String key) {
+            JsonElement el = obj.get(key);
+            if (el == null || el.isJsonNull() || !el.isJsonPrimitive()) return "";
+            return el.getAsString().trim();
+        }
+
+        private static long getLong(JsonObject obj, String key, long fallback) {
+            JsonElement el = obj.get(key);
+            if (el == null || el.isJsonNull() || !el.isJsonPrimitive()) return fallback;
+            try {
+                return el.getAsLong();
+            } catch (NumberFormatException e) {
+                return fallback;
+            }
+        }
+
+        static String sanitizeToken(String raw, int maxLen) {
+            if (raw == null) return "";
+            StringBuilder sb = new StringBuilder();
+            String trimmed = raw.trim();
+            for (int i = 0; i < trimmed.length() && sb.length() < maxLen; i++) {
+                char c = trimmed.charAt(i);
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                    sb.append(c);
+                }
+            }
+            return sb.toString();
+        }
+    }
+
+    /** 纯逻辑限流器：15 秒冷却、每小时 40 次总上限、High 画质每小时 10 次上限 + reqId 去重。 */
+    public static final class RateLimiter {
+        public enum Decision {
+            ALLOW,
+            DUPLICATE,
+            COOLDOWN,
+            HOURLY_CAP,
+            HIGH_QUALITY_CAP
+        }
+
+        private static final long HOUR_MS = 60 * 60_000L;
+        private static final int MAX_SEEN_IDS = 64;
+
+        private final LinkedHashSet<String> seenIds = new LinkedHashSet<>();
+        private final Deque<Long> allHistoryMs = new ArrayDeque<>();
+        private final Deque<Long> highHistoryMs = new ArrayDeque<>();
+        private long lastAcceptedMs = -MIN_INTERVAL_MS - 1L;
+        private boolean initialized;
+
+        public synchronized Decision evaluateAndAcquire(String reqId, QualityTier quality, long nowElapsedMs) {
+            if (reqId == null || reqId.isEmpty()) {
+                return Decision.DUPLICATE;
+            }
+            if (seenIds.contains(reqId)) {
+                return Decision.DUPLICATE;
+            }
+            rememberId(reqId);
+
+            pruneOld(allHistoryMs, nowElapsedMs);
+            pruneOld(highHistoryMs, nowElapsedMs);
+
+            if (initialized && (nowElapsedMs - lastAcceptedMs) < MIN_INTERVAL_MS) {
+                return Decision.COOLDOWN;
+            }
+            if (allHistoryMs.size() >= MAX_PER_HOUR) {
+                return Decision.HOURLY_CAP;
+            }
+            if (quality == QualityTier.HIGH && highHistoryMs.size() >= MAX_HIGH_PER_HOUR) {
+                return Decision.HIGH_QUALITY_CAP;
+            }
+
+            initialized = true;
+            lastAcceptedMs = nowElapsedMs;
+            allHistoryMs.addLast(nowElapsedMs);
+            if (quality == QualityTier.HIGH) {
+                highHistoryMs.addLast(nowElapsedMs);
+            }
+            return Decision.ALLOW;
+        }
+
+        public synchronized boolean rememberIfNew(String reqId) {
+            if (reqId == null || reqId.isEmpty() || seenIds.contains(reqId)) {
+                return false;
+            }
+            rememberId(reqId);
+            return true;
+        }
+
+        private void rememberId(String reqId) {
+            seenIds.add(reqId);
+            while (seenIds.size() > MAX_SEEN_IDS) {
+                String oldest = seenIds.iterator().next();
+                seenIds.remove(oldest);
+            }
+        }
+
+        private static void pruneOld(Deque<Long> q, long nowMs) {
+            while (!q.isEmpty() && (nowMs - q.peekFirst()) >= HOUR_MS) {
+                q.removeFirst();
+            }
+        }
+    }
+
+    /** 15 分钟内的最近一次环视原图缓存（供 {@code enhance} 重复提取不同方位或更高画质）。 */
+    public static final class LastCaptureCache {
+        private File file;
+        private long capturedAtElapsedMs;
+
+        public synchronized void record(File photoFile, long nowElapsedMs) {
+            if (photoFile != null && photoFile.exists()) {
+                this.file = photoFile;
+                this.capturedAtElapsedMs = nowElapsedMs;
+            }
+        }
+
+        public synchronized File getIfFresh(long nowElapsedMs) {
+            if (file == null || !file.exists()) {
+                return null;
+            }
+            if ((nowElapsedMs - capturedAtElapsedMs) > ENHANCE_RETENTION_MS || nowElapsedMs < capturedAtElapsedMs) {
+                return null;
+            }
+            return file;
+        }
+    }
+
+    // ================================================================= 静态纯辅助方法（便于单测）
+
+    /**
+     * 在 U 盘照片目录中按事件发生时刻（秒）查找最接近的一张环视照片（文件名 {@code yyyyMMdd_HHmmss_surround.jpg} 或 {@code _front.jpg}）。
+     */
+    public static File findEventPhotoOnUsb(File photoDir, long targetEpochSec) {
+        if (photoDir == null || !photoDir.isDirectory() || targetEpochSec <= 0L) {
+            return null;
+        }
+        File[] files = photoDir.listFiles();
+        if (files == null || files.length == 0) {
+            return null;
+        }
+        File best = null;
+        long bestDiffSec = Long.MAX_VALUE;
+        for (File f : files) {
+            if (f == null || !f.isFile()) continue;
+            String name = f.getName();
+            if (!isSurroundPhotoName(name)) continue;
+            long shotSec = extractFileEpochSec(f);
+            if (shotSec <= 0L) continue;
+            long diff = Math.abs(shotSec - targetEpochSec);
+            if (diff <= EVENT_MATCH_TOLERANCE_SEC && diff < bestDiffSec) {
+                bestDiffSec = diff;
+                best = f;
+            }
+        }
+        return best;
+    }
+
+    static boolean isSurroundPhotoName(String fileName) {
+        if (fileName == null) return false;
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".jpg") && !lower.endsWith(".jpeg")) return false;
+        int dot = lower.lastIndexOf('.');
+        int under = lower.lastIndexOf('_', dot);
+        if (under < 0 || under + 1 >= dot) return false;
+        String suffix = lower.substring(under + 1, dot);
+        return CameraSlots.SURROUND.equals(suffix) || CameraSlots.KEY_SURROUND.equals(suffix);
+    }
+
+    static long extractFileEpochSec(File file) {
+        String name = file.getName();
+        if (name.length() >= 15) {
+            try {
+                SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT);
+                fmt.setLenient(false);
+                Date parsed = fmt.parse(name.substring(0, 15));
+                if (parsed != null) {
+                    return parsed.getTime() / 1000L;
+                }
+            } catch (ParseException ignored) {
+            }
+        }
+        long modified = file.lastModified();
+        return modified > 0L ? modified / 1000L : 0L;
+    }
+
+    /**
+     * 把环视原图文件按指定视角（全部 4 路或单路象限）与画质档位编码成带时间戳的 JPEG。
+     */
+    public static byte[] encodeSnapshot(File file, ViewMode view, QualityTier quality,
+                                        boolean straighten, float fov, String projection) {
+        if (file == null || !file.exists()) {
+            return null;
+        }
+        Bitmap decoded = null;
+        Bitmap cropped = null;
+        Bitmap straight = null;
+        Bitmap scaled = null;
+        Bitmap stamped = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return null;
+            }
+            // 单路裁剪时先按全幅或两倍目标边长解码，保证切出单格后仍有满分辨率
+            int decodeTargetSide = view.isSingleCamera()
+                    ? quality.maxSidePx(true) * 2
+                    : quality.maxSidePx(false);
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = SentryAlerts.sampleFor(bounds.outWidth, bounds.outHeight, decodeTargetSide);
+            decoded = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            if (decoded == null) {
+                return null;
+            }
+
+            Bitmap working;
+            if (view.isSingleCamera()) {
+                cropped = AlertPicture.cropQuadrant(decoded, view.laneIndex);
+                if (cropped == null) return null;
+                straight = AlertPicture.straightenSingle(cropped, straighten, fov, projection);
+                working = straight != null ? straight : cropped;
+            } else {
+                straight = AlertPicture.straighten(decoded, straighten, fov, projection);
+                working = straight != null ? straight : decoded;
+            }
+
+            int maxSide = quality.maxSidePx(view.isSingleCamera());
+            int curMax = Math.max(working.getWidth(), working.getHeight());
+            if (curMax > maxSide && maxSide > 0) {
+                float ratio = (float) maxSide / (float) curMax;
+                int w = Math.max(1, Math.round(working.getWidth() * ratio));
+                int h = Math.max(1, Math.round(working.getHeight() * ratio));
+                scaled = Bitmap.createScaledBitmap(working, w, h, true);
+                working = scaled;
+            }
+
+            String stampText = SentryAlerts.shotAt(file) + " · " + view.wire.toUpperCase(Locale.ROOT);
+            stamped = AlertPicture.stamped(working, stampText);
+            Bitmap toEncode = stamped != null ? stamped : working;
+            return AlertPicture.jpegUnderWithMaxQuality(
+                    toEncode,
+                    quality.maxBytes(view.isSingleCamera()),
+                    quality.topJpegQuality
+            );
+        } catch (RuntimeException | OutOfMemoryError e) {
+            AppLog.w(TAG, "encodeSnapshot failed: " + e);
+            return null;
+        } finally {
+            if (stamped != null && stamped != scaled && stamped != straight && stamped != cropped && stamped != decoded) {
+                stamped.recycle();
+            }
+            if (scaled != null && scaled != straight && scaled != cropped && scaled != decoded) {
+                scaled.recycle();
+            }
+            if (straight != null && straight != cropped && straight != decoded) {
+                straight.recycle();
+            }
+            if (cropped != null && cropped != decoded) {
+                cropped.recycle();
+            }
+            if (decoded != null) {
+                decoded.recycle();
+            }
+        }
+    }
+
+    public static String replyTags(CommandSpec cmd, boolean error) {
+        StringBuilder sb = new StringBuilder(NtfyRequest.TAGS_MANUAL);
+        if (cmd.kind == CommandKind.ENHANCE) {
+            sb.append(",enhance");
+        } else if (cmd.kind == CommandKind.EVENT) {
+            sb.append(",event");
+        }
+        if (error) {
+            sb.append(",error");
+        }
+        sb.append(",req_").append(cmd.reqId);
+        sb.append(",view_").append(cmd.view.wire);
+        sb.append(",q_").append(cmd.quality.wire);
+        if (cmd.eventId != null && !cmd.eventId.isEmpty()) {
+            sb.append(",ev_").append(cmd.eventId);
+        }
+        return sb.toString();
+    }
+
+    public static String sunshadeReplyTags(CommandSpec cmd, boolean ok) {
+        return NtfyRequest.TAGS_SUNSHADE_ACK
+                + ",req_" + cmd.reqId
+                + ",act_" + cmd.sunshadeAction
+                + (ok ? ",ok" : ",error");
+    }
+
+    // ================================================================= 运行时实例与流控制
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "SnapshotCmdWorker");
+        t.setDaemon(true);
+        return t;
+    });
+    private final RateLimiter rateLimiter = new RateLimiter();
+    private final LastCaptureCache captureCache = new LastCaptureCache();
+
+    private Context app;
+    private boolean hooksInstalled;
+    private volatile long streamGeneration;
+    private volatile Thread streamThread;
+    private volatile HttpURLConnection activeConnection;
+
+    private SnapshotCommands() {
+    }
+
+    public static void install(Context context) {
+        Context appCtx = context.getApplicationContext();
+        SnapshotCommands inst = instance();
+        inst.main.post(() -> {
+            inst.app = appCtx;
+            if (!inst.hooksInstalled) {
+                inst.hooksInstalled = true;
+                ScreenState.addListener(inst);
+                Telemetry.get().addListener(inst);
+                CameraKeeper.get(appCtx).addListener(inst);
+            }
+            inst.refresh();
+        });
+    }
+
+    public static void settingsChanged(Context context) {
+        Context appCtx = context.getApplicationContext();
+        SnapshotCommands inst = instance();
+        inst.main.post(() -> {
+            inst.app = appCtx;
+            inst.refresh();
+        });
+    }
+
+    /** 哨兵提醒或主动抓拍拿到环视原图时顺便更新 15 分钟缓存。 */
+    public static void noteCapture(File surroundFile) {
+        if (surroundFile != null) {
+            instance().captureCache.record(surroundFile, SystemClock.elapsedRealtime());
+        }
+    }
+
+    private boolean canListenNow() {
+        if (app == null || UserExit.isExited(app)) {
+            return false;
+        }
+        AlertStore store = AlertStore.of(app);
+        if (!store.ready()) {
+            return false;
+        }
+        boolean awakeInCar = !Parked.is() && !ScreenState.dark();
+        boolean sentryRecording = recordingInDark(app);
+        return awakeInCar || sentryRecording;
+    }
+
+    private static boolean recordingInDark(Context app) {
+        try {
+            return new AppConfig(app).isScreenOffKeepRecording() && CameraKeeper.get(app).isRecording();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void refresh() {
+        if (!canListenNow()) {
+            stopStream();
+            return;
+        }
+        AlertStore store = AlertStore.of(app);
+        String streamUrl = NtfyRequest.commandStreamUrl(store.server(), store.topic());
+        if (streamUrl.isEmpty()) {
+            stopStream();
+            return;
+        }
+        if (streamThread != null && streamThread.isAlive()) {
+            return;
+        }
+        long gen = ++streamGeneration;
+        Thread t = new Thread(() -> runStreamLoop(gen), "SnapshotCmdStream");
+        t.setDaemon(true);
+        streamThread = t;
+        t.start();
+        BlackBox.note("远程抓拍：开始监听手机抓拍指令通道");
+    }
+
+    private void stopStream() {
+        streamGeneration++;
+        HttpURLConnection conn = activeConnection;
+        activeConnection = null;
+        if (conn != null) {
+            new Thread(() -> {
+                try {
+                    conn.disconnect();
+                } catch (RuntimeException ignored) {
+                }
+            }, "SnapshotCmdClose").start();
+        }
+        Thread t = streamThread;
+        streamThread = null;
+        if (t != null) {
+            t.interrupt();
+        }
+    }
+
+    private void runStreamLoop(long gen) {
+        long backoffMs = 3_000L;
+        while (gen == streamGeneration && !Thread.currentThread().isInterrupted()) {
+            AlertStore store = AlertStore.of(app);
+            String url = NtfyRequest.commandStreamUrl(store.server(), store.topic());
+            if (url.isEmpty() || !canListenNow()) {
+                break;
+            }
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(STREAM_CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(STREAM_READ_TIMEOUT_MS);
+                conn.setInstanceFollowRedirects(false);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("Accept", "application/x-ndjson");
+                activeConnection = conn;
+                int code = conn.getResponseCode();
+                if (code == 200) {
+                    backoffMs = 3_000L;
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while (gen == streamGeneration && (line = reader.readLine()) != null) {
+                            CommandSpec spec = CommandSpec.parseNdjsonLine(line, System.currentTimeMillis() / 1000L);
+                            if (spec != null) {
+                                main.post(() -> handleCommandOnMain(spec));
+                            }
+                        }
+                    }
+                } else {
+                    backoffMs = Math.min(60_000L, backoffMs * 2);
+                }
+            } catch (IOException | RuntimeException e) {
+                if (gen != streamGeneration) {
+                    break;
+                }
+                backoffMs = Math.min(30_000L, backoffMs * 2);
+            } finally {
+                if (activeConnection == conn) {
+                    activeConnection = null;
+                }
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+            if (gen != streamGeneration) break;
+            try {
+                Thread.sleep(backoffMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+    }
+
+    private void handleCommandOnMain(CommandSpec spec) {
+        if (!canListenNow()) {
+            return;
+        }
+        if (spec.kind == CommandKind.SUNSHADE) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            if (Parked.is() || ScreenState.dark()) {
+                return;
+            }
+            boolean open = "open".equals(spec.sunshadeAction);
+            CarMoves.runRemote(app, "sunshade_" + spec.sunshadeAction, CarMoves.sunshade(open),
+                    (res, detail) -> sendSunshadeAck(spec, res, detail));
+            return;
+        }
+        long nowElapsed = SystemClock.elapsedRealtime();
+        RateLimiter.Decision decision = rateLimiter.evaluateAndAcquire(spec.reqId, spec.quality, nowElapsed);
+        if (decision == RateLimiter.Decision.DUPLICATE) {
+            return;
+        }
+        if (decision != RateLimiter.Decision.ALLOW) {
+            BlackBox.note("远程抓拍：拒绝指令 " + spec.kind.wire + "（" + decision + "）");
+            sendErrorReply(spec, reasonTextForRateLimit(decision));
+            return;
+        }
+
+        switch (spec.kind) {
+            case SNAP:
+                new LiveSnapJob(spec).start();
+                break;
+            case ENHANCE: {
+                File cached = captureCache.getIfFresh(nowElapsed);
+                if (cached == null) {
+                    sendErrorReply(spec, "Recent snapshot expired (15 min limit) — take a new snapshot");
+                } else {
+                    dispatchEncodeAndSend(spec, cached, "Enhanced snapshot");
+                }
+                break;
+            }
+            case EVENT: {
+                File photoDir = StorageHelper.getPhotoDir(app);
+                worker.execute(() -> {
+                    File found = findEventPhotoOnUsb(photoDir, spec.eventTimeSec);
+                    if (found == null) {
+                        sendErrorReplySync(spec, "Original event photo not found on car USB");
+                    } else {
+                        captureCache.record(found, SystemClock.elapsedRealtime());
+                        encodeAndSendSync(spec, found, "Recovered USB event photo");
+                    }
+                });
+                break;
+            }
+        }
+    }
+
+    private static String reasonTextForRateLimit(RateLimiter.Decision d) {
+        switch (d) {
+            case COOLDOWN:
+                return "Please wait 15 s between snapshots";
+            case HIGH_QUALITY_CAP:
+                return "High-quality limit reached (10/hour) — try Standard or Quick";
+            case HOURLY_CAP:
+            default:
+                return "Hourly snapshot limit reached (40/hour)";
+        }
+    }
+
+    private final class LiveSnapJob implements MultiCameraManager.PhotoCallback {
+        private final CommandSpec spec;
+        private final Runnable timeout;
+        private File surround;
+        private boolean done;
+
+        LiveSnapJob(CommandSpec spec) {
+            this.spec = spec;
+            this.timeout = () -> {
+                if (!done) {
+                    done = true;
+                    sendErrorReply(this.spec, "Camera timed out waiting for surround frame");
+                }
+            };
+        }
+
+        void start() {
+            boolean taken;
+            try {
+                taken = CameraKeeper.get(app).takePhoto(this);
+            } catch (RuntimeException e) {
+                taken = false;
+            }
+            if (taken) {
+                if (!done) {
+                    main.postDelayed(timeout, PHOTO_WAIT_MS);
+                }
+            } else if (!done) {
+                done = true;
+                sendErrorReply(spec, "Camera busy or unavailable right now");
+            }
+        }
+
+        @Override
+        public void onPhotoFiles(Map<String, File> files) {
+            surround = files.get(CameraSlots.KEY_SURROUND);
+        }
+
+        @Override
+        public void onPhotoResult(int saved, int pressed, int expected) {
+            finish();
+        }
+
+        @Override
+        public void onNoStorage() {
+            if (done) return;
+            done = true;
+            main.removeCallbacks(timeout);
+            sendErrorReply(spec, "No USB drive available on head unit");
+        }
+
+        private void finish() {
+            if (done) return;
+            done = true;
+            main.removeCallbacks(timeout);
+            if (surround == null || !surround.exists()) {
+                sendErrorReply(spec, "Surround camera did not produce a photo");
+                return;
+            }
+            captureCache.record(surround, SystemClock.elapsedRealtime());
+            dispatchEncodeAndSend(spec, surround, "Live snapshot");
+        }
+    }
+
+    private void dispatchEncodeAndSend(CommandSpec spec, File file, String titlePrefix) {
+        worker.execute(() -> encodeAndSendSync(spec, file, titlePrefix));
+    }
+
+    private void encodeAndSendSync(CommandSpec spec, File file, String titlePrefix) {
+        AppConfig cfg = new AppConfig(app);
+        byte[] jpeg = encodeSnapshot(
+                file,
+                spec.view,
+                spec.quality,
+                cfg.isFisheyeCorrection(),
+                cfg.getFisheyeFov(),
+                cfg.getFisheyeProjection()
+        );
+        if (jpeg == null) {
+            sendErrorReplySync(spec, "Could not encode snapshot within budget");
+            return;
+        }
+        AlertChannel channel = AlertStore.of(app).channel();
+        String title = titlePrefix + " · " + spec.view.wire.toUpperCase(Locale.ROOT);
+        String caption = SentryAlerts.shotAt(file) + " · " + PictureBudget.size(jpeg.length)
+                + " [" + spec.quality.wire + "]";
+        String fileName = "snap_" + spec.view.wire + "_" + (System.currentTimeMillis() / 1000L) + ".jpg";
+        AlertChannel.Result res = channel.sendPhoto(
+                title,
+                caption,
+                jpeg,
+                replyTags(spec, false),
+                fileName,
+                NtfyRequest.PRIORITY_DEFAULT
+        );
+        BlackBox.note("远程抓拍：" + spec.kind.wire + " (" + spec.view.wire + "/" + spec.quality.wire + ") -> "
+                + (res.ok ? "已回传 " + PictureBudget.size(jpeg.length) : "失败 " + res.kind));
+    }
+
+    private void sendErrorReply(CommandSpec spec, String message) {
+        worker.execute(() -> sendErrorReplySync(spec, message));
+    }
+
+    private void sendErrorReplySync(CommandSpec spec, String message) {
+        AlertChannel channel = AlertStore.of(app).channel();
+        channel.sendText("Snapshot unavailable", message, replyTags(spec, true), NtfyRequest.PRIORITY_DEFAULT);
+    }
+
+    private void sendSunshadeAck(CommandSpec spec, CarMoves.Result res, String detail) {
+        worker.execute(() -> {
+            boolean ok = res == CarMoves.Result.DONE;
+            AlertChannel channel = AlertStore.of(app).channel();
+            String title = "Sunshade " + spec.sunshadeAction + (ok ? " OK" : " failed");
+            String body = res + (detail == null || detail.isEmpty() ? "" : " · " + detail);
+            channel.sendText(title, body, sunshadeReplyTags(spec, ok), NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    // ================================================================= 状态监听回调
+
+    @Override
+    public void onScreenOn() {
+        refresh();
+    }
+
+    @Override
+    public void onScreenOff() {
+        refresh();
+    }
+
+    @Override
+    public void onReadingsChanged(Readings readings) {
+        refresh();
+    }
+
+    @Override
+    public void onRecordingStarted() {
+        refresh();
+    }
+
+    @Override
+    public void onStartSettled(Collection<String> liveKeys, Collection<String> planned) {
+        refresh();
+    }
+
+    @Override
+    public void onRecordingStopped(com.kooo.evcam.camera.ChannelRules.RecordStop reason, long lastedMs, boolean willResume) {
+        refresh();
+    }
+
+    @Override
+    public void onRecordingRefused(String reason) {
+        refresh();
+    }
+}

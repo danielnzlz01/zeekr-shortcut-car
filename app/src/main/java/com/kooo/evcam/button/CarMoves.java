@@ -125,6 +125,10 @@ public final class CarMoves {
         default int window(String name) {
             return CarNames.window(name);
         }
+
+        default int sunroofShadeWindow() {
+            return CarNames.sunroofShadeWindow();
+        }
     }
 
     /** 记一个数（一键运动记下原来的模式）。 */
@@ -185,10 +189,21 @@ public final class CarMoves {
 
     /** 这一件是谁要做的：黑匣子那一行开头照它写。 */
     private enum By {
-        BUTTON, FLOATING, AUTOMATION
+        BUTTON, FLOATING, AUTOMATION, REMOTE
+    }
+
+    /** 手机命令通道（{@code TOPIC-cmd}）排一件本机写车动作（天窗遮阳帘），在主线程回传结果与诊断串。 */
+    public static void runRemote(Context app, String key, Job job,
+                                 java.util.function.BiConsumer<Result, String> done) {
+        runWithDetail(app, By.REMOTE, key, job, done);
     }
 
     private static void run(Context app, By by, String key, Job job, Consumer<Result> done) {
+        runWithDetail(app, by, key, job, (r, d) -> done.accept(r));
+    }
+
+    private static void runWithDetail(Context app, By by, String key, Job job,
+                                      java.util.function.BiConsumer<Result, String> done) {
         Handler h = handler();
         Handler back = main;
         h.post(() -> {
@@ -216,10 +231,14 @@ public final class CarMoves {
                 }
                 detail = car.detail();
             }
-            BlackBox.note((by == By.AUTOMATION ? "自动化 " : by == By.FLOATING ? "悬浮按钮动作 " : "灵动贴动作 ")
-                    + key + "：" + result + "（" + detail + "）");
+            String prefix = by == By.AUTOMATION ? "自动化 "
+                    : by == By.REMOTE ? "远程车控 "
+                    : by == By.FLOATING ? "悬浮按钮动作 "
+                    : "灵动贴动作 ";
+            BlackBox.note(prefix + key + "：" + result + "（" + detail + "）");
             Result r = result;
-            back.post(() -> done.accept(r));
+            String d = detail;
+            back.post(() -> done.accept(r, d));
         });
     }
 
@@ -1042,6 +1061,79 @@ public final class CarMoves {
                 return Result.UNAVAILABLE;
             }
             return c.closed(closing);
+        };
+    }
+
+    /**
+     * 天窗遮阳帘打开 / 关闭：车机本地通过 ECARX {@code IBcm.BCM_FUNC_WINDOW_POS}（0–100%，同四门车窗旋钮）
+     * 或 {@link Signal#SUNROOF_SHADE}（{@code 0x20080100}，区域 {@code 0x8}）控制，不走远控 T-Box，因此行驶中（D 挡）
+     * 到了日落也能正常开关。
+     */
+    public static Job sunshade(boolean open) {
+        return c -> {
+            int zone = c.names.sunroofShadeWindow();
+            Integer posId = c.function("BCM_FUNC_WINDOW_POS", "IBcm");
+            float targetPos = open ? 100f : 0f;
+
+            Float posBefore = posId == null ? null : c.access.readFloat(posId, zone);
+            Integer rawBefore = c.read(Signal.SUNROOF_SHADE.id, zone);
+            c.note(String.format(Locale.US, "shade zone=%s posBefore=%s rawBefore=%s target=%.0f",
+                    hex(zone),
+                    posBefore == null ? "?" : String.format(Locale.US, "%.1f", posBefore),
+                    hex(rawBefore),
+                    targetPos));
+
+            if (posBefore != null && Math.abs(posBefore - targetPos) < 1.0f) {
+                c.note("already at target");
+                return Result.DONE;
+            }
+
+            boolean floatAccepted = false;
+            if (posId != null) {
+                String st = c.access.status(posId, zone);
+                if (st == null || active(st)) {
+                    floatAccepted = c.access.writeFloat(posId, zone, targetPos);
+                    c.note("writeFloat " + (floatAccepted ? "ok" : "refused"));
+                } else {
+                    c.note("pos status " + st);
+                }
+            }
+
+            boolean discreteAccepted = false;
+            if (!floatAccepted) {
+                Integer cmdConst = c.function(open ? "WINDOW_OPEN" : "WINDOW_CLOSE", "IBcm");
+                int discreteVal = cmdConst != null ? cmdConst : (Signal.SUNROOF_SHADE.id + (open ? 1 : 2));
+                discreteAccepted = c.write(Signal.SUNROOF_SHADE.id, zone, discreteVal);
+                if (!discreteAccepted) {
+                    discreteAccepted = c.write(Signal.SUNROOF_SHADE.id, zone, open ? 1 : 0);
+                }
+            }
+
+            if (!floatAccepted && !discreteAccepted) {
+                return Result.UNAVAILABLE;
+            }
+
+            for (long n = BACK_MS / BACK_STEP_MS, waited = BACK_STEP_MS; n > 0; n--, waited += BACK_STEP_MS) {
+                c.sleeper.sleep(BACK_STEP_MS);
+                Float posNow = posId == null ? null : c.access.readFloat(posId, zone);
+                Integer rawNow = c.read(Signal.SUNROOF_SHADE.id, zone);
+                boolean posMoved = posNow != null && (Math.abs(posNow - targetPos) < 1.0f
+                        || (posBefore != null && Math.abs(posNow - posBefore) >= 1.0f));
+                boolean rawMoved = rawNow != null && rawBefore != null && !rawNow.equals(rawBefore);
+                if (posMoved || rawMoved) {
+                    c.note(String.format(Locale.US, "moving after %d ms (pos=%s raw=%s)",
+                            waited,
+                            posNow == null ? "?" : String.format(Locale.US, "%.1f", posNow),
+                            hex(rawNow)));
+                    return Result.DONE;
+                }
+            }
+            // 全景遮阳帘行程约 6 秒，有的车机在行程结束前不推中间百分比；只要写入已受理且未报不可用即视为已触发电机
+            if (posBefore == null && (floatAccepted || discreteAccepted)) {
+                c.note("accepted (position sensor not exposed during travel)");
+                return Result.DONE;
+            }
+            return Result.NO_CHANGE;
         };
     }
 

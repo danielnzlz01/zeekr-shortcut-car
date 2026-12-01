@@ -184,6 +184,8 @@
     <string name="smart_button_action_mirrors">طي / فتح المرايا الجانبية</string>
     <string name="smart_button_action_charging_cap">غطاء منفذ الشحن</string>
     <string name="smart_button_action_view_360">رؤية 360 الأصلية</string>
+    <string name="smart_button_action_sunshade_open">فتح ستارة فتحة السقف</string>
+    <string name="smart_button_action_sunshade_close">إغلاق ستارة فتحة السقف</string>
     <string name="smart_button_action_welcome_light">عرض أضواء الترحيب</string>
     <string name="smart_button_action_charging_light">عرض أضواء الشحن</string>
     <string name="smart_button_action_driving_light">عرض أضواء القيادة</string>

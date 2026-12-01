@@ -199,6 +199,8 @@
     <string name="smart_button_action_mirrors">后视镜折叠 / 展开</string>
     <string name="smart_button_action_charging_cap">充电口盖</string>
     <string name="smart_button_action_view_360">原厂 360 画面</string>
+    <string name="smart_button_action_sunshade_open">打开天窗遮阳帘</string>
+    <string name="smart_button_action_sunshade_close">关闭天窗遮阳帘</string>
     <string name="smart_button_action_welcome_light">迎宾灯语</string>
     <string name="smart_button_action_charging_light">充电灯语</string>
     <string name="smart_button_action_driving_light">行车灯语</string>

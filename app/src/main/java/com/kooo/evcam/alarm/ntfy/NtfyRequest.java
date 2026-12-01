@@ -53,8 +53,24 @@ public final class NtfyRequest {
     /** 每条提醒都带的标签：手机上显示成车和警示两个图标。Tags on every alert: a car and a warning sign on the phone. */
     public static final String TAGS = "car,warning";
 
+    /** 哨兵警戒（3）与哨兵报警（4）的细分标签，供手机端区分普通风吹草动与破窗/入侵报警。 */
+    public static final String TAGS_ALERT = "car,warning,alert";
+    public static final String TAGS_ALARM = "car,warning,alarm";
+
+    /** 手机主动抓拍 / 增强 / 历史事件原图回复的基础标签。 */
+    public static final String TAGS_MANUAL = "car,camera,manual";
+
+    /** 手机联动本机天窗遮阳帘开关的静默回执标签。 */
+    public static final String TAGS_SUNSHADE_ACK = "car,sunshade,ack";
+
+    /** 命令副通道后缀（{@code TOPIC-cmd}）。 */
+    public static final String COMMAND_SUFFIX = "-cmd";
+
     /** 高优先级：手机锁着也弹出来。High priority: it pops up even with the phone locked. */
     public static final int PRIORITY = 4;
+    public static final int PRIORITY_MAX = 5;
+    public static final int PRIORITY_DEFAULT = 3;
+    public static final int PRIORITY_LOW = 2;
 
     /** ntfy 允许的字符：字母、数字、下划线、横线。The characters ntfy allows in a topic. */
     private static final String ALPHABET =
@@ -314,18 +330,48 @@ public final class NtfyRequest {
     }
 
     /**
+     * 派生手机命令副通道名（{@code <topic>-cmd}，保证不超过 64 字符上限）。
+     */
+    public static String commandTopic(String topic) {
+        if (!looksLikeTopic(topic)) {
+            return "";
+        }
+        String trimmed = topic.trim();
+        int maxBase = MAX_TOPIC_LENGTH - COMMAND_SUFFIX.length();
+        String base = trimmed.length() <= maxBase ? trimmed : trimmed.substring(0, maxBase);
+        return base + COMMAND_SUFFIX;
+    }
+
+    /**
+     * 命令副通道长连接流地址（{@code GET https://<server>/<topic-cmd>/json?since=90s}）：
+     * 回看 90 秒供刚上车唤醒 / 出地库连网时追回手机已发出的新鲜指令（由 {@code SnapshotCommands} 按时间戳与 reqId 去重）。
+     */
+    public static String commandStreamUrl(String server, String topic) {
+        String cmdTopic = commandTopic(topic);
+        if (cmdTopic.isEmpty()) {
+            return "";
+        }
+        String base = topicUrl(server, cmdTopic);
+        return base.isEmpty() ? "" : base + "/json?since=90s";
+    }
+
+    /**
      * 发文字：POST 到话题地址，文字就是请求体，标题、优先级、标签在查询串里。服务器、话题不认时返回空串。
      *
      * Send text: POST to the topic with the text as the body; title, priority and tags in the query.
      * Empty when the server or the topic does not parse.
      */
     public static String textUrl(String server, String topic, String title) {
+        return textUrl(server, topic, title, TAGS, PRIORITY);
+    }
+
+    public static String textUrl(String server, String topic, String title, String tags, int priority) {
         String base = topicUrl(server, topic);
         if (base.isEmpty()) {
             return "";
         }
         StringBuilder out = new StringBuilder(base).append('?');
-        appendCommon(out, title);
+        appendCommon(out, title, tags, priority);
         return out.toString();
     }
 
@@ -337,6 +383,11 @@ public final class NtfyRequest {
      */
     public static String photoUrl(String server, String topic, String title, String caption,
                                   String filename) {
+        return photoUrl(server, topic, title, caption, filename, TAGS, PRIORITY);
+    }
+
+    public static String photoUrl(String server, String topic, String title, String caption,
+                                  String filename, String tags, int priority) {
         String base = topicUrl(server, topic);
         if (base.isEmpty()) {
             return "";
@@ -346,7 +397,7 @@ public final class NtfyRequest {
         if (filename != null && !filename.isEmpty()) {
             out.append("filename=").append(encode(filename)).append('&');
         }
-        appendCommon(out, title);
+        appendCommon(out, title, tags, priority);
         return out.toString();
     }
 
@@ -358,11 +409,13 @@ public final class NtfyRequest {
         return base + "/" + topic.trim();
     }
 
-    private static void appendCommon(StringBuilder out, String title) {
+    private static void appendCommon(StringBuilder out, String title, String tags, int priority) {
         if (title != null && !title.isEmpty()) {
             out.append("title=").append(encode(title)).append('&');
         }
-        out.append("priority=").append(PRIORITY).append("&tags=").append(encode(TAGS));
+        int p = (priority >= 1 && priority <= 5) ? priority : PRIORITY;
+        String effectiveTags = (tags == null || tags.trim().isEmpty()) ? TAGS : tags.trim();
+        out.append("priority=").append(p).append("&tags=").append(encode(effectiveTags));
     }
 
     /**

@@ -133,6 +133,7 @@ public final class SentryAlerts implements Telemetry.Listener {
             INSTANCE.app = appContext;
             INSTANCE.update();
         });
+        SnapshotCommands.settingsChanged(appContext);
     }
 
     /** 该不该看，和现在看没看对一下。主线程。 */
@@ -315,9 +316,20 @@ public final class SentryAlerts implements Telemetry.Listener {
             AlertChannel channel = store.channel();
             Context text = Languages.localized(app);
             String title = text.getString(R.string.sentry_alert_title);
-            String body = text.getString(trigger == SentryWatch.Trigger.ALARM
+            boolean isAlarm = trigger == SentryWatch.Trigger.ALARM;
+            String body = text.getString(isAlarm
                     ? R.string.sentry_alert_alarm : R.string.sentry_alert_alert, moment(atMs));
+            String alertTags = isAlarm
+                    ? com.kooo.evcam.alarm.ntfy.NtfyRequest.TAGS_ALARM
+                    : com.kooo.evcam.alarm.ntfy.NtfyRequest.TAGS_ALERT;
+            int priority = isAlarm
+                    ? com.kooo.evcam.alarm.ntfy.NtfyRequest.PRIORITY_MAX
+                    : com.kooo.evcam.alarm.ntfy.NtfyRequest.PRIORITY;
+            String photoName = "alert_" + (atMs / 1000L) + ".jpg";
             File photo = surround;
+            if (photo != null) {
+                SnapshotCommands.noteCapture(photo);
+            }
             AppConfig config = new AppConfig(app);
             boolean straighten = config.isFisheyeCorrection();
             float fov = config.getFisheyeFov();
@@ -329,9 +341,9 @@ public final class SentryAlerts implements Telemetry.Listener {
                     // 做不成图的原因 picture 自己记进黑匣子
                     byte[] jpeg = photo == null ? null : picture(photo, straighten, fov, projection);
                     if (jpeg == null) {
-                        result = channel.sendText(title, body);
+                        result = channel.sendText(title, body, alertTags, priority);
                     } else {
-                        result = channel.sendPhoto(title, body, jpeg);
+                        result = channel.sendPhoto(title, body, jpeg, alertTags, photoName, priority);
                         if (result.ok) {
                             pictureBytes = jpeg.length;
                         } else if (result.kind != AlertChannel.Kind.NETWORK
@@ -339,7 +351,7 @@ public final class SentryAlerts implements Telemetry.Listener {
                             // 服务器回了话、不收这张图（自建的服务器没开附件、图太大）：退一步只发文字
                             BlackBox.note("哨兵提醒：服务器不收图（" + result.kind + " " + result.httpCode
                                     + "），改发文字");
-                            result = channel.sendText(title, body);
+                            result = channel.sendText(title, body, alertTags, priority);
                         }
                     }
                 } catch (RuntimeException e) {

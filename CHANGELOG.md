@@ -11,6 +11,12 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.23.2-alpha] - 2026-11-30
+
+- Sentry alerts (ntfy): tag Sentry triggers as `alert` (warning) or `alarm` (break-in/tamper) so the phone app can always surface alarms loudly even when wind/foliage bursts are muted.
+- On-demand snapshots (ntfy): listen on `<topic>-cmd` while the head unit is awake or recording in Sentry Mode for `snap`, 15-minute `enhance`, and USB `event` photo recovery across All 4 / Front / Rear / Left / Right views and Quick / Standard / High quality tiers.
+- Sunroof shade control: open or close the sunroof shade locally over ECARX (`sunshade` command on `<topic>-cmd` with 90 s wake catch-up, plus Smart Button / floating button actions) so auto-sunshade works even in Drive (`D`) and across sunset.
+
 ## [4.23.1-alpha] - 2026-11-29
 
 - Sentry alerts (ntfy): enabled live Sentry warning (3) and alarm (4) triggers and kept dark-screen recording active during triggers.

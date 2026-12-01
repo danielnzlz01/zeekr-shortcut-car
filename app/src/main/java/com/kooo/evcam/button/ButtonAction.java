@@ -206,6 +206,8 @@ public final class ButtonAction {
                 CarMoves.standstill(CarMoves.toggle("IBcm", "BCM_FUNC_CHARGING_CAP", CarNames.ROW_2))));
         all.add(car("view_360", Group.BODY, R.string.smart_button_action_view_360,
                 CarMoves.onUnlessOn("IPAS", "PAS_FUNC_PAC_ACTIVATION", CarNames.ALL)));
+        all.add(car("sunshade_open", Group.BODY, R.string.smart_button_action_sunshade_open, CarMoves.sunshade(true)));
+        all.add(car("sunshade_close", Group.BODY, R.string.smart_button_action_sunshade_close, CarMoves.sunshade(false)));
 
         // 灯光与香氛
         all.add(car("welcome_light", Group.LIGHTS, R.string.smart_button_action_welcome_light,

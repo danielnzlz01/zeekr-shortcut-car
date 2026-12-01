@@ -45,6 +45,8 @@ public final class CarNames {
     public static final String WINDOW_ROW_1_RIGHT = "WINDOW_ROW_1_RIGHT";
     public static final String WINDOW_ROW_2_LEFT = "WINDOW_ROW_2_LEFT";
     public static final String WINDOW_ROW_2_RIGHT = "WINDOW_ROW_2_RIGHT";
+    public static final String WINDOW_SUNROOF_CURTAIN = "WINDOW_SUNROOF_CURTAIN";
+    public static final String WINDOW_ROOF_ABOVE_1 = "WINDOW_ROOF_ABOVE_1";
 
     /** 车上没有区域那个类时用的值：ECARX 自己的应用里打包的那一份（Lab {@code EcarxSweep}）。 */
     private static final Map<String, Integer> FALLBACK_ZONES = new HashMap<>();
@@ -63,6 +65,8 @@ public final class CarNames {
         FALLBACK_WINDOWS.put(WINDOW_ROW_1_RIGHT, 0x20);
         FALLBACK_WINDOWS.put(WINDOW_ROW_2_LEFT, 0x100);
         FALLBACK_WINDOWS.put(WINDOW_ROW_2_RIGHT, 0x200);
+        FALLBACK_WINDOWS.put(WINDOW_SUNROOF_CURTAIN, 0x8);
+        FALLBACK_WINDOWS.put(WINDOW_ROOF_ABOVE_1, 0x8);
     }
 
     /** 找过的：「接口.常量」→ 号；找不到的存 null。 */
@@ -113,6 +117,21 @@ public final class CarNames {
         }
         Integer fallback = FALLBACK_WINDOWS.get(name);
         return fallback == null ? 0 : fallback;
+    }
+
+    /** 天窗遮阳帘在 {@code VehicleWindow} 里的区域号（优先查车机类里的常量，落回 7X 实测确认的 {@code 0x8}）。 */
+    public static synchronized int sunroofShadeWindow() {
+        for (String name : new String[]{WINDOW_SUNROOF_CURTAIN, WINDOW_ROOF_ABOVE_1}) {
+            String key = "VehicleWindow." + name;
+            if (!FOUND.containsKey(key)) {
+                FOUND.put(key, constant(WINDOW_CLASS, name));
+            }
+            Integer v = FOUND.get(key);
+            if (v != null && v != 0) {
+                return v;
+            }
+        }
+        return Signal.SUNROOF_SHADE.zone;
     }
 
     /** 接口可能的全名，按 {@link #PACKAGES} 的次序（纯逻辑，{@code CarNamesTest}）。 */

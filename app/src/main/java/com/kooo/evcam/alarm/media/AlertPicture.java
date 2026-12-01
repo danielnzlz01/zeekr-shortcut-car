@@ -74,6 +74,66 @@ public final class AlertPicture {
     }
 
     /**
+     * 从 2×2 四宫格里切出单独一路画面（0=前 左上，1=后 右上，2=左 左下，3=右 右下；与 {@code LaneCycle} 一致）。
+     */
+    public static Bitmap cropQuadrant(Bitmap grid, int cellIndex) {
+        if (grid == null || grid.isRecycled() || cellIndex < 0 || cellIndex >= COLUMNS * ROWS) {
+            return null;
+        }
+        int cellWidth = grid.getWidth() / COLUMNS;
+        int cellHeight = grid.getHeight() / ROWS;
+        if (cellWidth <= 0 || cellHeight <= 0) {
+            return null;
+        }
+        int col = cellIndex % COLUMNS;
+        int row = cellIndex / COLUMNS;
+        try {
+            return Bitmap.createBitmap(grid, col * cellWidth, row * cellHeight, cellWidth, cellHeight);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            AppLog.w(TAG, "cropQuadrant failed for cell " + cellIndex + ": " + e);
+            return null;
+        }
+    }
+
+    /**
+     * 掰直单独一路单格画面（1×1）。
+     */
+    public static Bitmap straightenSingle(Bitmap tile, boolean straighten, float fovDegrees,
+                                          String projection) {
+        if (!straighten || tile == null || tile.isRecycled()) {
+            return tile;
+        }
+        try {
+            return FisheyeCorrector.correctGrid(tile, 1, 1, fovDegrees, projection);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            AppLog.w(TAG, "straightenSingle failed, sending the tile as it is: " + e);
+            return tile;
+        }
+    }
+
+    /**
+     * 按更高初始画质压进预算（用于主动抓拍 / 增强的 Standard 与 High 档位，优先保留车牌细节）。
+     */
+    public static byte[] jpegUnderWithMaxQuality(Bitmap bitmap, int maxBytes, int topQuality) {
+        if (bitmap == null || bitmap.isRecycled()) {
+            return null;
+        }
+        int budget = maxBytes > 0 ? maxBytes : PictureBudget.ALERT_BYTES;
+        int[] highSteps = topQuality >= 90 ? new int[]{topQuality, 85, 78}
+                : topQuality > 70 ? new int[]{topQuality, 76}
+                : new int[0];
+        for (int q : highSteps) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.JPEG, q, bytes);
+            byte[] encoded = bytes.toByteArray();
+            if (PictureBudget.fits(encoded.length, budget)) {
+                return encoded;
+            }
+        }
+        return jpegUnder(bitmap, budget);
+    }
+
+    /**
      * 压进预算：先降画质，再缩小，到 {@code maxBytes} 以内就停（{@link PictureBudget}）。
      *
      * @return 压好的 JPEG；哪一档都压不进去时返回 {@code null}（不发超预算的图）

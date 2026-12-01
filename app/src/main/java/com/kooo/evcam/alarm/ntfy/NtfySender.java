@@ -54,7 +54,12 @@ public final class NtfySender {
      * Send a line of text: the body is the text, the title rides in the query string.
      */
     public static AlertChannel.Result sendText(String server, String topic, String title, String text) {
-        String url = NtfyRequest.textUrl(server, topic, title);
+        return sendText(server, topic, title, text, NtfyRequest.TAGS, NtfyRequest.PRIORITY);
+    }
+
+    public static AlertChannel.Result sendText(String server, String topic, String title, String text,
+                                               String tags, int priority) {
+        String url = NtfyRequest.textUrl(server, topic, title, tags, priority);
         if (url.isEmpty()) {
             return AlertChannel.Result.fail(AlertChannel.Kind.NOT_CONFIGURED, 0, "server or topic not usable");
         }
@@ -69,11 +74,18 @@ public final class NtfySender {
      */
     public static AlertChannel.Result sendPhoto(String server, String topic, String title, String caption,
                                                 byte[] jpeg) {
+        return sendPhoto(server, topic, title, caption, jpeg, NtfyRequest.TAGS, null, NtfyRequest.PRIORITY);
+    }
+
+    public static AlertChannel.Result sendPhoto(String server, String topic, String title, String caption,
+                                                byte[] jpeg, String tags, String filename, int priority) {
         if (jpeg == null || jpeg.length == 0) {
             return AlertChannel.Result.fail(AlertChannel.Kind.NOT_CONFIGURED, 0, "no picture");
         }
-        String url = NtfyRequest.photoUrl(server, topic, title, caption,
-                "alert_" + System.currentTimeMillis() + ".jpg");
+        String effectiveName = (filename == null || filename.trim().isEmpty())
+                ? "alert_" + System.currentTimeMillis() + ".jpg"
+                : filename.trim();
+        String url = NtfyRequest.photoUrl(server, topic, title, caption, effectiveName, tags, priority);
         if (url.isEmpty()) {
             return AlertChannel.Result.fail(AlertChannel.Kind.NOT_CONFIGURED, 0, "server or topic not usable");
         }
