@@ -231,11 +231,10 @@ public final class CarMoves {
                 }
                 detail = car.detail();
             }
-            String prefix = by == By.AUTOMATION ? "自动化 "
+            BlackBox.note((by == By.AUTOMATION ? "自动化 "
                     : by == By.REMOTE ? "远程车控 "
                     : by == By.FLOATING ? "悬浮按钮动作 "
-                    : "灵动贴动作 ";
-            BlackBox.note(prefix + key + "：" + result + "（" + detail + "）");
+                    : "灵动贴动作 ") + key + "：" + result + "（" + detail + "）");
             Result r = result;
             String d = detail;
             back.post(() -> done.accept(r, d));
