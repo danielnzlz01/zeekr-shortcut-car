@@ -1542,4 +1542,25 @@ public class CarMovesTest {
         assertEquals(false, CarMoves.fitted(-65535));
         assertEquals(false, CarMoves.fitted(null));
     }
+
+    @Test
+    public void sunshadeWorksWhileDrivingViaWindowPosAndAlreadyOpenSkipsWrite() {
+        FakeCar car = new FakeCar();
+        car.speed = 25.0f; // 90 km/h in Drive!
+        int shadeZone = Signal.SUNROOF_SHADE.zone;
+        car.floats.put(WINDOW_POS + "@" + shadeZone, 0f);
+
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(true)));
+        assertEquals(Float.valueOf(100f), car.floats.get(WINDOW_POS + "@" + shadeZone));
+        assertEquals(1, car.writes.size());
+
+        // Calling open again when already at 100% does not re-write
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(true)));
+        assertEquals(1, car.writes.size());
+
+        // Closing while still driving
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(false)));
+        assertEquals(Float.valueOf(0f), car.floats.get(WINDOW_POS + "@" + shadeZone));
+        assertEquals(2, car.writes.size());
+    }
 }

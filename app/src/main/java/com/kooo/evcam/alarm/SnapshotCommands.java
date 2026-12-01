@@ -25,6 +25,7 @@ import com.kooo.evcam.alarm.media.AlertPicture;
 import com.kooo.evcam.alarm.media.PictureBudget;
 import com.kooo.evcam.alarm.ntfy.NtfyRequest;
 import com.kooo.evcam.blackbox.BlackBox;
+import com.kooo.evcam.button.CarMoves;
 import com.kooo.evcam.camera.CameraKeeper;
 import com.kooo.evcam.camera.CameraSlots;
 import com.kooo.evcam.camera.MultiCameraManager;
@@ -70,6 +71,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private static final String TAG = "SnapshotCommands";
 
     public static final long MAX_COMMAND_AGE_SEC = 60L;
+    public static final long MAX_SUNSHADE_COMMAND_AGE_SEC = 180L;
     public static final long ENHANCE_RETENTION_MS = 15 * 60_000L;
     public static final long MIN_INTERVAL_MS = 15_000L;
     public static final int MAX_PER_HOUR = 40;
@@ -163,7 +165,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     public enum CommandKind {
         SNAP("snap"),
         ENHANCE("enhance"),
-        EVENT("event");
+        EVENT("event"),
+        SUNSHADE("sunshade");
 
         public final String wire;
 
@@ -177,12 +180,13 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "snap": return SNAP;
                 case "enhance": return ENHANCE;
                 case "event": return EVENT;
+                case "sunshade": return SUNSHADE;
                 default: return null;
             }
         }
     }
 
-    /** 解析并校验过时效的单条远程抓拍指令。 */
+    /** 解析并校验过时效的单条远程抓拍或车机联动指令。 */
     public static final class CommandSpec {
         public final CommandKind kind;
         public final String reqId;
@@ -191,9 +195,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public final long timestampSec;
         public final long eventTimeSec;
         public final String eventId;
+        public final String sunshadeAction;
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
-                    long timestampSec, long eventTimeSec, String eventId) {
+                    long timestampSec, long eventTimeSec, String eventId, String sunshadeAction) {
             this.kind = kind;
             this.reqId = reqId;
             this.view = view;
@@ -201,11 +206,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             this.timestampSec = timestampSec;
             this.eventTimeSec = eventTimeSec;
             this.eventId = eventId;
+            this.sunshadeAction = sunshadeAction == null ? "" : sunshadeAction;
         }
 
         /**
          * 解析来自 {@code TOPIC-cmd/json} 的单行 NDJSON（或直接的命令 JSON）。
-         * 超过 {@link #MAX_COMMAND_AGE_SEC}（60 秒）的陈旧指令、心跳行或非法参数返回 {@code null}。
+         * 超过时效窗口的陈旧指令、心跳行或非法参数返回 {@code null}。
          */
         public static CommandSpec parseNdjsonLine(String line, long nowEpochSec) {
             if (line == null || line.trim().isEmpty()) {
@@ -238,8 +244,18 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
                 long cmdTs = getLong(payload, "ts", outerTimeSec);
                 long effectiveTs = cmdTs > 0 ? cmdTs : outerTimeSec;
-                if (effectiveTs <= 0 || Math.abs(nowEpochSec - effectiveTs) > MAX_COMMAND_AGE_SEC) {
+                long maxAgeSec = kind == CommandKind.SUNSHADE ? MAX_SUNSHADE_COMMAND_AGE_SEC : MAX_COMMAND_AGE_SEC;
+                if (effectiveTs <= 0 || Math.abs(nowEpochSec - effectiveTs) > maxAgeSec) {
                     return null;
+                }
+
+                String sunshadeAction = "";
+                if (kind == CommandKind.SUNSHADE) {
+                    String rawAct = getString(payload, "action").toLowerCase(Locale.ROOT);
+                    if (!"open".equals(rawAct) && !"close".equals(rawAct)) {
+                        return null;
+                    }
+                    sunshadeAction = rawAct;
                 }
 
                 ViewMode view = ViewMode.fromWire(getString(payload, "view"));
@@ -249,7 +265,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     return null;
                 }
                 String eventId = sanitizeToken(getString(payload, "eventId"), 32);
-                return new CommandSpec(kind, reqId, view, quality, effectiveTs, eventTimeSec, eventId);
+                return new CommandSpec(kind, reqId, view, quality, effectiveTs, eventTimeSec, eventId, sunshadeAction);
             } catch (RuntimeException e) {
                 return null;
             }
@@ -334,6 +350,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 highHistoryMs.addLast(nowElapsedMs);
             }
             return Decision.ALLOW;
+        }
+
+        public synchronized boolean rememberIfNew(String reqId) {
+            if (reqId == null || reqId.isEmpty() || seenIds.contains(reqId)) {
+                return false;
+            }
+            rememberId(reqId);
+            return true;
         }
 
         private void rememberId(String reqId) {
@@ -533,6 +557,13 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return sb.toString();
     }
 
+    public static String sunshadeReplyTags(CommandSpec cmd, boolean ok) {
+        return NtfyRequest.TAGS_SUNSHADE_ACK
+                + ",req_" + cmd.reqId
+                + ",act_" + cmd.sunshadeAction
+                + (ok ? ",ok" : ",error");
+    }
+
     // ================================================================= 运行时实例与流控制
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -710,6 +741,18 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         if (!canListenNow()) {
             return;
         }
+        if (spec.kind == CommandKind.SUNSHADE) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            if (Parked.is() || ScreenState.dark()) {
+                return;
+            }
+            boolean open = "open".equals(spec.sunshadeAction);
+            CarMoves.runRemote(app, "sunshade_" + spec.sunshadeAction, CarMoves.sunshade(open),
+                    (res, detail) -> sendSunshadeAck(spec, res, detail));
+            return;
+        }
         long nowElapsed = SystemClock.elapsedRealtime();
         RateLimiter.Decision decision = rateLimiter.evaluateAndAcquire(spec.reqId, spec.quality, nowElapsed);
         if (decision == RateLimiter.Decision.DUPLICATE) {
@@ -868,6 +911,16 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private void sendErrorReplySync(CommandSpec spec, String message) {
         AlertChannel channel = AlertStore.of(app).channel();
         channel.sendText("Snapshot unavailable", message, replyTags(spec, true), NtfyRequest.PRIORITY_DEFAULT);
+    }
+
+    private void sendSunshadeAck(CommandSpec spec, CarMoves.Result res, String detail) {
+        worker.execute(() -> {
+            boolean ok = res == CarMoves.Result.DONE;
+            AlertChannel channel = AlertStore.of(app).channel();
+            String title = "Sunshade " + spec.sunshadeAction + (ok ? " OK" : " failed");
+            String body = res + (detail == null || detail.isEmpty() ? "" : " · " + detail);
+            channel.sendText(title, body, sunshadeReplyTags(spec, ok), NtfyRequest.PRIORITY_LOW);
+        });
     }
 
     // ================================================================= 状态监听回调

@@ -60,6 +60,9 @@ public final class NtfyRequest {
     /** 手机主动抓拍 / 增强 / 历史事件原图回复的基础标签。 */
     public static final String TAGS_MANUAL = "car,camera,manual";
 
+    /** 手机联动本机天窗遮阳帘开关的静默回执标签。 */
+    public static final String TAGS_SUNSHADE_ACK = "car,sunshade,ack";
+
     /** 命令副通道后缀（{@code TOPIC-cmd}）。 */
     public static final String COMMAND_SUFFIX = "-cmd";
 
@@ -67,6 +70,7 @@ public final class NtfyRequest {
     public static final int PRIORITY = 4;
     public static final int PRIORITY_MAX = 5;
     public static final int PRIORITY_DEFAULT = 3;
+    public static final int PRIORITY_LOW = 2;
 
     /** ntfy 允许的字符：字母、数字、下划线、横线。The characters ntfy allows in a topic. */
     private static final String ALPHABET =
@@ -339,7 +343,8 @@ public final class NtfyRequest {
     }
 
     /**
-     * 命令副通道长连接流地址（{@code GET https://<server>/<topic-cmd>/json?since=now}）。
+     * 命令副通道长连接流地址（{@code GET https://<server>/<topic-cmd>/json?since=90s}）：
+     * 回看 90 秒供刚上车唤醒 / 出地库连网时追回手机已发出的新鲜指令（由 {@code SnapshotCommands} 按时间戳与 reqId 去重）。
      */
     public static String commandStreamUrl(String server, String topic) {
         String cmdTopic = commandTopic(topic);
@@ -347,7 +352,7 @@ public final class NtfyRequest {
             return "";
         }
         String base = topicUrl(server, cmdTopic);
-        return base.isEmpty() ? "" : base + "/json?since=now";
+        return base.isEmpty() ? "" : base + "/json?since=90s";
     }
 
     /**

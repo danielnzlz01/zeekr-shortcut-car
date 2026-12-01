@@ -36,7 +36,7 @@ public class SnapshotCommandsTest {
         String cmdTopic = NtfyRequest.commandTopic(TOPIC);
         assertEquals(TOPIC + "-cmd", cmdTopic);
         assertTrue(NtfyRequest.looksLikeTopic(cmdTopic));
-        assertEquals("https://ntfy.sh/" + TOPIC + "-cmd/json?since=now",
+        assertEquals("https://ntfy.sh/" + TOPIC + "-cmd/json?since=90s",
                 NtfyRequest.commandStreamUrl("", TOPIC));
 
         String alarmUrl = NtfyRequest.photoUrl("", TOPIC, "Alert", "Body", "alert_1.jpg",
@@ -81,6 +81,20 @@ public class SnapshotCommandsTest {
         assertEquals(SnapshotCommands.CommandKind.EVENT, evSpec.kind);
         assertEquals(1_732_990_000L, evSpec.eventTimeSec);
         assertTrue(SnapshotCommands.replyTags(evSpec, false).contains("ev_ev99"));
+
+        // Sunshade command allows up to 180s wake catch-up and validates open/close
+        String sunshadeGood = "{\"event\":\"message\",\"time\":1733000100,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"sunshade\\\",\\\"reqId\\\":\\\"sh_1\\\","
+                + "\\\"action\\\":\\\"open\\\",\\\"ts\\\":1732999950}\"}";
+        SnapshotCommands.CommandSpec shSpec = SnapshotCommands.CommandSpec.parseNdjsonLine(sunshadeGood, now);
+        assertNotNull(shSpec);
+        assertEquals(SnapshotCommands.CommandKind.SUNSHADE, shSpec.kind);
+        assertEquals("open", shSpec.sunshadeAction);
+        assertTrue(SnapshotCommands.sunshadeReplyTags(shSpec, true).contains("act_open,ok"));
+
+        String sunshadeBad = "{\"event\":\"message\",\"time\":1733000100,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"sunshade\\\",\\\"reqId\\\":\\\"sh_2\\\",\\\"action\\\":\\\"tilt\\\"}\"}";
+        assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine(sunshadeBad, now));
     }
 
     @Test

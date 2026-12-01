@@ -178,6 +178,8 @@
     <string name="smart_button_action_mirrors">Lipat / buka cermin sisi</string>
     <string name="smart_button_action_charging_cap">Penutup port pengecasan</string>
     <string name="smart_button_action_view_360">Paparan 360 kilang</string>
+    <string name="smart_button_action_sunshade_open">Buka bidai bumbung kaca</string>
+    <string name="smart_button_action_sunshade_close">Tutup bidai bumbung kaca</string>
     <string name="smart_button_action_welcome_light">Pertunjukan lampu sambutan</string>
     <string name="smart_button_action_charging_light">Pertunjukan lampu pengecasan</string>
     <string name="smart_button_action_driving_light">Pertunjukan lampu pemanduan</string>
