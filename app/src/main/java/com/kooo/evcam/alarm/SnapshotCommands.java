@@ -166,7 +166,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         SNAP("snap"),
         ENHANCE("enhance"),
         EVENT("event"),
-        SUNSHADE("sunshade");
+        SUNSHADE("sunshade"),
+        SUNSHADE_CFG("sunshade_cfg");
 
         public final String wire;
 
@@ -181,6 +182,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "enhance": return ENHANCE;
                 case "event": return EVENT;
                 case "sunshade": return SUNSHADE;
+                case "sunshade_cfg": return SUNSHADE_CFG;
                 default: return null;
             }
         }
@@ -196,9 +198,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public final long eventTimeSec;
         public final String eventId;
         public final String sunshadeAction;
+        public final int sunriseOffsetMin;
+        public final int sunsetOffsetMin;
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
                     long timestampSec, long eventTimeSec, String eventId, String sunshadeAction) {
+            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction, 0, 0);
+        }
+
+        CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
+                    long timestampSec, long eventTimeSec, String eventId, String sunshadeAction,
+                    int sunriseOffsetMin, int sunsetOffsetMin) {
             this.kind = kind;
             this.reqId = reqId;
             this.view = view;
@@ -207,6 +217,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             this.eventTimeSec = eventTimeSec;
             this.eventId = eventId;
             this.sunshadeAction = sunshadeAction == null ? "" : sunshadeAction;
+            this.sunriseOffsetMin = Math.max(-120, Math.min(120, sunriseOffsetMin));
+            this.sunsetOffsetMin = Math.max(-120, Math.min(120, sunsetOffsetMin));
         }
 
         /**
@@ -244,7 +256,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
                 long cmdTs = getLong(payload, "ts", outerTimeSec);
                 long effectiveTs = cmdTs > 0 ? cmdTs : outerTimeSec;
-                long maxAgeSec = kind == CommandKind.SUNSHADE ? MAX_SUNSHADE_COMMAND_AGE_SEC : MAX_COMMAND_AGE_SEC;
+                long maxAgeSec;
+                if (kind == CommandKind.SUNSHADE_CFG) {
+                    maxAgeSec = 24L * 3600L;
+                } else if (kind == CommandKind.SUNSHADE) {
+                    maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
+                } else {
+                    maxAgeSec = MAX_COMMAND_AGE_SEC;
+                }
                 if (effectiveTs <= 0 || Math.abs(nowEpochSec - effectiveTs) > maxAgeSec) {
                     return null;
                 }
@@ -258,6 +277,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     sunshadeAction = rawAct;
                 }
 
+                int riseOffset = (int) getLong(payload, "riseOffsetMin", 0L);
+                int setOffset = (int) getLong(payload, "setOffsetMin", 0L);
+
                 ViewMode view = ViewMode.fromWire(getString(payload, "view"));
                 QualityTier quality = QualityTier.fromWire(getString(payload, "quality"));
                 long eventTimeSec = getLong(payload, "eventTimeSec", 0L);
@@ -265,7 +287,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     return null;
                 }
                 String eventId = sanitizeToken(getString(payload, "eventId"), 32);
-                return new CommandSpec(kind, reqId, view, quality, effectiveTs, eventTimeSec, eventId, sunshadeAction);
+                return new CommandSpec(kind, reqId, view, quality, effectiveTs, eventTimeSec, eventId,
+                        sunshadeAction, riseOffset, setOffset);
             } catch (RuntimeException e) {
                 return null;
             }
@@ -739,6 +762,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private void handleCommandOnMain(CommandSpec spec) {
         if (!canListenNow()) {
+            return;
+        }
+        if (spec.kind == CommandKind.SUNSHADE_CFG) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            com.kooo.evcam.automation.AutoSunshadeStore.of(app)
+                    .setOffsets(spec.sunriseOffsetMin, spec.sunsetOffsetMin);
+            com.kooo.evcam.automation.AutoSunshade.settingsChanged(app);
+            BlackBox.note("自动遮阳帘：同步手机偏移 rise=" + spec.sunriseOffsetMin
+                    + "m set=" + spec.sunsetOffsetMin + "m");
             return;
         }
         if (spec.kind == CommandKind.SUNSHADE) {

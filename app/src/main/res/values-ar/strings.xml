@@ -1651,4 +1651,6 @@
     <string name="auto_sunshade_test_close">اختبار: إغلاق الستارة الشمسية الآن</string>
     <string name="auto_sunshade_testing_open">جارٍ اختبار فتح الستارة…</string>
     <string name="auto_sunshade_testing_close">جارٍ اختبار إغلاق الستارة…</string>
+    <string name="auto_sunshade_sunrise_offset_title">إزاحة الشروق</string>
+    <string name="auto_sunshade_sunset_offset_title">إزاحة الغروب</string>
 </resources>

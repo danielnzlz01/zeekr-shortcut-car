@@ -44,8 +44,14 @@ final class AutoSunshadeRows {
     static final String KEY_ENABLED = "pref_auto_sunshade_enabled";
     static final String KEY_PHONE = "pref_auto_sunshade_phone";
     static final String KEY_LOCATION = "pref_auto_sunshade_location";
+    static final String KEY_SUNRISE_OFFSET = "pref_auto_sunshade_sunrise_offset";
+    static final String KEY_SUNSET_OFFSET = "pref_auto_sunshade_sunset_offset";
     static final String KEY_TEST_OPEN = "pref_auto_sunshade_test_open";
     static final String KEY_TEST_CLOSE = "pref_auto_sunshade_test_close";
+
+    private static final int[] OFFSET_OPTIONS_MIN = {
+            -120, -90, -60, -45, -30, -15, 0, 15, 30, 45, 60, 90, 120
+    };
 
     private final PreferenceFragmentCompat fragment;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -82,6 +88,22 @@ final class AutoSunshadeRows {
         if (location != null) {
             location.setOnPreferenceClickListener(pref -> {
                 showCoordsDialog(context);
+                return true;
+            });
+        }
+
+        Preference riseOffset = fragment.findPreference(KEY_SUNRISE_OFFSET);
+        if (riseOffset != null) {
+            riseOffset.setOnPreferenceClickListener(pref -> {
+                showOffsetPicker(context, true);
+                return true;
+            });
+        }
+
+        Preference setOffset = fragment.findPreference(KEY_SUNSET_OFFSET);
+        if (setOffset != null) {
+            setOffset.setOnPreferenceClickListener(pref -> {
+                showOffsetPicker(context, false);
                 return true;
             });
         }
@@ -159,6 +181,57 @@ final class AutoSunshadeRows {
                 location.setSummary(R.string.auto_sunshade_location_none);
             }
         }
+
+        Preference riseOffset = fragment.findPreference(KEY_SUNRISE_OFFSET);
+        if (riseOffset != null) {
+            riseOffset.setVisible(enabled);
+            riseOffset.setSummary(formatOffset(store.sunriseOffsetMin()));
+        }
+
+        Preference setOffset = fragment.findPreference(KEY_SUNSET_OFFSET);
+        if (setOffset != null) {
+            setOffset.setVisible(enabled);
+            setOffset.setSummary(formatOffset(store.sunsetOffsetMin()));
+        }
+    }
+
+    private void showOffsetPicker(Context context, boolean isSunrise) {
+        AutoSunshadeStore store = AutoSunshadeStore.of(context);
+        int current = isSunrise ? store.sunriseOffsetMin() : store.sunsetOffsetMin();
+        CharSequence[] items = new CharSequence[OFFSET_OPTIONS_MIN.length];
+        int checked = 6; // 0 min
+        int bestDist = Integer.MAX_VALUE;
+        for (int i = 0; i < OFFSET_OPTIONS_MIN.length; i++) {
+            int m = OFFSET_OPTIONS_MIN[i];
+            items[i] = formatOffset(m);
+            int dist = Math.abs(m - current);
+            if (dist < bestDist) {
+                bestDist = dist;
+                checked = i;
+            }
+        }
+        CamDialogs.show(new MaterialAlertDialogBuilder(context, R.style.Theme_Cam_MaterialAlertDialog)
+                .setTitle(isSunrise ? R.string.auto_sunshade_sunrise_offset_title
+                        : R.string.auto_sunshade_sunset_offset_title)
+                .setSingleChoiceItems(items, checked, (dialog, which) -> {
+                    int chosen = OFFSET_OPTIONS_MIN[which];
+                    if (isSunrise) {
+                        store.setOffsets(chosen, store.sunsetOffsetMin());
+                    } else {
+                        store.setOffsets(store.sunriseOffsetMin(), chosen);
+                    }
+                    AutoSunshade.settingsChanged(context);
+                    refresh();
+                    dialog.dismiss();
+                })
+                .setNegativeButton(R.string.action_cancel, null));
+    }
+
+    private static String formatOffset(int min) {
+        if (min > 0) {
+            return "+" + min + " min";
+        }
+        return min + " min";
     }
 
     private void showPhonePicker(Context context) {

@@ -1587,4 +1587,6 @@
     <string name="auto_sunshade_test_close">Uji: Tutup pelindung matahari sekarang</string>
     <string name="auto_sunshade_testing_open">Menguji buka pelindung matahari…</string>
     <string name="auto_sunshade_testing_close">Menguji tutup pelindung matahari…</string>
+    <string name="auto_sunshade_sunrise_offset_title">Ofset matahari terbit</string>
+    <string name="auto_sunshade_sunset_offset_title">Ofset matahari terbenam</string>
 </resources>
