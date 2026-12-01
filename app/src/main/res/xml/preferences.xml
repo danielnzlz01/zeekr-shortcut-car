@@ -362,6 +362,14 @@
                 android:title="@string/auto_sunshade_location_title" />
 
             <Preference
+                android:key="pref_auto_sunshade_sunrise_offset"
+                android:title="@string/auto_sunshade_sunrise_offset_title" />
+
+            <Preference
+                android:key="pref_auto_sunshade_sunset_offset"
+                android:title="@string/auto_sunshade_sunset_offset_title" />
+
+            <Preference
                 android:key="pref_auto_sunshade_test_open"
                 android:title="@string/auto_sunshade_test_open" />
 

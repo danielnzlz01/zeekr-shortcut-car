@@ -1621,4 +1621,6 @@
     <string name="auto_sunshade_test_close">测试：立即关闭遮阳帘</string>
     <string name="auto_sunshade_testing_open">正在测试打开遮阳帘…</string>
     <string name="auto_sunshade_testing_close">正在测试关闭遮阳帘…</string>
+    <string name="auto_sunshade_sunrise_offset_title">日出偏移</string>
+    <string name="auto_sunshade_sunset_offset_title">日落偏移</string>
 </resources>

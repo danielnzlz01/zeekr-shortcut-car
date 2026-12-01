@@ -93,8 +93,8 @@ public final class AutoSunshadeStore {
 
     public void setOffsets(int sunriseMin, int sunsetMin) {
         prefs.edit()
-                .putInt(K_SUNRISE_OFFSET, Math.max(-60, Math.min(60, sunriseMin)))
-                .putInt(K_SUNSET_OFFSET, Math.max(-60, Math.min(60, sunsetMin)))
+                .putInt(K_SUNRISE_OFFSET, Math.max(-120, Math.min(120, sunriseMin)))
+                .putInt(K_SUNSET_OFFSET, Math.max(-120, Math.min(120, sunsetMin)))
                 .apply();
     }
 
