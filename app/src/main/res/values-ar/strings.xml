@@ -1634,4 +1634,21 @@
     <string name="sl_failed_not_wifi">غير متصل بشبكة Wi-Fi. لم يتم التنزيل</string>
     <string name="sl_action_update">تحديث</string>
     <string name="sl_note">بيانات حدود السرعة من OpenStreetMap (© المساهمون في OpenStreetMap) بموجب ترخيص ODbL. يبدأ التنزيل فقط عند النقر، وعبر Wi-Fi فقط، ولا تُستخدم البيانات إلا بعد اجتياز التحقق.</string>
+
+    <string name="auto_sunshade_group">الستارة الشمسية التلقائية (Bluetooth + الغروب)</string>
+    <string name="auto_sunshade_title">الستارة الشمسية التلقائية</string>
+    <string name="auto_sunshade_summary_off">دون إنترنت: تفتح مرة بعد الغروب عند اتصال الهاتف وتغلق مرة بعد الشروق</string>
+    <string name="auto_sunshade_summary_on">الشروق %1$s · الغروب %2$s</string>
+    <string name="auto_sunshade_summary_on_status">الشروق %1$s · الغروب %2$s · %3$s</string>
+    <string name="auto_sunshade_phone_title">الهاتف المستهدف (Bluetooth)</string>
+    <string name="auto_sunshade_phone_any">أي هاتف مقترن</string>
+    <string name="auto_sunshade_phone_item_connected">%1$s (متصل · %2$s)</string>
+    <string name="auto_sunshade_location_title">إحداثيات الشروق والغروب</string>
+    <string name="auto_sunshade_location_none">في انتظار GPS السيارة (انقر للإدخال يدوياً)</string>
+    <string name="auto_sunshade_location_hint">يستخدم GPS السيارة تلقائياً؛ أدخل "خط العرض, خط الطول" يدوياً عند الحاجة</string>
+    <string name="auto_sunshade_location_invalid">إحداثيات غير صالحة</string>
+    <string name="auto_sunshade_test_open">اختبار: فتح الستارة الشمسية الآن</string>
+    <string name="auto_sunshade_test_close">اختبار: إغلاق الستارة الشمسية الآن</string>
+    <string name="auto_sunshade_testing_open">جارٍ اختبار فتح الستارة…</string>
+    <string name="auto_sunshade_testing_close">جارٍ اختبار إغلاق الستارة…</string>
 </resources>

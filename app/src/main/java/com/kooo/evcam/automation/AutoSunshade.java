@@ -1,0 +1,431 @@
+/*
+ * Zeekr Shortcut - https://github.com/dts88/zeekr-shortcut-car
+ * Copyright (C) 2026 dts88
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Additional terms under GPL-3.0 section 7 apply to dts88's code; see NOTICE.md.
+ */
+
+package com.kooo.evcam.automation;
+
+import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+
+import androidx.core.content.ContextCompat;
+
+import com.kooo.evcam.UserExit;
+import com.kooo.evcam.blackbox.BlackBox;
+import com.kooo.evcam.button.CarMoves;
+import com.kooo.evcam.screen.Parked;
+import com.kooo.evcam.screen.ScreenState;
+import com.kooo.evcam.telemetry.Readings;
+import com.kooo.evcam.telemetry.Telemetry;
+import com.kooo.evcam.telemetry.VehicleState;
+
+import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TimeZone;
+import java.util.TreeSet;
+
+/**
+ * Offline in-car Bluetooth Auto Sunshade:
+ * <ul>
+ *   <li>Opens the sunroof shade <b>once</b> per night when the target phone connects after sunset
+ *       — OR immediately if sunset arrives while the phone is already connected (driving).</li>
+ *   <li>Subsequent trips during the same night do nothing (0 extra motor cycles when car is set
+ *       to keep sunshade state on key-fob lock).</li>
+ *   <li>If the phone never connects between sunset and sunrise, the shade never opens.</li>
+ *   <li>Closes <b>once</b> after sunrise (while driving across sunrise or on the first daytime
+ *       trip) ONLY if a night trip opened it during the ending night cycle.</li>
+ *   <li>Works 100% offline (zero mobile data; NOAA solar math + cached car GPS), even in
+ *       underground parking garages and in Drive (D).</li>
+ * </ul>
+ */
+public final class AutoSunshade implements ScreenState.Listener, Telemetry.Listener {
+
+    /** Check connected Bluetooth phones every 3 s while the car screen is lit. */
+    private static final long POLL_MS = 3_000L;
+    /** Minimum gap between sunshade actuation attempts (avoids motor chatter on retries). */
+    private static final long RETRY_COOLDOWN_MS = 30_000L;
+    private static final int MAX_RETRIES_PER_CYCLE = 2;
+
+    /** System hidden BT profile IDs for car-side phone calls (HFP client) and audio (A2DP sink). */
+    private static final int PROFILE_HEADSET_CLIENT = 16;
+    private static final int PROFILE_A2DP_SINK = 11;
+
+    public enum Action {
+        NONE,
+        OPEN,
+        CLOSE
+    }
+
+    public static final class Decision {
+        public final Action action;
+        public final String cycleKey;
+
+        Decision(Action action, String cycleKey) {
+            this.action = action;
+            this.cycleKey = cycleKey;
+        }
+    }
+
+    private static final AutoSunshade INSTANCE = new AutoSunshade();
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable pollTask = this::pollTick;
+    private final Runnable transitionTask = this::onSolarTransition;
+
+    private Context app;
+    private boolean installed;
+    private boolean watching;
+    private boolean inFlight;
+    private long lastAttemptElapsedMs;
+    private String retryCycleKey = "";
+    private int retryCount;
+
+    private AutoSunshade() {
+    }
+
+    public static void install(Context context) {
+        Context appCtx = context.getApplicationContext();
+        INSTANCE.main.post(() -> {
+            INSTANCE.app = appCtx;
+            if (!INSTANCE.installed) {
+                INSTANCE.installed = true;
+                ScreenState.addListener(INSTANCE);
+            }
+            INSTANCE.reconcile();
+        });
+    }
+
+    public static void settingsChanged(Context context) {
+        Context appCtx = context.getApplicationContext();
+        INSTANCE.main.post(() -> {
+            INSTANCE.app = appCtx;
+            INSTANCE.retryCycleKey = "";
+            INSTANCE.retryCount = 0;
+            INSTANCE.reconcile();
+        });
+    }
+
+    /**
+     * Pure decision rule (unit-tested in {@code AutoSunshadeTest}):
+     * <ul>
+     *   <li>Night + phone connected + not yet opened this night -&gt; {@link Action#OPEN}</li>
+     *   <li>Day + phone connected + opened during the ending night + not yet closed today -&gt; {@link Action#CLOSE}</li>
+     *   <li>Otherwise -&gt; {@link Action#NONE}</li>
+     * </ul>
+     */
+    public static Decision evaluate(SolarTimes.Evaluation solar, boolean phoneConnected,
+                                    String lastOpenedNightKey, String lastClosedDayKey) {
+        if (solar == null || !phoneConnected) {
+            return new Decision(Action.NONE, "");
+        }
+        String opened = lastOpenedNightKey == null ? "" : lastOpenedNightKey;
+        String closed = lastClosedDayKey == null ? "" : lastClosedDayKey;
+        if (solar.isNight) {
+            if (!solar.nightKey.equals(opened)) {
+                return new Decision(Action.OPEN, solar.nightKey);
+            }
+            return new Decision(Action.NONE, "");
+        }
+        if (solar.endingNightKey.equals(opened) && !solar.dayKey.equals(closed)) {
+            return new Decision(Action.CLOSE, solar.dayKey);
+        }
+        return new Decision(Action.NONE, "");
+    }
+
+    /** Pure phone-matching rule: empty targetMac matches any connected non-LE phone. */
+    public static boolean matchesTargetPhone(String targetMac, Set<String> connectedMacs,
+                                             boolean anyProfileConnected) {
+        String target = targetMac == null ? "" : targetMac.trim();
+        if (!target.isEmpty()) {
+            if (connectedMacs == null) {
+                return false;
+            }
+            for (String mac : connectedMacs) {
+                if (target.equalsIgnoreCase(mac)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (connectedMacs != null && !connectedMacs.isEmpty()) {
+            return true;
+        }
+        return anyProfileConnected;
+    }
+
+    private void reconcile() {
+        if (app == null) {
+            return;
+        }
+        AutoSunshadeStore store = AutoSunshadeStore.of(app);
+        boolean want = store.enabled() && !UserExit.isExited(app);
+        if (want == watching) {
+            if (want) {
+                scheduleCheck();
+            }
+            return;
+        }
+        watching = want;
+        if (want) {
+            Telemetry.get().addListener(this);
+            BlackBox.note("自动遮阳帘：已开启（本地蓝牙 + 日落日出）");
+            scheduleCheck();
+        } else {
+            Telemetry.get().removeListener(this);
+            main.removeCallbacks(pollTask);
+            main.removeCallbacks(transitionTask);
+            BlackBox.note("自动遮阳帘：已停止");
+        }
+    }
+
+    @Override
+    public void onScreenOn() {
+        main.post(() -> {
+            if (watching) {
+                scheduleCheck();
+            }
+        });
+    }
+
+    @Override
+    public void onScreenOff() {
+        main.post(() -> {
+            main.removeCallbacks(pollTask);
+            main.removeCallbacks(transitionTask);
+        });
+    }
+
+    @Override
+    public void onReadingsChanged(Readings readings) {
+        if (!watching || app == null) {
+            return;
+        }
+        cacheLatestGpsIfAvailable();
+    }
+
+    private void scheduleCheck() {
+        main.removeCallbacks(pollTask);
+        main.removeCallbacks(transitionTask);
+        if (!watching || ScreenState.dark() || Parked.is()) {
+            return;
+        }
+        pollTick();
+        scheduleNextSolarTransition();
+    }
+
+    private void onSolarTransition() {
+        if (!watching || ScreenState.dark() || Parked.is()) {
+            return;
+        }
+        BlackBox.note("自动遮阳帘：日出/日落时刻到达，立即检查");
+        evaluateAndAct();
+        scheduleNextSolarTransition();
+    }
+
+    private void scheduleNextSolarTransition() {
+        main.removeCallbacks(transitionTask);
+        if (!watching || app == null || ScreenState.dark() || Parked.is()) {
+            return;
+        }
+        AutoSunshadeStore store = AutoSunshadeStore.of(app);
+        long nowMs = System.currentTimeMillis();
+        SolarTimes.Evaluation solar = SolarTimes.evaluate(
+                nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
+                store.sunriseOffsetMin(), store.sunsetOffsetMin());
+        long delayMs = solar.nextTransitionMs - nowMs + 1_500L;
+        if (delayMs > 0 && delayMs <= 18L * 3600_000L) {
+            main.postDelayed(transitionTask, delayMs);
+        }
+    }
+
+    private void pollTick() {
+        main.removeCallbacks(pollTask);
+        if (!watching || ScreenState.dark() || Parked.is()) {
+            return;
+        }
+        cacheLatestGpsIfAvailable();
+        evaluateAndAct();
+        main.postDelayed(pollTask, POLL_MS);
+    }
+
+    private void evaluateAndAct() {
+        if (!watching || app == null || inFlight || ScreenState.dark() || Parked.is()) {
+            return;
+        }
+        AutoSunshadeStore store = AutoSunshadeStore.of(app);
+        if (!store.enabled()) {
+            return;
+        }
+        boolean connected = isTargetPhoneConnected(app, store.phoneMac());
+        if (!connected) {
+            return;
+        }
+        long nowMs = System.currentTimeMillis();
+        SolarTimes.Evaluation solar = SolarTimes.evaluate(
+                nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
+                store.sunriseOffsetMin(), store.sunsetOffsetMin());
+        Decision decision = evaluate(solar, true, store.lastOpenedNightKey(), store.lastClosedDayKey());
+        if (decision.action == Action.NONE) {
+            return;
+        }
+
+        long elapsed = SystemClock.elapsedRealtime();
+        if (decision.cycleKey.equals(retryCycleKey)) {
+            if (retryCount >= MAX_RETRIES_PER_CYCLE) {
+                return;
+            }
+            if (elapsed - lastAttemptElapsedMs < RETRY_COOLDOWN_MS) {
+                return;
+            }
+        } else {
+            retryCycleKey = decision.cycleKey;
+            retryCount = 0;
+        }
+
+        boolean open = decision.action == Action.OPEN;
+        inFlight = true;
+        lastAttemptElapsedMs = elapsed;
+        String label = open ? "auto_sunshade_open" : "auto_sunshade_close";
+        BlackBox.note("自动遮阳帘：" + (open ? "日落后手机已连，打开遮阳帘" : "日出后关闭昨夜打开的遮阳帘")
+                + " (" + decision.cycleKey + ")");
+        CarMoves.runRemote(app, label, CarMoves.sunshade(open), (res, detail) -> main.post(() -> {
+            inFlight = false;
+            String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
+            if (res == CarMoves.Result.DONE) {
+                retryCount = 0;
+                if (open) {
+                    store.markNightOpened(decision.cycleKey);
+                    store.setLastStatus("Opened " + nowClock);
+                } else {
+                    store.markDayClosed(decision.cycleKey);
+                    store.setLastStatus("Closed " + nowClock);
+                }
+                BlackBox.noteImportant("自动遮阳帘：" + (open ? "已打开" : "已关闭")
+                        + " (" + decision.cycleKey + ") " + (detail == null ? "" : detail));
+            } else {
+                retryCount++;
+                store.setLastStatus((open ? "Open" : "Close") + " failed " + nowClock + " (" + res + ")");
+                BlackBox.noteImportant("自动遮阳帘：" + (open ? "打开" : "关闭") + "失败 " + res
+                        + (detail == null ? "" : " " + detail));
+            }
+        }));
+    }
+
+    private void cacheLatestGpsIfAvailable() {
+        if (app == null) {
+            return;
+        }
+        AutoSunshadeStore store = AutoSunshadeStore.of(app);
+        VehicleState st = Telemetry.get().latest();
+        if (st != null && st.latitude != null && st.longitude != null
+                && SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
+            store.setCoords(st.latitude, st.longitude);
+            return;
+        }
+        if (store.hasCoords()) {
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        try {
+            LocationManager lm = (LocationManager) app.getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) {
+                return;
+            }
+            for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+                Location loc = lm.getLastKnownLocation(p);
+                if (loc != null && SolarTimes.isValidCoordinate(loc.getLatitude(), loc.getLongitude())) {
+                    store.setCoords(loc.getLatitude(), loc.getLongitude());
+                    return;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Location service unavailable in container
+        }
+    }
+
+    public static boolean isTargetPhoneConnected(Context context, String targetMac) {
+        if (!hasBluetoothConnect(context)) {
+            return false;
+        }
+        BluetoothAdapter adapter = bluetoothAdapter(context);
+        if (adapter == null || !adapter.isEnabled()) {
+            return false;
+        }
+        Set<String> connectedMacs = connectedClassicMacs(adapter);
+        boolean anyProfile = isAnyPhoneProfileConnected(adapter);
+        return matchesTargetPhone(targetMac, connectedMacs, anyProfile);
+    }
+
+    public static Set<String> connectedClassicMacs(BluetoothAdapter adapter) {
+        if (adapter == null) {
+            return Collections.emptySet();
+        }
+        try {
+            Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+            if (bonded == null || bonded.isEmpty()) {
+                return Collections.emptySet();
+            }
+            Method isConnected = BluetoothDevice.class.getMethod("isConnected");
+            Set<String> out = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (BluetoothDevice d : bonded) {
+                if (d.getType() != BluetoothDevice.DEVICE_TYPE_LE
+                        && Boolean.TRUE.equals(isConnected.invoke(d))) {
+                    String addr = d.getAddress();
+                    if (addr != null && !addr.isEmpty()) {
+                        out.add(addr);
+                    }
+                }
+            }
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isAnyPhoneProfileConnected(BluetoothAdapter adapter) {
+        try {
+            return adapter.getProfileConnectionState(PROFILE_HEADSET_CLIENT) == BluetoothAdapter.STATE_CONNECTED
+                    || adapter.getProfileConnectionState(PROFILE_A2DP_SINK) == BluetoothAdapter.STATE_CONNECTED;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    public static BluetoothAdapter bluetoothAdapter(Context context) {
+        try {
+            BluetoothManager mgr = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+            return mgr == null ? null : mgr.getAdapter();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    public static boolean hasBluetoothConnect(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return true;
+        }
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static String describeCoords(double lat, double lon) {
+        return String.format(Locale.US, "%.4f, %.4f", lat, lon);
+    }
+}

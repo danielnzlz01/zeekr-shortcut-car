@@ -1604,4 +1604,21 @@
     <string name="sl_failed_not_wifi">未连接 Wi-Fi，未下载</string>
     <string name="sl_action_update">更新</string>
     <string name="sl_note">限速数据来自 OpenStreetMap（© OpenStreetMap 贡献者），按 ODbL 授权提供。点按后才下载，仅在 Wi-Fi 下下载，校验通过后启用。</string>
+
+    <string name="auto_sunshade_group">自动遮阳帘（蓝牙 + 日落）</string>
+    <string name="auto_sunshade_title">自动遮阳帘</string>
+    <string name="auto_sunshade_summary_off">离线运行：日落后连上手机蓝牙打开一次，日出后关闭一次</string>
+    <string name="auto_sunshade_summary_on">日出 %1$s · 日落 %2$s</string>
+    <string name="auto_sunshade_summary_on_status">日出 %1$s · 日落 %2$s · %3$s</string>
+    <string name="auto_sunshade_phone_title">目标手机蓝牙</string>
+    <string name="auto_sunshade_phone_any">任意已配对手机</string>
+    <string name="auto_sunshade_phone_item_connected">%1$s（已连接 · %2$s）</string>
+    <string name="auto_sunshade_location_title">日出日落坐标</string>
+    <string name="auto_sunshade_location_none">等待车机 GPS（点击可手动输入）</string>
+    <string name="auto_sunshade_location_hint">默认自动取车机 GPS；无定位时可手动填「纬度, 经度」</string>
+    <string name="auto_sunshade_location_invalid">坐标格式无效，请输入「纬度, 经度」</string>
+    <string name="auto_sunshade_test_open">测试：立即打开遮阳帘</string>
+    <string name="auto_sunshade_test_close">测试：立即关闭遮阳帘</string>
+    <string name="auto_sunshade_testing_open">正在测试打开遮阳帘…</string>
+    <string name="auto_sunshade_testing_close">正在测试关闭遮阳帘…</string>
 </resources>

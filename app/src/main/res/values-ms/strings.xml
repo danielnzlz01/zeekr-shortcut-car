@@ -1570,4 +1570,21 @@
     <string name="sl_failed_not_wifi">Tiada Wi-Fi. Tiada apa-apa dimuat turun</string>
     <string name="sl_action_update">Kemas kini</string>
     <string name="sl_note">Data had laju daripada OpenStreetMap (© penyumbang OpenStreetMap) di bawah ODbL. Muat turun bermula hanya apabila anda mengetik, hanya melalui Wi-Fi, dan data digunakan hanya selepas lulus pengesahan.</string>
+
+    <string name="auto_sunshade_group">Pelindung Matahari Auto (BT + Matahari Terbenam)</string>
+    <string name="auto_sunshade_title">Pelindung Matahari Auto</string>
+    <string name="auto_sunshade_summary_off">Luar talian: buka sekali selepas matahari terbenam bila BT telefon disambung, tutup sekali selepas matahari terbit</string>
+    <string name="auto_sunshade_summary_on">Terbit %1$s · Terbenam %2$s</string>
+    <string name="auto_sunshade_summary_on_status">Terbit %1$s · Terbenam %2$s · %3$s</string>
+    <string name="auto_sunshade_phone_title">Telefon sasaran (Bluetooth)</string>
+    <string name="auto_sunshade_phone_any">Mana-mana telefon berpasangan</string>
+    <string name="auto_sunshade_phone_item_connected">%1$s (Disambung · %2$s)</string>
+    <string name="auto_sunshade_location_title">Koordinat matahari terbit / terbenam</string>
+    <string name="auto_sunshade_location_none">Menunggu GPS kereta (ketik untuk tetapkan)</string>
+    <string name="auto_sunshade_location_hint">Menggunakan GPS kereta secara automatik; masukkan "lat, lon" jika GPS tiada</string>
+    <string name="auto_sunshade_location_invalid">Koordinat tidak sah</string>
+    <string name="auto_sunshade_test_open">Uji: Buka pelindung matahari sekarang</string>
+    <string name="auto_sunshade_test_close">Uji: Tutup pelindung matahari sekarang</string>
+    <string name="auto_sunshade_testing_open">Menguji buka pelindung matahari…</string>
+    <string name="auto_sunshade_testing_close">Menguji tutup pelindung matahari…</string>
 </resources>
