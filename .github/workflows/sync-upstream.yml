@@ -2,8 +2,8 @@ name: Sync Upstream & Release APK
 
 on:
   schedule:
-    # Check dts88/zeekr-shortcut-car every 4 hours for new v* release tags
-    - cron: '17 */4 * * *'
+    # Check dts88/zeekr-shortcut-car once daily for new v* release tags
+    - cron: '17 8 * * *'
   workflow_dispatch:
 
 permissions:
@@ -157,11 +157,24 @@ jobs:
         if: steps.check.outputs.has_update == 'true'
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric Maven repository
+        if: steps.check.outputs.has_update == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-m2-robolectric-${{ hashFiles('**/build.gradle*', '**/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-m2-robolectric-
+
       - name: Run unit tests & build signed release APK
         if: steps.check.outputs.has_update == 'true'
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest assembleRelease --stacktrace
+          ./gradlew :app:testDebugUnitTest assembleRelease --stacktrace || (
+            echo "First Gradle run failed (transient Maven/Robolectric download?), retrying once..."
+            sleep 10
+            ./gradlew :app:testDebugUnitTest assembleRelease --stacktrace
+          )
 
       - name: Prepare APK & push synced main + tag
         if: steps.check.outputs.has_update == 'true'
