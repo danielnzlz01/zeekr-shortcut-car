@@ -656,23 +656,47 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return NtfyRequest.TAGS_WARN_ACK + ",req_" + reqId + (ok ? ",ok" : ",error");
     }
 
-    /**
-     * Builds a compact (< 350 byte) live telemetry JSON snapshot from local ECARX {@link Readings}
-     * and direct {@link CarAccess} reads for OpenZeekr's real-time dashboard.
-     */
-    public static String buildLiveStatusJson(Readings r, Integer shadeStep, Integer centralLockRaw,
-                                             boolean valetActive, long cfgVersion, long nowEpochSec) {
-        return buildLiveStatusJson(r, null, shadeStep, centralLockRaw, valetActive, cfgVersion, nowEpochSec);
+    /** Optional extra telemetry collected alongside core ECARX signals for OpenZeekr's Telemetry tab. */
+    public static final class ExtraTelemetry {
+        public Integer winFL;
+        public Integer winFR;
+        public Integer winRL;
+        public Integer winRR;
+        public Boolean hvacOn;
+        public Float hvacDrvC;
+        public Float hvacPasC;
+        public Boolean screenOn;
+        public Boolean recording;
+        public Double usbFreeGb;
+        public Double usbTotalGb;
+        public Double lat;
+        public Double lon;
+        public String appVer;
     }
 
     /**
-     * Builds a compact (< 350 byte) live telemetry JSON snapshot, falling back to direct
+     * Builds a compact live telemetry JSON snapshot from local ECARX {@link Readings}
+     * and direct {@link CarAccess} reads for OpenZeekr's Telemetry tab.
+     */
+    public static String buildLiveStatusJson(Readings r, Integer shadeStep, Integer centralLockRaw,
+                                             boolean valetActive, long cfgVersion, long nowEpochSec) {
+        return buildLiveStatusJson(r, null, shadeStep, centralLockRaw, valetActive, cfgVersion, nowEpochSec, null);
+    }
+
+    /**
+     * Builds a compact live telemetry JSON snapshot, falling back to direct
      * {@link CarAccess#sensor(int)} / {@link CarAccess#read(int, int)} queries whenever
      * {@link Readings} has paused float polling (e.g. parked or core-only telemetry mode).
      */
     public static String buildLiveStatusJson(Readings r, CarAccess access, Integer shadeStep,
                                              Integer centralLockRaw, boolean valetActive,
                                              long cfgVersion, long nowEpochSec) {
+        return buildLiveStatusJson(r, access, shadeStep, centralLockRaw, valetActive, cfgVersion, nowEpochSec, null);
+    }
+
+    public static String buildLiveStatusJson(Readings r, CarAccess access, Integer shadeStep,
+                                             Integer centralLockRaw, boolean valetActive,
+                                             long cfgVersion, long nowEpochSec, ExtraTelemetry extra) {
         JsonObject o = new JsonObject();
         o.addProperty("ts", nowEpochSec);
         o.addProperty("cfgVersion", cfgVersion);
@@ -700,6 +724,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (sentry != null) o.addProperty("sentry", sentry);
             Integer driveMode = r.code(Signal.DRIVE_MODE);
             if (driveMode != null) o.addProperty("driveMode", driveMode);
+            String ign = r.text(Signal.IGNITION);
+            if (ign != null && !ign.isEmpty()) o.addProperty("ign", ign);
+            Integer pwrFlow = r.code(Signal.POWER_FLOW);
+            if (pwrFlow != null) o.addProperty("pwrFlow", pwrFlow);
         }
 
         int doorsMask = 0;
@@ -715,6 +743,40 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         Boolean cp = readDoorBool(r, access, Signal.CHARGE_PORT);
         if (cp != null) o.addProperty("chargePortOpen", cp);
 
+        // Cabin occupancy (5-bit mask: driver=1, pass=2, RL=4, RC=8, RR=16) & driver belt
+        int seatsMask = 0;
+        boolean anySeatSignal = false;
+        Boolean sDrv = readSeatOccupied(r, access, Signal.SEAT_DRIVER);
+        if (sDrv != null) { anySeatSignal = true; if (sDrv) seatsMask |= 1; }
+        Boolean sPas = readSeatOccupied(r, access, Signal.SEAT_PASSENGER);
+        if (sPas != null) { anySeatSignal = true; if (sPas) seatsMask |= 2; }
+        Boolean sRL = readSeatOccupied(r, access, Signal.SEAT_REAR_LEFT);
+        if (sRL != null) { anySeatSignal = true; if (sRL) seatsMask |= 4; }
+        Boolean sRC = readSeatOccupied(r, access, Signal.SEAT_REAR_CENTER);
+        if (sRC != null) { anySeatSignal = true; if (sRC) seatsMask |= 8; }
+        Boolean sRR = readSeatOccupied(r, access, Signal.SEAT_REAR_RIGHT);
+        if (sRR != null) { anySeatSignal = true; if (sRR) seatsMask |= 16; }
+        if (anySeatSignal) {
+            o.addProperty("seatsMask", seatsMask);
+        }
+        Boolean drvBelt = readBeltFastened(r, access, Signal.BELT_DRIVER);
+        if (drvBelt != null) o.addProperty("drvBelt", drvBelt);
+
+        // Exterior lights bitmask: lowBeam=1, highBeam=2, drl=4, rearFog=8
+        int lightsMask = 0;
+        boolean anyLightSignal = false;
+        Boolean lLow = readDoorBool(r, access, Signal.LOW_BEAM);
+        if (lLow != null) { anyLightSignal = true; if (lLow) lightsMask |= 1; }
+        Boolean lHigh = readDoorBool(r, access, Signal.HIGH_BEAM);
+        if (lHigh != null) { anyLightSignal = true; if (lHigh) lightsMask |= 2; }
+        Boolean lDrl = readDoorBool(r, access, Signal.DRL);
+        if (lDrl != null) { anyLightSignal = true; if (lDrl) lightsMask |= 4; }
+        Boolean lFog = readDoorBool(r, access, Signal.REAR_FOG);
+        if (lFog != null) { anyLightSignal = true; if (lFog) lightsMask |= 8; }
+        if (anyLightSignal) {
+            o.addProperty("lightsMask", lightsMask);
+        }
+
         if (shadeStep != null && shadeStep >= 1 && shadeStep <= 26) {
             o.addProperty("shadeStep", shadeStep);
             o.addProperty("shadePct", Math.round(((shadeStep - 1) * 100f) / 25f));
@@ -722,7 +784,36 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         if (centralLockRaw != null) {
             o.addProperty("locked", centralLockRaw == 1);
         }
+
+        if (extra != null) {
+            if (isValidPct(extra.winFL)) o.addProperty("winFL", extra.winFL);
+            if (isValidPct(extra.winFR)) o.addProperty("winFR", extra.winFR);
+            if (isValidPct(extra.winRL)) o.addProperty("winRL", extra.winRL);
+            if (isValidPct(extra.winRR)) o.addProperty("winRR", extra.winRR);
+            if (extra.hvacOn != null) o.addProperty("hvacOn", extra.hvacOn);
+            if (isValidSetpoint(extra.hvacDrvC)) o.addProperty("hvacDrvC", round1(extra.hvacDrvC));
+            if (isValidSetpoint(extra.hvacPasC)) o.addProperty("hvacPasC", round1(extra.hvacPasC));
+            if (extra.screenOn != null) o.addProperty("screenOn", extra.screenOn);
+            if (extra.recording != null) o.addProperty("recording", extra.recording);
+            if (extra.usbFreeGb != null && extra.usbFreeGb >= 0.0) o.addProperty("usbFreeGb", round1(extra.usbFreeGb.floatValue()));
+            if (extra.usbTotalGb != null && extra.usbTotalGb > 0.0) o.addProperty("usbTotalGb", round1(extra.usbTotalGb.floatValue()));
+            if (extra.lat != null && extra.lon != null && com.kooo.evcam.automation.SolarTimes.isValidCoordinate(extra.lat, extra.lon)) {
+                o.addProperty("lat", Math.round(extra.lat * 10000.0) / 10000.0);
+                o.addProperty("lon", Math.round(extra.lon * 10000.0) / 10000.0);
+            }
+            if (extra.appVer != null && !extra.appVer.trim().isEmpty()) {
+                o.addProperty("appVer", extra.appVer.trim());
+            }
+        }
         return o.toString();
+    }
+
+    private static boolean isValidPct(Integer v) {
+        return v != null && v >= 0 && v <= 100;
+    }
+
+    private static boolean isValidSetpoint(Float v) {
+        return v != null && !Float.isNaN(v) && !Float.isInfinite(v) && v >= 14f && v <= 32f;
     }
 
     private static Float readSensorFloat(Readings r, CarAccess access, Signal signal) {
@@ -752,6 +843,32 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private static boolean readDoorOpen(Readings r, CarAccess access, Signal signal) {
         return Boolean.TRUE.equals(readDoorBool(r, access, signal));
+    }
+
+    private static Boolean readSeatOccupied(Readings r, CarAccess access, Signal signal) {
+        Boolean b = r != null ? r.bool(signal) : null;
+        if (b != null) return b;
+        if (access == null) return null;
+        Integer raw = signal.kind == Signal.Kind.SENSOR_EVENT
+                ? access.sensorEvent(signal.id)
+                : (signal.zone != 0 ? access.read(signal.id, signal.zone) : access.read(signal.id));
+        if (raw == null) return null;
+        int low = raw & 0xFF;
+        if (low == 2) return Boolean.TRUE;
+        if (low == 1) return Boolean.FALSE;
+        return null;
+    }
+
+    private static Boolean readBeltFastened(Readings r, CarAccess access, Signal signal) {
+        Boolean b = r != null ? r.bool(signal) : null;
+        if (b != null) return b;
+        if (access == null) return null;
+        Integer raw = access.sensorEvent(signal.id);
+        if (raw == null) return null;
+        int low = raw & 0xFF;
+        if (low == 1) return Boolean.TRUE;
+        if (low == 0) return Boolean.FALSE;
+        return null;
     }
 
     private static double round1(float v) {
@@ -1244,6 +1361,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             long nowSec = System.currentTimeMillis() / 1000L;
             CarConfigStore cfgStore = CarConfigStore.of(app);
+            ExtraTelemetry extra = collectExtraTelemetry(access);
             String json = buildLiveStatusJson(
                     readings,
                     access,
@@ -1251,11 +1369,86 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     lockRaw,
                     cfgStore.valetActive(nowSec),
                     cfgStore.cfgVersion(),
-                    nowSec
+                    nowSec,
+                    extra
             );
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText("Live car status", json, statusReplyTags(reqId), NtfyRequest.PRIORITY_LOW);
         });
+    }
+
+    private ExtraTelemetry collectExtraTelemetry(CarAccess access) {
+        ExtraTelemetry extra = new ExtraTelemetry();
+        if (access != null) {
+            Integer winPosId = CarNames.function("IBcm", "BCM_FUNC_WINDOW_POS");
+            if (winPosId != null) {
+                extra.winFL = readWindowPct(access, winPosId, CarNames.window(CarNames.WINDOW_ROW_1_LEFT));
+                extra.winFR = readWindowPct(access, winPosId, CarNames.window(CarNames.WINDOW_ROW_1_RIGHT));
+                extra.winRL = readWindowPct(access, winPosId, CarNames.window(CarNames.WINDOW_ROW_2_LEFT));
+                extra.winRR = readWindowPct(access, winPosId, CarNames.window(CarNames.WINDOW_ROW_2_RIGHT));
+            }
+            Integer hvacPwrId = CarNames.function("IHvac", "HVAC_FUNC_POWER");
+            if (hvacPwrId != null) {
+                Integer raw = access.read(hvacPwrId, CarNames.zone(CarNames.ALL));
+                if (raw == null) raw = access.read(hvacPwrId);
+                if (raw != null) extra.hvacOn = (raw == 1);
+            }
+            Integer hvacTempId = CarNames.function("IHvac", "HVAC_FUNC_TEMP");
+            if (hvacTempId != null) {
+                extra.hvacDrvC = access.readFloat(hvacTempId, CarNames.zone(CarNames.DRIVER));
+                extra.hvacPasC = access.readFloat(hvacTempId, CarNames.zone(CarNames.PASSENGER));
+            }
+        }
+        extra.screenOn = !ScreenState.dark();
+        try {
+            extra.recording = CameraKeeper.get(app).isRecording();
+        } catch (RuntimeException ignored) {
+            // ignore
+        }
+        try {
+            File dir = StorageHelper.getPhotoDir(app);
+            if (dir != null && dir.exists()) {
+                long total = dir.getTotalSpace();
+                long usable = dir.getUsableSpace();
+                if (total > 0L) {
+                    extra.usbTotalGb = total / (1024.0 * 1024.0 * 1024.0);
+                    extra.usbFreeGb = usable / (1024.0 * 1024.0 * 1024.0);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // ignore
+        }
+        com.kooo.evcam.telemetry.VehicleState st = Telemetry.get().latest();
+        if (st != null && st.latitude != null && st.longitude != null
+                && com.kooo.evcam.automation.SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
+            extra.lat = st.latitude;
+            extra.lon = st.longitude;
+        } else {
+            com.kooo.evcam.automation.AutoSunshadeStore sunStore =
+                    com.kooo.evcam.automation.AutoSunshadeStore.of(app);
+            if (sunStore.hasCoords()) {
+                extra.lat = sunStore.lat();
+                extra.lon = sunStore.lon();
+            }
+        }
+        try {
+            extra.appVer = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        return extra;
+    }
+
+    private static Integer readWindowPct(CarAccess access, int posId, int zone) {
+        if (zone == 0) return null;
+        Float f = access.readFloat(posId, zone);
+        if (f != null && !Float.isNaN(f) && !Float.isInfinite(f)) {
+            int p = Math.round(f);
+            if (p >= 0 && p <= 100) return p;
+        }
+        Integer i = access.read(posId, zone);
+        if (i != null && i >= 0 && i <= 100) return i;
+        return null;
     }
 
     private void sendSecureAck(String reqId, CarMoves.Result res, String detail) {

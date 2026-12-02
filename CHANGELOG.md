@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.3-alpha] - 2026-12-02
+
+- Telemetry (`status` over ntfy): expanded the on-demand car snapshot with 4 side window positions, HVAC power & driver/passenger setpoints, 5-seat cabin occupancy & driver seatbelt, exterior lights mask, ignition/power-flow, screen & dashcam recording state, USB free/total space, cached GPS coordinates, and head-unit app version for OpenZeekr's new Telemetry tab.
+
 ## [4.25.5.2-alpha] - 2026-12-02
 
 - Live dashboard (`status` over ntfy): read cabin temp, outside temp, battery temp, SoC, range, odometer, speed, and door states directly via `CarAccess.sensor()` / `read()` when Telemetry float polling is paused (parked or core-only mode) so OpenZeekr's live telemetry chips always populate.
