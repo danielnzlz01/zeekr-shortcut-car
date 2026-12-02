@@ -165,4 +165,43 @@ public class SnapshotCommandsTest {
         assertTrue(SnapshotCommands.QualityTier.STANDARD.gridMaxBytes < SnapshotCommands.QualityTier.HIGH.gridMaxBytes);
         assertTrue(SnapshotCommands.QualityTier.HIGH.singleMaxBytes < SnapshotCommands.QualityTier.HIGH.gridMaxBytes);
     }
+
+    @Test
+    public void parsesCarCfgAndStatusCommandsAndBuildsCompactLiveStatusJson() {
+        long now = 1_733_000_100L;
+        String carCfgLine = "{\"event\":\"message\",\"time\":1733000100,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"car_cfg\\\",\\\"reqId\\\":\\\"cfg_42\\\","
+                + "\\\"cfgVersion\\\":1733000100,\\\"ts\\\":1732990000,"
+                + "\\\"sunshade\\\":{\\\"riseOffsetMin\\\":-90,\\\"setOffsetMin\\\":30},"
+                + "\\\"valet\\\":{\\\"active\\\":true,\\\"maxSpeedKmh\\\":30,\\\"autoLockIdleMin\\\":5}}\"}";
+        SnapshotCommands.CommandSpec cfgSpec = SnapshotCommands.CommandSpec.parseNdjsonLine(carCfgLine, now);
+        assertNotNull(cfgSpec);
+        assertEquals(SnapshotCommands.CommandKind.CAR_CFG, cfgSpec.kind);
+        assertEquals("cfg_42", cfgSpec.reqId);
+        assertEquals(1_733_000_100L, cfgSpec.cfgVersion);
+        assertNotNull(cfgSpec.rawPayload);
+        assertEquals("car,cfg,ack,req_cfg_42,v_1733000100,ok",
+                SnapshotCommands.cfgAckTags("cfg_42", 1_733_000_100L, true));
+
+        String statusGood = "{\"event\":\"message\",\"time\":1733000100,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"status\\\",\\\"reqId\\\":\\\"st_7\\\",\\\"ts\\\":1733000095}\"}";
+        SnapshotCommands.CommandSpec stSpec = SnapshotCommands.CommandSpec.parseNdjsonLine(statusGood, now);
+        assertNotNull(stSpec);
+        assertEquals(SnapshotCommands.CommandKind.STATUS, stSpec.kind);
+        assertEquals("car,status,req_st_7", SnapshotCommands.statusReplyTags("st_7"));
+
+        // Stale status request (>60s) must be ignored
+        String statusStale = "{\"event\":\"message\",\"time\":1733000000,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"status\\\",\\\"reqId\\\":\\\"st_old\\\",\\\"ts\\\":1733000000}\"}";
+        assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine(statusStale, now));
+
+        // Live status JSON includes shadePct (step 26 -> 100%, step 1 -> 0%), locked, valet, cfgVersion
+        String json = SnapshotCommands.buildLiveStatusJson(null, 26, 1, true, 99L, now);
+        assertTrue(json.contains("\"shadeStep\":26"));
+        assertTrue(json.contains("\"shadePct\":100"));
+        assertTrue(json.contains("\"locked\":true"));
+        assertTrue(json.contains("\"valet\":true"));
+        assertTrue(json.contains("\"cfgVersion\":99"));
+        assertTrue(json.length() < 350);
+    }
 }

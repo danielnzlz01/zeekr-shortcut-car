@@ -24,6 +24,7 @@ import com.kooo.evcam.UserExit;
 import com.kooo.evcam.alarm.media.AlertPicture;
 import com.kooo.evcam.alarm.media.PictureBudget;
 import com.kooo.evcam.alarm.ntfy.NtfyRequest;
+import com.kooo.evcam.automation.CarConfigStore;
 import com.kooo.evcam.blackbox.BlackBox;
 import com.kooo.evcam.button.CarMoves;
 import com.kooo.evcam.camera.CameraKeeper;
@@ -31,7 +32,10 @@ import com.kooo.evcam.camera.CameraSlots;
 import com.kooo.evcam.camera.MultiCameraManager;
 import com.kooo.evcam.screen.Parked;
 import com.kooo.evcam.screen.ScreenState;
+import com.kooo.evcam.telemetry.CarAccess;
+import com.kooo.evcam.telemetry.CarNames;
 import com.kooo.evcam.telemetry.Readings;
+import com.kooo.evcam.telemetry.Signal;
 import com.kooo.evcam.telemetry.Telemetry;
 import com.kooo.evcam.zeekr.LaneCycle;
 
@@ -167,7 +171,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         ENHANCE("enhance"),
         EVENT("event"),
         SUNSHADE("sunshade"),
-        SUNSHADE_CFG("sunshade_cfg");
+        SUNSHADE_CFG("sunshade_cfg"),
+        CAR_CFG("car_cfg"),
+        STATUS("status");
 
         public final String wire;
 
@@ -183,6 +189,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "event": return EVENT;
                 case "sunshade": return SUNSHADE;
                 case "sunshade_cfg": return SUNSHADE_CFG;
+                case "car_cfg": return CAR_CFG;
+                case "status": return STATUS;
                 default: return null;
             }
         }
@@ -200,15 +208,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public final String sunshadeAction;
         public final int sunriseOffsetMin;
         public final int sunsetOffsetMin;
+        public final long cfgVersion;
+        public final JsonObject rawPayload;
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
                     long timestampSec, long eventTimeSec, String eventId, String sunshadeAction) {
-            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction, 0, 0);
+            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction, 0, 0, 0L, null);
         }
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
                     long timestampSec, long eventTimeSec, String eventId, String sunshadeAction,
-                    int sunriseOffsetMin, int sunsetOffsetMin) {
+                    int sunriseOffsetMin, int sunsetOffsetMin, long cfgVersion, JsonObject rawPayload) {
             this.kind = kind;
             this.reqId = reqId;
             this.view = view;
@@ -219,6 +229,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             this.sunshadeAction = sunshadeAction == null ? "" : sunshadeAction;
             this.sunriseOffsetMin = Math.max(-120, Math.min(120, sunriseOffsetMin));
             this.sunsetOffsetMin = Math.max(-120, Math.min(120, sunsetOffsetMin));
+            this.cfgVersion = Math.max(0L, cfgVersion);
+            this.rawPayload = rawPayload;
         }
 
         /**
@@ -257,10 +269,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 long cmdTs = getLong(payload, "ts", outerTimeSec);
                 long effectiveTs = cmdTs > 0 ? cmdTs : outerTimeSec;
                 long maxAgeSec;
-                if (kind == CommandKind.SUNSHADE_CFG) {
+                if (kind == CommandKind.SUNSHADE_CFG || kind == CommandKind.CAR_CFG) {
                     maxAgeSec = 24L * 3600L;
                 } else if (kind == CommandKind.SUNSHADE) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
+                } else if (kind == CommandKind.STATUS) {
+                    maxAgeSec = 60L;
                 } else {
                     maxAgeSec = MAX_COMMAND_AGE_SEC;
                 }
@@ -279,6 +293,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
                 int riseOffset = (int) getLong(payload, "riseOffsetMin", 0L);
                 int setOffset = (int) getLong(payload, "setOffsetMin", 0L);
+                long cfgVersion = getLong(payload, "cfgVersion", 0L);
 
                 ViewMode view = ViewMode.fromWire(getString(payload, "view"));
                 QualityTier quality = QualityTier.fromWire(getString(payload, "quality"));
@@ -288,7 +303,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
                 String eventId = sanitizeToken(getString(payload, "eventId"), 32);
                 return new CommandSpec(kind, reqId, view, quality, effectiveTs, eventTimeSec, eventId,
-                        sunshadeAction, riseOffset, setOffset);
+                        sunshadeAction, riseOffset, setOffset, cfgVersion, payload);
             } catch (RuntimeException e) {
                 return null;
             }
@@ -587,6 +602,77 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 + (ok ? ",ok" : ",error");
     }
 
+    public static String cfgAckTags(String reqId, long cfgVersion, boolean ok) {
+        StringBuilder sb = new StringBuilder(NtfyRequest.TAGS_CFG_ACK);
+        sb.append(",req_").append(reqId);
+        if (cfgVersion > 0L) {
+            sb.append(",v_").append(cfgVersion);
+        }
+        sb.append(ok ? ",ok" : ",error");
+        return sb.toString();
+    }
+
+    public static String statusReplyTags(String reqId) {
+        return NtfyRequest.TAGS_STATUS + ",req_" + reqId;
+    }
+
+    /**
+     * Builds a compact (< 350 byte) live telemetry JSON snapshot from local ECARX {@link Readings}
+     * and direct {@link CarAccess} reads for OpenZeekr's real-time dashboard.
+     */
+    public static String buildLiveStatusJson(Readings r, Integer shadeStep, Integer centralLockRaw,
+                                             boolean valetActive, long cfgVersion, long nowEpochSec) {
+        JsonObject o = new JsonObject();
+        o.addProperty("ts", nowEpochSec);
+        o.addProperty("cfgVersion", cfgVersion);
+        o.addProperty("valet", valetActive);
+        if (r != null) {
+            Float inside = r.number(Signal.TEMP_INSIDE);
+            if (inside != null) o.addProperty("cabinC", round1(inside));
+            Float outside = r.number(Signal.TEMP_OUTSIDE);
+            if (outside != null) o.addProperty("outC", round1(outside));
+            Float soc = r.number(Signal.BATTERY);
+            if (soc != null) o.addProperty("soc", Math.round(soc));
+            Float range = r.number(Signal.RANGE);
+            if (range != null) o.addProperty("rangeKm", Math.round(range));
+            Float battC = r.number(Signal.BATTERY_TEMP);
+            if (battC != null) o.addProperty("battC", round1(battC));
+            Float odo = r.number(Signal.ODOMETER);
+            if (odo != null) o.addProperty("odoKm", Math.round(odo));
+            Float spd = r.number(Signal.SPEED);
+            if (spd != null) o.addProperty("speedKmh", Math.round(spd));
+            String gear = r.text(Signal.GEAR);
+            if (gear != null && !gear.isEmpty()) o.addProperty("gear", gear);
+            Integer sentry = r.code(Signal.SENTRY_MODE);
+            if (sentry != null) o.addProperty("sentry", sentry);
+            Integer driveMode = r.code(Signal.DRIVE_MODE);
+            if (driveMode != null) o.addProperty("driveMode", driveMode);
+
+            int doorsMask = 0;
+            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_DRIVER))) doorsMask |= 1;
+            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_PASSENGER))) doorsMask |= 2;
+            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_REAR_LEFT))) doorsMask |= 4;
+            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_REAR_RIGHT))) doorsMask |= 8;
+            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_FRUNK))) doorsMask |= 16;
+            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_TRUNK))) doorsMask |= 32;
+            o.addProperty("doorsMask", doorsMask);
+            Boolean cp = r.bool(Signal.CHARGE_PORT);
+            if (cp != null) o.addProperty("chargePortOpen", cp);
+        }
+        if (shadeStep != null && shadeStep >= 1 && shadeStep <= 26) {
+            o.addProperty("shadeStep", shadeStep);
+            o.addProperty("shadePct", Math.round(((shadeStep - 1) * 100f) / 25f));
+        }
+        if (centralLockRaw != null) {
+            o.addProperty("locked", centralLockRaw == 1);
+        }
+        return o.toString();
+    }
+
+    private static double round1(float v) {
+        return Math.round(v * 10.0) / 10.0;
+    }
+
     // ================================================================= 运行时实例与流控制
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -773,6 +859,25 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             com.kooo.evcam.automation.AutoSunshade.settingsChanged(app);
             BlackBox.note("自动遮阳帘：同步手机偏移 rise=" + spec.sunriseOffsetMin
                     + "m set=" + spec.sunsetOffsetMin + "m");
+            sendCfgAck(spec.reqId, spec.cfgVersion, true,
+                    "rise=" + spec.sunriseOffsetMin + "m set=" + spec.sunsetOffsetMin + "m");
+            return;
+        }
+        if (spec.kind == CommandKind.CAR_CFG) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            long appliedVer = CarConfigStore.of(app).applyRemoteConfig(
+                    app, spec.rawPayload, System.currentTimeMillis());
+            BlackBox.note("车机配置：已同步手机配置 v=" + appliedVer);
+            sendCfgAck(spec.reqId, appliedVer, true, "v=" + appliedVer);
+            return;
+        }
+        if (spec.kind == CommandKind.STATUS) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            sendLiveStatusReply(spec.reqId);
             return;
         }
         if (spec.kind == CommandKind.SUNSHADE) {
@@ -954,6 +1059,53 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             String title = "Sunshade " + spec.sunshadeAction + (ok ? " OK" : " failed");
             String body = res + (detail == null || detail.isEmpty() ? "" : " · " + detail);
             channel.sendText(title, body, sunshadeReplyTags(spec, ok), NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    private void sendCfgAck(String reqId, long cfgVersion, boolean ok, String detail) {
+        worker.execute(() -> {
+            AlertChannel channel = AlertStore.of(app).channel();
+            String body = detail == null ? "ok" : detail;
+            channel.sendText("Car config synced", body, cfgAckTags(reqId, cfgVersion, ok), NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    private void sendLiveStatusReply(String reqId) {
+        worker.execute(() -> {
+            Readings readings = Telemetry.get().readings();
+            CarAccess access = Telemetry.get().carAccess();
+            Integer shadeStep = null;
+            Integer lockRaw = null;
+            if (access != null) {
+                int allZone = CarNames.zone(CarNames.ALL);
+                int shadeZone = CarNames.sunroofShadeWindow();
+                shadeStep = access.read(Signal.SUNROOF_SHADE.id, allZone);
+                if (shadeStep == null) {
+                    shadeStep = access.read(Signal.SUNROOF_SHADE.id, shadeZone);
+                }
+                Integer lockId = CarNames.function("ISafety", "SETTING_FUNC_CENTRAL_LOCK");
+                if (lockId != null) {
+                    lockRaw = access.read(lockId, allZone);
+                    if (lockRaw == null) {
+                        lockRaw = access.read(lockId);
+                    }
+                }
+            }
+            if (shadeStep == null && readings != null) {
+                shadeStep = readings.code(Signal.SUNROOF_SHADE);
+            }
+            long nowSec = System.currentTimeMillis() / 1000L;
+            CarConfigStore cfgStore = CarConfigStore.of(app);
+            String json = buildLiveStatusJson(
+                    readings,
+                    shadeStep,
+                    lockRaw,
+                    cfgStore.valetActive(nowSec),
+                    cfgStore.cfgVersion(),
+                    nowSec
+            );
+            AlertChannel channel = AlertStore.of(app).channel();
+            channel.sendText("Live car status", json, statusReplyTags(reqId), NtfyRequest.PRIORITY_LOW);
         });
     }
 

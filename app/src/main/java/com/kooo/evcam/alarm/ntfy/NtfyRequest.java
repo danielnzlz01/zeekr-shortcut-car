@@ -63,6 +63,12 @@ public final class NtfyRequest {
     /** 手机联动本机天窗遮阳帘开关的静默回执标签。 */
     public static final String TAGS_SUNSHADE_ACK = "car,sunshade,ack";
 
+    /** 手机下发统一车机配置（car_cfg / sunshade_cfg）的确认回执标签。 */
+    public static final String TAGS_CFG_ACK = "car,cfg,ack";
+
+    /** 车机实时状态（温度、电量、门窗、遮阳帘步进、哨兵档位）回传标签。 */
+    public static final String TAGS_STATUS = "car,status";
+
     /** 命令副通道后缀（{@code TOPIC-cmd}）。 */
     public static final String COMMAND_SUFFIX = "-cmd";
 
