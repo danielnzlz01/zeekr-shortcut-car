@@ -911,6 +911,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     app, spec.rawPayload, System.currentTimeMillis());
             BlackBox.note("车机配置：已同步手机配置 v=" + appliedVer);
             com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
+            com.kooo.evcam.automation.ValetGuard.configUpdated(app);
             sendCfgAck(spec.reqId, appliedVer, true, "v=" + appliedVer);
             return;
         }

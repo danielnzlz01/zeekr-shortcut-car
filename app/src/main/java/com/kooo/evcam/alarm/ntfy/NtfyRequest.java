@@ -78,6 +78,9 @@ public final class NtfyRequest {
     /** 远程喊话 / 声光威慑（warn / warn_audio）确认回执标签。 */
     public static final String TAGS_WARN_ACK = "car,warn,ack";
 
+    /** 车机离线代客泊车守护（ValetGuard）告警与自动闭锁通知标签。 */
+    public static final String TAGS_VALET = "car,valet,warning";
+
     /** 命令副通道后缀（{@code TOPIC-cmd}）。 */
     public static final String COMMAND_SUFFIX = "-cmd";
 
