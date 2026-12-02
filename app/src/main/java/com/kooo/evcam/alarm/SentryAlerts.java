@@ -258,6 +258,8 @@ public final class SentryAlerts implements Telemetry.Listener {
                 BlackBox.note("哨兵提醒：不发（" + decision + "）");
                 return;
             }
+            // 高危哨兵（默认仅 ALARM 4 档）本地自动声光威慑，无需等待手机指令
+            SentryDeterrence.onConfirmedTrigger(app, trigger);
             if (!AlertStore.of(app).picture()) {
                 photoDone = true;
                 send();

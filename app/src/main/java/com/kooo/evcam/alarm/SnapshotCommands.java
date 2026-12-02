@@ -176,7 +176,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         STATUS("status"),
         CLIMATE_HANDOFF("climate_handoff"),
         SECURE_ALL("secure_all"),
-        FIND_LIGHTS("find_lights");
+        FIND_LIGHTS("find_lights"),
+        WARN("warn"),
+        WARN_AUDIO("warn_audio");
 
         public final String wire;
 
@@ -197,6 +199,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "climate_handoff": return CLIMATE_HANDOFF;
                 case "secure_all": return SECURE_ALL;
                 case "find_lights": return FIND_LIGHTS;
+                case "warn": return WARN;
+                case "warn_audio": return WARN_AUDIO;
                 default: return null;
             }
         }
@@ -216,15 +220,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public final int sunsetOffsetMin;
         public final long cfgVersion;
         public final JsonObject rawPayload;
+        public final String attachmentUrl;
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
                     long timestampSec, long eventTimeSec, String eventId, String sunshadeAction) {
-            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction, 0, 0, 0L, null);
+            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction, 0, 0, 0L, null, "");
         }
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
                     long timestampSec, long eventTimeSec, String eventId, String sunshadeAction,
-                    int sunriseOffsetMin, int sunsetOffsetMin, long cfgVersion, JsonObject rawPayload) {
+                    int sunriseOffsetMin, int sunsetOffsetMin, long cfgVersion, JsonObject rawPayload,
+                    String attachmentUrl) {
             this.kind = kind;
             this.reqId = reqId;
             this.view = view;
@@ -237,6 +243,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             this.sunsetOffsetMin = Math.max(-120, Math.min(120, sunsetOffsetMin));
             this.cfgVersion = Math.max(0L, cfgVersion);
             this.rawPayload = rawPayload;
+            this.attachmentUrl = attachmentUrl == null ? "" : attachmentUrl;
         }
 
         /**
@@ -254,6 +261,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
                 JsonObject payload = root;
                 long outerTimeSec = getLong(root, "time", 0L);
+                String attUrl = "";
+                JsonElement attEl = root.get("attachment");
+                if (attEl != null && attEl.isJsonObject()) {
+                    String candidate = getString(attEl.getAsJsonObject(), "url");
+                    if (candidate.toLowerCase(Locale.ROOT).startsWith("https://")) {
+                        attUrl = candidate;
+                    }
+                }
                 String eventType = getString(root, "event");
                 if (!eventType.isEmpty()) {
                     if (!"message".equals(eventType)) {
@@ -279,7 +294,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     maxAgeSec = 24L * 3600L;
                 } else if (kind == CommandKind.CLIMATE_HANDOFF) {
                     maxAgeSec = 3600L;
-                } else if (kind == CommandKind.SUNSHADE || kind == CommandKind.SECURE_ALL || kind == CommandKind.FIND_LIGHTS) {
+                } else if (kind == CommandKind.SUNSHADE || kind == CommandKind.SECURE_ALL
+                        || kind == CommandKind.FIND_LIGHTS || kind == CommandKind.WARN
+                        || kind == CommandKind.WARN_AUDIO) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
                 } else if (kind == CommandKind.STATUS) {
                     maxAgeSec = 60L;
@@ -287,6 +304,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     maxAgeSec = MAX_COMMAND_AGE_SEC;
                 }
                 if (effectiveTs <= 0 || Math.abs(nowEpochSec - effectiveTs) > maxAgeSec) {
+                    return null;
+                }
+                if (kind == CommandKind.WARN_AUDIO && attUrl.isEmpty()) {
                     return null;
                 }
 
@@ -311,7 +331,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
                 String eventId = sanitizeToken(getString(payload, "eventId"), 32);
                 return new CommandSpec(kind, reqId, view, quality, effectiveTs, eventTimeSec, eventId,
-                        sunshadeAction, riseOffset, setOffset, cfgVersion, payload);
+                        sunshadeAction, riseOffset, setOffset, cfgVersion, payload, attUrl);
             } catch (RuntimeException e) {
                 return null;
             }
@@ -632,6 +652,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return NtfyRequest.TAGS_FIND_ACK + ",req_" + reqId + (ok ? ",ok" : ",error");
     }
 
+    public static String warnAckTags(String reqId, boolean ok) {
+        return NtfyRequest.TAGS_WARN_ACK + ",req_" + reqId + (ok ? ",ok" : ",error");
+    }
+
     /**
      * Builds a compact (< 350 byte) live telemetry JSON snapshot from local ECARX {@link Readings}
      * and direct {@link CarAccess} reads for OpenZeekr's real-time dashboard.
@@ -941,6 +965,20 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     (res, detail) -> sendFindAck(spec.reqId, res, detail));
             return;
         }
+        if (spec.kind == CommandKind.WARN) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            handleWarnCommand(spec);
+            return;
+        }
+        if (spec.kind == CommandKind.WARN_AUDIO) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            handleWarnAudioCommand(spec);
+            return;
+        }
         if (spec.kind == CommandKind.SUNSHADE) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
                 return;
@@ -1191,6 +1229,114 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     : res + ": " + detail.trim();
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, findAckTags(reqId, ok), NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    private void handleWarnCommand(CommandSpec spec) {
+        CarConfigStore cfg = CarConfigStore.of(app);
+        String preset = "";
+        String lang = cfg.voiceLang();
+        boolean chime = true;
+        boolean lights = false;
+        String targetWire = "exterior";
+        if (spec.rawPayload != null) {
+            try {
+                if (spec.rawPayload.has("preset")) preset = spec.rawPayload.get("preset").getAsString();
+                if (spec.rawPayload.has("lang")) lang = spec.rawPayload.get("lang").getAsString();
+                if (spec.rawPayload.has("chime")) chime = spec.rawPayload.get("chime").getAsBoolean();
+                if (spec.rawPayload.has("lights")) lights = spec.rawPayload.get("lights").getAsBoolean();
+                if (spec.rawPayload.has("target")) targetWire = spec.rawPayload.get("target").getAsString();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        com.kooo.evcam.sound.CarVoicePlayer.Clip clip =
+                com.kooo.evcam.sound.CarVoicePlayer.Clip.fromPresetWire(preset);
+        if (clip == null) {
+            clip = com.kooo.evcam.sound.CarVoicePlayer.Clip.SENTRY_RECORDING;
+        }
+        com.kooo.evcam.sound.CarVoicePlayer.Target target =
+                com.kooo.evcam.sound.CarVoicePlayer.Target.fromWire(targetWire);
+        BlackBox.note("远程喊话：preset=" + clip + " lang=" + lang + " chime=" + chime + " lights=" + lights);
+        if (lights) {
+            CarMoves.runRemote(app, "warn_lights", CarMoves.sentryLightDeterrence(), (r, d) -> {});
+        }
+        com.kooo.evcam.sound.CarVoicePlayer.playPreset(app, target, lang, chime, clip,
+                (ok, detail) -> sendWarnAck(spec.reqId, ok, detail));
+    }
+
+    private void handleWarnAudioCommand(CommandSpec spec) {
+        boolean chime = true;
+        boolean lights = false;
+        String targetWire = "exterior";
+        if (spec.rawPayload != null) {
+            try {
+                if (spec.rawPayload.has("chime")) chime = spec.rawPayload.get("chime").getAsBoolean();
+                if (spec.rawPayload.has("lights")) lights = spec.rawPayload.get("lights").getAsBoolean();
+                if (spec.rawPayload.has("target")) targetWire = spec.rawPayload.get("target").getAsString();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        final boolean finalChime = chime;
+        final boolean finalLights = lights;
+        final com.kooo.evcam.sound.CarVoicePlayer.Target target =
+                com.kooo.evcam.sound.CarVoicePlayer.Target.fromWire(targetWire);
+        worker.execute(() -> {
+            byte[] wav = downloadBoundedAudioWav(spec.attachmentUrl, 512 * 1024);
+            if (wav == null || wav.length < 44) {
+                sendWarnAck(spec.reqId, false, "Could not download valid WAV audio");
+                return;
+            }
+            if (finalLights) {
+                main.post(() -> CarMoves.runRemote(app, "warn_audio_lights",
+                        CarMoves.sentryLightDeterrence(), (r, d) -> {}));
+            }
+            com.kooo.evcam.sound.CarVoicePlayer.playCustomWav(app, target, finalChime, wav,
+                    (ok, detail) -> sendWarnAck(spec.reqId, ok, detail));
+        });
+    }
+
+    private static byte[] downloadBoundedAudioWav(String urlStr, int maxBytes) {
+        if (urlStr == null || !urlStr.toLowerCase(Locale.ROOT).startsWith("https://")) {
+            return null;
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(15_000);
+            conn.setRequestMethod("GET");
+            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) {
+                return null;
+            }
+            try (java.io.InputStream in = conn.getInputStream();
+                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                byte[] buf = new byte[8 * 1024];
+                int n;
+                int total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > maxBytes) {
+                        return null;
+                    }
+                    out.write(buf, 0, n);
+                }
+                return out.toByteArray();
+            }
+        } catch (IOException | RuntimeException e) {
+            return null;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private void sendWarnAck(String reqId, boolean ok, String detail) {
+        worker.execute(() -> {
+            String title = ok ? "Exterior warning played" : "Warning playback failed";
+            String body = detail == null ? "" : detail;
+            AlertChannel channel = AlertStore.of(app).channel();
+            channel.sendText(title, body, warnAckTags(reqId, ok), NtfyRequest.PRIORITY_LOW);
         });
     }
 
