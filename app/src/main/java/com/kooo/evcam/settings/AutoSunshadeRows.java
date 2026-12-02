@@ -19,25 +19,29 @@ import android.widget.Toast;
 
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
-import androidx.preference.SwitchPreferenceCompat;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.kooo.evcam.R;
 import com.kooo.evcam.automation.AutoSunshade;
 import com.kooo.evcam.automation.AutoSunshadeStore;
+import com.kooo.evcam.automation.CarConfigStore;
 import com.kooo.evcam.automation.SolarTimes;
 import com.kooo.evcam.button.CarMoves;
 import com.kooo.evcam.ui.CamDialogs;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
 
 /**
- * Settings -> Automation -> "Auto Sunshade (BT + Sunset)" rows:
- * enable switch, paired phone picker, GPS/manual coords, and instant Open/Close hardware tests.
+ * Settings -> Automation -> "Auto Sunshade (BT + Sunset)" & "OpenZeekr Synced Settings" rows:
+ * OpenZeekr on the phone is the single source of truth for Auto Sunshade toggle/offsets,
+ * Smart Ready-to-Drive, Sentry Deterrence, and Offline Valet Guard; these rows show live
+ * read-only confirmation on the head unit alongside local BT phone picker and hardware tests.
  */
 final class AutoSunshadeRows {
 
@@ -49,9 +53,10 @@ final class AutoSunshadeRows {
     static final String KEY_TEST_OPEN = "pref_auto_sunshade_test_open";
     static final String KEY_TEST_CLOSE = "pref_auto_sunshade_test_close";
 
-    private static final int[] OFFSET_OPTIONS_MIN = {
-            -120, -90, -60, -45, -30, -15, 0, 15, 30, 45, 60, 90, 120
-    };
+    static final String KEY_OZ_STATUS = "pref_oz_sync_status";
+    static final String KEY_OZ_RTD = "pref_oz_sync_rtd";
+    static final String KEY_OZ_DETER = "pref_oz_sync_deter";
+    static final String KEY_OZ_VALET = "pref_oz_sync_valet";
 
     private final PreferenceFragmentCompat fragment;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -62,19 +67,16 @@ final class AutoSunshadeRows {
 
     void bind() {
         Context context = fragment.getContext();
-        SwitchPreferenceCompat toggle = fragment.findPreference(KEY_ENABLED);
-        if (context == null || toggle == null) {
+        Preference enabledRow = fragment.findPreference(KEY_ENABLED);
+        if (context == null || enabledRow == null) {
             return;
         }
-        AutoSunshadeStore store = AutoSunshadeStore.of(context);
-        toggle.setChecked(store.enabled());
-        toggle.setOnPreferenceChangeListener((pref, newValue) -> {
-            boolean on = Boolean.TRUE.equals(newValue);
-            store.setEnabled(on);
-            AutoSunshade.settingsChanged(context);
-            refresh();
+        Preference.OnPreferenceClickListener managedHint = pref -> {
+            Toast.makeText(context, R.string.oz_sync_managed_by_phone, Toast.LENGTH_SHORT).show();
             return true;
-        });
+        };
+
+        enabledRow.setOnPreferenceClickListener(managedHint);
 
         Preference phone = fragment.findPreference(KEY_PHONE);
         if (phone != null) {
@@ -87,25 +89,24 @@ final class AutoSunshadeRows {
         Preference location = fragment.findPreference(KEY_LOCATION);
         if (location != null) {
             location.setOnPreferenceClickListener(pref -> {
-                showCoordsDialog(context);
+                if (AutoSunshade.refreshGpsNow(context)) {
+                    refresh();
+                    Toast.makeText(context, R.string.auto_sunshade_location_refreshed, Toast.LENGTH_SHORT).show();
+                } else {
+                    showCoordsDialog(context);
+                }
                 return true;
             });
         }
 
         Preference riseOffset = fragment.findPreference(KEY_SUNRISE_OFFSET);
         if (riseOffset != null) {
-            riseOffset.setOnPreferenceClickListener(pref -> {
-                showOffsetPicker(context, true);
-                return true;
-            });
+            riseOffset.setOnPreferenceClickListener(managedHint);
         }
 
         Preference setOffset = fragment.findPreference(KEY_SUNSET_OFFSET);
         if (setOffset != null) {
-            setOffset.setOnPreferenceClickListener(pref -> {
-                showOffsetPicker(context, false);
-                return true;
-            });
+            setOffset.setOnPreferenceClickListener(managedHint);
         }
 
         Preference testOpen = fragment.findPreference(KEY_TEST_OPEN);
@@ -124,6 +125,13 @@ final class AutoSunshadeRows {
             });
         }
 
+        for (String key : new String[]{KEY_OZ_STATUS, KEY_OZ_RTD, KEY_OZ_DETER, KEY_OZ_VALET}) {
+            Preference p = fragment.findPreference(key);
+            if (p != null) {
+                p.setOnPreferenceClickListener(managedHint);
+            }
+        }
+
         refresh();
     }
 
@@ -133,11 +141,13 @@ final class AutoSunshadeRows {
             return;
         }
         AutoSunshadeStore store = AutoSunshadeStore.of(context);
+        CarConfigStore cfg = CarConfigStore.of(context);
         boolean enabled = store.enabled();
+        String onText = context.getString(R.string.oz_sync_val_on);
+        String offText = context.getString(R.string.oz_sync_val_off);
 
-        SwitchPreferenceCompat toggle = fragment.findPreference(KEY_ENABLED);
-        if (toggle != null) {
-            toggle.setChecked(enabled);
+        Preference enabledRow = fragment.findPreference(KEY_ENABLED);
+        if (enabledRow != null) {
             if (enabled) {
                 SolarTimes.Evaluation solar = SolarTimes.evaluate(
                         System.currentTimeMillis(),
@@ -150,19 +160,18 @@ final class AutoSunshadeRows {
                 String rise = SolarTimes.formatTime(solar.todaySunriseMs, tz);
                 String set = SolarTimes.formatTime(solar.todaySunsetMs, tz);
                 String status = store.lastStatus();
-                if (status != null && !status.isEmpty()) {
-                    toggle.setSummary(context.getString(R.string.auto_sunshade_summary_on_status, rise, set, status));
-                } else {
-                    toggle.setSummary(context.getString(R.string.auto_sunshade_summary_on, rise, set));
-                }
+                String base = (status != null && !status.isEmpty())
+                        ? context.getString(R.string.auto_sunshade_summary_on_status, rise, set, status)
+                        : context.getString(R.string.auto_sunshade_summary_on, rise, set);
+                enabledRow.setSummary(onText + " · " + base);
             } else {
-                toggle.setSummary(R.string.auto_sunshade_summary_off);
+                enabledRow.setSummary(offText + " · " + context.getString(R.string.oz_sync_managed_by_phone));
             }
         }
 
         Preference phone = fragment.findPreference(KEY_PHONE);
         if (phone != null) {
-            phone.setVisible(enabled);
+            phone.setVisible(true);
             String mac = store.phoneMac();
             String name = store.phoneName();
             if (mac.isEmpty()) {
@@ -174,9 +183,11 @@ final class AutoSunshadeRows {
 
         Preference location = fragment.findPreference(KEY_LOCATION);
         if (location != null) {
-            location.setVisible(enabled);
+            location.setVisible(true);
             if (store.hasCoords()) {
-                location.setSummary(AutoSunshade.describeCoords(store.lat(), store.lon()));
+                location.setSummary(context.getString(
+                        R.string.auto_sunshade_location_auto_fmt,
+                        AutoSunshade.describeCoords(store.lat(), store.lon())));
             } else {
                 location.setSummary(R.string.auto_sunshade_location_none);
             }
@@ -184,47 +195,66 @@ final class AutoSunshadeRows {
 
         Preference riseOffset = fragment.findPreference(KEY_SUNRISE_OFFSET);
         if (riseOffset != null) {
-            riseOffset.setVisible(enabled);
+            riseOffset.setVisible(true);
             riseOffset.setSummary(formatOffset(store.sunriseOffsetMin()));
         }
 
         Preference setOffset = fragment.findPreference(KEY_SUNSET_OFFSET);
         if (setOffset != null) {
-            setOffset.setVisible(enabled);
+            setOffset.setVisible(true);
             setOffset.setSummary(formatOffset(store.sunsetOffsetMin()));
         }
-    }
 
-    private void showOffsetPicker(Context context, boolean isSunrise) {
-        AutoSunshadeStore store = AutoSunshadeStore.of(context);
-        int current = isSunrise ? store.sunriseOffsetMin() : store.sunsetOffsetMin();
-        CharSequence[] items = new CharSequence[OFFSET_OPTIONS_MIN.length];
-        int checked = 6; // 0 min
-        int bestDist = Integer.MAX_VALUE;
-        for (int i = 0; i < OFFSET_OPTIONS_MIN.length; i++) {
-            int m = OFFSET_OPTIONS_MIN[i];
-            items[i] = formatOffset(m);
-            int dist = Math.abs(m - current);
-            if (dist < bestDist) {
-                bestDist = dist;
-                checked = i;
+        Preference syncStatus = fragment.findPreference(KEY_OZ_STATUS);
+        if (syncStatus != null) {
+            long syncedAt = cfg.syncedAtMs();
+            if (syncedAt > 0L) {
+                String clock = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date(syncedAt));
+                syncStatus.setSummary(context.getString(R.string.oz_sync_status_synced, cfg.cfgVersion(), clock));
+            } else {
+                syncStatus.setSummary(R.string.oz_sync_status_never);
             }
         }
-        CamDialogs.show(new MaterialAlertDialogBuilder(context, R.style.Theme_Cam_MaterialAlertDialog)
-                .setTitle(isSunrise ? R.string.auto_sunshade_sunrise_offset_title
-                        : R.string.auto_sunshade_sunset_offset_title)
-                .setSingleChoiceItems(items, checked, (dialog, which) -> {
-                    int chosen = OFFSET_OPTIONS_MIN[which];
-                    if (isSunrise) {
-                        store.setOffsets(chosen, store.sunsetOffsetMin());
-                    } else {
-                        store.setOffsets(store.sunriseOffsetMin(), chosen);
-                    }
-                    AutoSunshade.settingsChanged(context);
-                    refresh();
-                    dialog.dismiss();
-                })
-                .setNegativeButton(R.string.action_cancel, null));
+
+        Preference rtdRow = fragment.findPreference(KEY_OZ_RTD);
+        if (rtdRow != null) {
+            long nowSec = System.currentTimeMillis() / 1000L;
+            String comfort = cfg.defaultComfortOnConnect() ? onText : offText;
+            String handoff = cfg.preserveSmartClimateHandoff() ? onText : offText;
+            if (cfg.hasActiveClimateHandoff(nowSec)) {
+                handoff = String.format(Locale.US, "%s (%.1f°C)", handoff, cfg.handoffTempC());
+            }
+            rtdRow.setSummary(context.getString(R.string.oz_sync_rtd_summary, comfort, handoff));
+        }
+
+        Preference deterRow = fragment.findPreference(KEY_OZ_DETER);
+        if (deterRow != null) {
+            String lang = cfg.voiceLang().toUpperCase(Locale.US);
+            String alarm = cfg.autoDeterOnAlarm() ? onText : offText;
+            String alert = cfg.autoDeterOnAlert() ? onText : offText;
+            String voice = cfg.deterVoiceEnabled() ? onText : offText;
+            String chime = cfg.deterChimeEnabled() ? onText : offText;
+            String lights = cfg.deterLightsEnabled() ? onText : offText;
+            deterRow.setSummary(context.getString(
+                    R.string.oz_sync_deter_summary, alarm, alert, voice, chime, lights, lang));
+        }
+
+        Preference valetRow = fragment.findPreference(KEY_OZ_VALET);
+        if (valetRow != null) {
+            long nowSec = System.currentTimeMillis() / 1000L;
+            String state = cfg.valetActive(nowSec)
+                    ? context.getString(R.string.oz_sync_valet_active)
+                    : context.getString(R.string.oz_sync_valet_standby);
+            String comfort = cfg.valetEnforceComfort() ? onText : offText;
+            String cabin = cfg.valetCabinWarnings() ? onText : offText;
+            valetRow.setSummary(context.getString(
+                    R.string.oz_sync_valet_summary,
+                    state,
+                    cfg.valetMaxSpeedKmh(),
+                    cfg.valetIdleLockMin(),
+                    comfort,
+                    cabin));
+        }
     }
 
     private static String formatOffset(int min) {

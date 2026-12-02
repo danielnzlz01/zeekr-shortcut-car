@@ -346,9 +346,8 @@
             android:key="cat_auto_sunshade"
             android:title="@string/auto_sunshade_group">
 
-            <SwitchPreferenceCompat
+            <Preference
                 android:key="pref_auto_sunshade_enabled"
-                android:defaultValue="false"
                 android:title="@string/auto_sunshade_title"
                 android:summary="@string/auto_sunshade_summary_off" />
 
@@ -375,6 +374,27 @@
             <Preference
                 android:key="pref_auto_sunshade_test_close"
                 android:title="@string/auto_sunshade_test_close" />
+        </PreferenceCategory>
+
+        <PreferenceCategory
+            android:key="cat_openzeekr_sync"
+            android:title="@string/oz_sync_group">
+
+            <Preference
+                android:key="pref_oz_sync_status"
+                android:title="@string/oz_sync_status_title" />
+
+            <Preference
+                android:key="pref_oz_sync_rtd"
+                android:title="@string/oz_sync_rtd_title" />
+
+            <Preference
+                android:key="pref_oz_sync_deter"
+                android:title="@string/oz_sync_deter_title" />
+
+            <Preference
+                android:key="pref_oz_sync_valet"
+                android:title="@string/oz_sync_valet_title" />
         </PreferenceCategory>
     </PreferenceScreen>
 

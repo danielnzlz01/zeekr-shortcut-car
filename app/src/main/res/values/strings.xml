@@ -1622,4 +1622,21 @@
     <string name="auto_sunshade_testing_close">正在测试关闭遮阳帘…</string>
     <string name="auto_sunshade_sunrise_offset_title">日出偏移</string>
     <string name="auto_sunshade_sunset_offset_title">日落偏移</string>
+    <string name="auto_sunshade_location_auto_fmt">%1$s（自动刷新 GPS，点按立即刷新）</string>
+    <string name="auto_sunshade_location_refreshed">已从车机 GPS 刷新坐标</string>
+    <string name="oz_sync_group">OpenZeekr 同步状态（只读）</string>
+    <string name="oz_sync_managed_by_phone">由手机端 OpenZeekr 管理，请在手机修改并同步</string>
+    <string name="oz_sync_val_on">开</string>
+    <string name="oz_sync_val_off">关</string>
+    <string name="oz_sync_status_title">上次同步</string>
+    <string name="oz_sync_status_synced">已同步 v%1$d · %2$s</string>
+    <string name="oz_sync_status_never">等待手机端 OpenZeekr 首次同步</string>
+    <string name="oz_sync_rtd_title">上车自动就绪</string>
+    <string name="oz_sync_rtd_summary">默认舒适模式：%1$s · 空调接管：%2$s</string>
+    <string name="oz_sync_deter_title">哨兵离线威慑</string>
+    <string name="oz_sync_deter_summary">高危报警：%1$s · 预警：%2$s · 语音：%3$s · 提示音：%4$s · 灯光：%5$s · 语言：%6$s</string>
+    <string name="oz_sync_valet_title">离线代客守卫</string>
+    <string name="oz_sync_valet_active">已激活</string>
+    <string name="oz_sync_valet_standby">待命</string>
+    <string name="oz_sync_valet_summary">%1$s · 限速 %2$d km/h · 无移动 %3$d 分钟自动锁车 · 锁定舒适：%4$s · 车内语音警告：%5$s</string>
 </resources>

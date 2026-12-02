@@ -194,15 +194,28 @@ public final class CarConfigStore {
                 .putLong(KEY_CFG_VERSION, nextVer)
                 .putLong(KEY_SYNCED_AT_MS, nowMs);
 
-        // Sunshade offsets (nested "sunshade" or top-level for backwards compat)
+        // Sunshade toggle, offsets & optional fallback coords (nested "sunshade" or top-level for backwards compat)
         JsonObject sun = optObj(payload, "sunshade");
-        Integer rise = optIntObj(sun != null ? sun : payload, "riseOffsetMin");
-        Integer set = optIntObj(sun != null ? sun : payload, "setOffsetMin");
-        if (rise != null || set != null) {
+        JsonObject sunSrc = sun != null ? sun : payload;
+        Boolean sunEnabled = optBool(sunSrc, "enabled");
+        Integer rise = optIntObj(sunSrc, "riseOffsetMin");
+        Integer set = optIntObj(sunSrc, "setOffsetMin");
+        Double sunLat = optDoubleObj(sunSrc, "lat");
+        Double sunLon = optDoubleObj(sunSrc, "lon");
+        if (sunEnabled != null || rise != null || set != null || (sunLat != null && sunLon != null)) {
             AutoSunshadeStore sunStore = AutoSunshadeStore.of(context);
-            int nextRise = rise != null ? rise : sunStore.sunriseOffsetMin();
-            int nextSet = set != null ? set : sunStore.sunsetOffsetMin();
-            sunStore.setOffsets(nextRise, nextSet);
+            if (sunEnabled != null) {
+                sunStore.setEnabled(sunEnabled);
+            }
+            if (rise != null || set != null) {
+                int nextRise = rise != null ? rise : sunStore.sunriseOffsetMin();
+                int nextSet = set != null ? set : sunStore.sunsetOffsetMin();
+                sunStore.setOffsets(nextRise, nextSet);
+            }
+            if (!sunStore.hasCoords() && sunLat != null && sunLon != null
+                    && SolarTimes.isValidCoordinate(sunLat, sunLon)) {
+                sunStore.setCoords(sunLat, sunLon);
+            }
             AutoSunshade.settingsChanged(context);
         }
 
@@ -293,6 +306,16 @@ public final class CarConfigStore {
         if (el == null || !el.isJsonPrimitive()) return null;
         try {
             return el.getAsLong();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static Double optDoubleObj(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        if (el == null || !el.isJsonPrimitive()) return null;
+        try {
+            return el.getAsDouble();
         } catch (RuntimeException e) {
             return null;
         }

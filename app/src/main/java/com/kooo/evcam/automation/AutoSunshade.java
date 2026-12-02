@@ -58,6 +58,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private static final long POLL_MS = 3_000L;
     /** Minimum gap between sunshade actuation attempts (avoids motor chatter on retries). */
     private static final long RETRY_COOLDOWN_MS = 30_000L;
+    /** Minimum gap between Android LocationManager fallback refreshes when Telemetry GPS is unavailable. */
+    private static final long ANDROID_LOC_REFRESH_MS = 60_000L;
     private static final int MAX_RETRIES_PER_CYCLE = 2;
 
     /** System hidden BT profile IDs for car-side phone calls (HFP client) and audio (A2DP sink). */
@@ -91,6 +93,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private boolean watching;
     private boolean inFlight;
     private long lastAttemptElapsedMs;
+    private long lastAndroidLocElapsedMs;
     private String retryCycleKey = "";
     private int retryCount;
 
@@ -325,39 +328,62 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         }));
     }
 
+    /** Forces an immediate GPS refresh from ECARX Telemetry or Android LocationManager. */
+    public static boolean refreshGpsNow(Context context) {
+        if (context == null) {
+            return false;
+        }
+        return INSTANCE.refreshCoordsInternal(context.getApplicationContext(), true);
+    }
+
     private void cacheLatestGpsIfAvailable() {
         if (app == null) {
             return;
         }
-        AutoSunshadeStore store = AutoSunshadeStore.of(app);
+        refreshCoordsInternal(app, false);
+    }
+
+    private boolean refreshCoordsInternal(Context context, boolean forceAndroidCheck) {
+        AutoSunshadeStore store = AutoSunshadeStore.of(context);
         VehicleState st = Telemetry.get().latest();
         if (st != null && st.latitude != null && st.longitude != null
                 && SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
             store.setCoords(st.latitude, st.longitude);
-            return;
+            return true;
         }
-        if (store.hasCoords()) {
-            return;
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (!forceAndroidCheck && store.hasCoords()
+                && lastAndroidLocElapsedMs > 0L
+                && (nowElapsed - lastAndroidLocElapsedMs) < ANDROID_LOC_REFRESH_MS) {
+            return false;
         }
-        if (ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION)
+        lastAndroidLocElapsedMs = nowElapsed;
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) {
-            return;
+            return false;
         }
         try {
-            LocationManager lm = (LocationManager) app.getSystemService(Context.LOCATION_SERVICE);
+            LocationManager lm = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
             if (lm == null) {
-                return;
+                return false;
             }
+            Location best = null;
             for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
                 Location loc = lm.getLastKnownLocation(p);
                 if (loc != null && SolarTimes.isValidCoordinate(loc.getLatitude(), loc.getLongitude())) {
-                    store.setCoords(loc.getLatitude(), loc.getLongitude());
-                    return;
+                    if (best == null || loc.getTime() > best.getTime()) {
+                        best = loc;
+                    }
                 }
+            }
+            if (best != null) {
+                store.setCoords(best.getLatitude(), best.getLongitude());
+                return true;
             }
         } catch (RuntimeException ignored) {
             // Location service unavailable in container
         }
+        return false;
     }
 
     public static boolean isTargetPhoneConnected(Context context, String targetMac) {

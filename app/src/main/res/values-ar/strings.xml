@@ -1652,4 +1652,21 @@
     <string name="auto_sunshade_testing_close">جارٍ اختبار إغلاق الستارة…</string>
     <string name="auto_sunshade_sunrise_offset_title">إزاحة الشروق</string>
     <string name="auto_sunshade_sunset_offset_title">إزاحة الغروب</string>
+    <string name="auto_sunshade_location_auto_fmt">%1$s (تحديث GPS تلقائي · انقر للتحديث)</string>
+    <string name="auto_sunshade_location_refreshed">تم تحديث الإحداثيات من GPS السيارة</string>
+    <string name="oz_sync_group">إعدادات OpenZeekr المتزامنة (للقراءة فقط)</string>
+    <string name="oz_sync_managed_by_phone">تُدار عبر OpenZeekr على الهاتف — عدّلها هناك وزامنها</string>
+    <string name="oz_sync_val_on">تشغيل</string>
+    <string name="oz_sync_val_off">إيقاف</string>
+    <string name="oz_sync_status_title">آخر مزامنة</string>
+    <string name="oz_sync_status_synced">متزامن v%1$d · %2$s</string>
+    <string name="oz_sync_status_never">بانتظار أول مزامنة من OpenZeekr</string>
+    <string name="oz_sync_rtd_title">الاستعداد للقيادة</string>
+    <string name="oz_sync_rtd_summary">الوضع المريح افتراضياً: %1$s · تسليم التكييف: %2$s</string>
+    <string name="oz_sync_deter_title">ردع وضع الحراسة</string>
+    <string name="oz_sync_deter_summary">إنذار: %1$s · تنبيه: %2$s · صوت: %3$s · رنين: %4$s · أضواء: %5$s · اللغة: %6$s</string>
+    <string name="oz_sync_valet_title">حماية وضع الخادم</string>
+    <string name="oz_sync_valet_active">نشط</string>
+    <string name="oz_sync_valet_standby">استعداد</string>
+    <string name="oz_sync_valet_summary">%1$s · حد %2$d كم/س · قفل بعد %3$d د · قفل المريح: %4$s · تحذير المقصورة: %5$s</string>
 </resources>

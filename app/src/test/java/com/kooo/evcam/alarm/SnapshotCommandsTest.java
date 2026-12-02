@@ -257,4 +257,46 @@ public class SnapshotCommandsTest {
                 + "\"attachment\":{\"name\":\"warn.wav\",\"url\":\"http://evil.example/warn.wav\"}}";
         assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine(audioHttp, now));
     }
+
+    @Test
+    public void buildLiveStatusJsonFallsBackToDirectCarAccessSensors() {
+        long now = 1_733_000_400L;
+        com.kooo.evcam.telemetry.CarAccess stub = new com.kooo.evcam.telemetry.CarAccess() {
+            @Override public Integer read(int id) { return null; }
+            @Override public Integer read(int id, int zone) {
+                if (id == com.kooo.evcam.telemetry.Signal.DOOR_TRUNK.id
+                        && zone == com.kooo.evcam.telemetry.Signal.DOOR_TRUNK.zone) {
+                    return 1;
+                }
+                return 0;
+            }
+            @Override public boolean write(int id, int value) { return false; }
+            @Override public boolean write(int id, int zone, int value) { return false; }
+            @Override public Float readFloat(int id, int zone) { return null; }
+            @Override public boolean writeFloat(int id, int zone, float value) { return false; }
+            @Override public Integer config(int n) { return null; }
+            @Override public String status(int id, int zone) { return null; }
+            @Override public Float sensor(int type) {
+                if (type == com.kooo.evcam.telemetry.Signal.TEMP_INSIDE.id) return 24.6f;
+                if (type == com.kooo.evcam.telemetry.Signal.TEMP_OUTSIDE.id) return 18.2f;
+                if (type == com.kooo.evcam.telemetry.Signal.BATTERY_TEMP.id) return 29.5f;
+                if (type == com.kooo.evcam.telemetry.Signal.BATTERY.id) return 81.4f;
+                if (type == com.kooo.evcam.telemetry.Signal.RANGE.id) return 412.0f;
+                if (type == com.kooo.evcam.telemetry.Signal.ODOMETER.id) return 12345.0f;
+                return null;
+            }
+            @Override public Integer sensorEvent(int type) { return null; }
+        };
+
+        String json = SnapshotCommands.buildLiveStatusJson(null, stub, 14, 1, false, 77L, now);
+        assertTrue(json.contains("\"cabinC\":24.6"));
+        assertTrue(json.contains("\"outC\":18.2"));
+        assertTrue(json.contains("\"battC\":29.5"));
+        assertTrue(json.contains("\"soc\":81"));
+        assertTrue(json.contains("\"rangeKm\":412"));
+        assertTrue(json.contains("\"odoKm\":12345"));
+        assertTrue(json.contains("\"doorsMask\":32"));
+        assertTrue(json.contains("\"shadePct\":52"));
+        assertTrue(json.contains("\"locked\":true"));
+    }
 }
