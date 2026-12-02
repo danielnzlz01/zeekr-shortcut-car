@@ -1614,4 +1614,21 @@
     <string name="auto_sunshade_testing_close">Testing sunshade close…</string>
     <string name="auto_sunshade_sunrise_offset_title">Sunrise offset</string>
     <string name="auto_sunshade_sunset_offset_title">Sunset offset</string>
+    <string name="auto_sunshade_location_auto_fmt">%1$s (auto GPS · tap to refresh)</string>
+    <string name="auto_sunshade_location_refreshed">Coordinates refreshed from car GPS</string>
+    <string name="oz_sync_group">OpenZeekr Synced Settings (Read-Only)</string>
+    <string name="oz_sync_managed_by_phone">Managed by OpenZeekr on your phone — edit there and sync</string>
+    <string name="oz_sync_val_on">On</string>
+    <string name="oz_sync_val_off">Off</string>
+    <string name="oz_sync_status_title">Last Sync</string>
+    <string name="oz_sync_status_synced">Synced v%1$d · %2$s</string>
+    <string name="oz_sync_status_never">Waiting for first sync from OpenZeekr</string>
+    <string name="oz_sync_rtd_title">Ready-to-Drive</string>
+    <string name="oz_sync_rtd_summary">Comfort default: %1$s · Climate handoff: %2$s</string>
+    <string name="oz_sync_deter_title">Sentry Deterrence</string>
+    <string name="oz_sync_deter_summary">Alarm: %1$s · Alert: %2$s · Voice: %3$s · Chime: %4$s · Lights: %5$s · Lang: %6$s</string>
+    <string name="oz_sync_valet_title">Offline Valet Guard</string>
+    <string name="oz_sync_valet_active">Active</string>
+    <string name="oz_sync_valet_standby">Standby</string>
+    <string name="oz_sync_valet_summary">%1$s · Max %2$d km/h · Auto-lock %3$d min · Comfort lock: %4$s · Cabin voice: %5$s</string>
 </resources>

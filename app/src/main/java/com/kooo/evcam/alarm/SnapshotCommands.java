@@ -662,43 +662,59 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
      */
     public static String buildLiveStatusJson(Readings r, Integer shadeStep, Integer centralLockRaw,
                                              boolean valetActive, long cfgVersion, long nowEpochSec) {
+        return buildLiveStatusJson(r, null, shadeStep, centralLockRaw, valetActive, cfgVersion, nowEpochSec);
+    }
+
+    /**
+     * Builds a compact (< 350 byte) live telemetry JSON snapshot, falling back to direct
+     * {@link CarAccess#sensor(int)} / {@link CarAccess#read(int, int)} queries whenever
+     * {@link Readings} has paused float polling (e.g. parked or core-only telemetry mode).
+     */
+    public static String buildLiveStatusJson(Readings r, CarAccess access, Integer shadeStep,
+                                             Integer centralLockRaw, boolean valetActive,
+                                             long cfgVersion, long nowEpochSec) {
         JsonObject o = new JsonObject();
         o.addProperty("ts", nowEpochSec);
         o.addProperty("cfgVersion", cfgVersion);
         o.addProperty("valet", valetActive);
+
+        Float inside = readSensorFloat(r, access, Signal.TEMP_INSIDE);
+        if (inside != null) o.addProperty("cabinC", round1(inside));
+        Float outside = readSensorFloat(r, access, Signal.TEMP_OUTSIDE);
+        if (outside != null) o.addProperty("outC", round1(outside));
+        Float soc = readSensorFloat(r, access, Signal.BATTERY);
+        if (soc != null) o.addProperty("soc", Math.round(soc));
+        Float range = readSensorFloat(r, access, Signal.RANGE);
+        if (range != null) o.addProperty("rangeKm", Math.round(range));
+        Float battC = readSensorFloat(r, access, Signal.BATTERY_TEMP);
+        if (battC != null) o.addProperty("battC", round1(battC));
+        Float odo = readSensorFloat(r, access, Signal.ODOMETER);
+        if (odo != null) o.addProperty("odoKm", Math.round(odo));
+        Float spd = readSensorFloat(r, access, Signal.SPEED);
+        if (spd != null) o.addProperty("speedKmh", Math.round(spd));
+
         if (r != null) {
-            Float inside = r.number(Signal.TEMP_INSIDE);
-            if (inside != null) o.addProperty("cabinC", round1(inside));
-            Float outside = r.number(Signal.TEMP_OUTSIDE);
-            if (outside != null) o.addProperty("outC", round1(outside));
-            Float soc = r.number(Signal.BATTERY);
-            if (soc != null) o.addProperty("soc", Math.round(soc));
-            Float range = r.number(Signal.RANGE);
-            if (range != null) o.addProperty("rangeKm", Math.round(range));
-            Float battC = r.number(Signal.BATTERY_TEMP);
-            if (battC != null) o.addProperty("battC", round1(battC));
-            Float odo = r.number(Signal.ODOMETER);
-            if (odo != null) o.addProperty("odoKm", Math.round(odo));
-            Float spd = r.number(Signal.SPEED);
-            if (spd != null) o.addProperty("speedKmh", Math.round(spd));
             String gear = r.text(Signal.GEAR);
             if (gear != null && !gear.isEmpty()) o.addProperty("gear", gear);
             Integer sentry = r.code(Signal.SENTRY_MODE);
             if (sentry != null) o.addProperty("sentry", sentry);
             Integer driveMode = r.code(Signal.DRIVE_MODE);
             if (driveMode != null) o.addProperty("driveMode", driveMode);
-
-            int doorsMask = 0;
-            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_DRIVER))) doorsMask |= 1;
-            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_PASSENGER))) doorsMask |= 2;
-            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_REAR_LEFT))) doorsMask |= 4;
-            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_REAR_RIGHT))) doorsMask |= 8;
-            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_FRUNK))) doorsMask |= 16;
-            if (Boolean.TRUE.equals(r.bool(Signal.DOOR_TRUNK))) doorsMask |= 32;
-            o.addProperty("doorsMask", doorsMask);
-            Boolean cp = r.bool(Signal.CHARGE_PORT);
-            if (cp != null) o.addProperty("chargePortOpen", cp);
         }
+
+        int doorsMask = 0;
+        if (readDoorOpen(r, access, Signal.DOOR_DRIVER)) doorsMask |= 1;
+        if (readDoorOpen(r, access, Signal.DOOR_PASSENGER)) doorsMask |= 2;
+        if (readDoorOpen(r, access, Signal.DOOR_REAR_LEFT)) doorsMask |= 4;
+        if (readDoorOpen(r, access, Signal.DOOR_REAR_RIGHT)) doorsMask |= 8;
+        if (readDoorOpen(r, access, Signal.DOOR_FRUNK)) doorsMask |= 16;
+        if (readDoorOpen(r, access, Signal.DOOR_TRUNK)) doorsMask |= 32;
+        if (r != null || access != null) {
+            o.addProperty("doorsMask", doorsMask);
+        }
+        Boolean cp = readDoorBool(r, access, Signal.CHARGE_PORT);
+        if (cp != null) o.addProperty("chargePortOpen", cp);
+
         if (shadeStep != null && shadeStep >= 1 && shadeStep <= 26) {
             o.addProperty("shadeStep", shadeStep);
             o.addProperty("shadePct", Math.round(((shadeStep - 1) * 100f) / 25f));
@@ -707,6 +723,35 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             o.addProperty("locked", centralLockRaw == 1);
         }
         return o.toString();
+    }
+
+    private static Float readSensorFloat(Readings r, CarAccess access, Signal signal) {
+        Float v = r != null ? r.number(signal) : null;
+        if (v == null && access != null) {
+            v = access.sensor(signal.id);
+        }
+        if (v == null || Float.isNaN(v) || Float.isInfinite(v)) {
+            return null;
+        }
+        // Guard against common ECARX sentinel values on uninitialized sensors.
+        if ((signal == Signal.TEMP_INSIDE || signal == Signal.TEMP_OUTSIDE || signal == Signal.BATTERY_TEMP)
+                && (v < -60f || v > 120f)) {
+            return null;
+        }
+        return v;
+    }
+
+    private static Boolean readDoorBool(Readings r, CarAccess access, Signal signal) {
+        Boolean b = r != null ? r.bool(signal) : null;
+        if (b != null) return b;
+        if (access == null) return null;
+        Integer raw = signal.zone != 0 ? access.read(signal.id, signal.zone) : access.read(signal.id);
+        if (raw == null) return null;
+        return raw == 1;
+    }
+
+    private static boolean readDoorOpen(Readings r, CarAccess access, Signal signal) {
+        return Boolean.TRUE.equals(readDoorBool(r, access, signal));
     }
 
     private static double round1(float v) {
@@ -1179,9 +1224,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (access != null) {
                 int allZone = CarNames.zone(CarNames.ALL);
                 int shadeZone = CarNames.sunroofShadeWindow();
-                shadeStep = access.read(Signal.SUNROOF_SHADE.id, allZone);
+                shadeStep = access.read(Signal.SUNROOF_SHADE.id, shadeZone);
                 if (shadeStep == null) {
-                    shadeStep = access.read(Signal.SUNROOF_SHADE.id, shadeZone);
+                    shadeStep = access.read(Signal.SUNROOF_SHADE.id, allZone);
+                }
+                if (shadeStep == null) {
+                    shadeStep = access.read(Signal.SUNROOF_SHADE.id);
                 }
                 Integer lockId = CarNames.function("ISafety", "SETTING_FUNC_CENTRAL_LOCK");
                 if (lockId != null) {
@@ -1198,6 +1246,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             CarConfigStore cfgStore = CarConfigStore.of(app);
             String json = buildLiveStatusJson(
                     readings,
+                    access,
                     shadeStep,
                     lockRaw,
                     cfgStore.valetActive(nowSec),

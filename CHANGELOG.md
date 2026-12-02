@@ -11,6 +11,13 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.2-alpha] - 2026-12-02
+
+- Live dashboard (`status` over ntfy): read cabin temp, outside temp, battery temp, SoC, range, odometer, speed, and door states directly via `CarAccess.sensor()` / `read()` when Telemetry float polling is paused (parked or core-only mode) so OpenZeekr's live telemetry chips always populate.
+- OpenZeekr single source of truth: Auto Sunshade toggle and sunrise/sunset offsets are now read-only on the head unit and synced from OpenZeekr (`car_cfg`), alongside a new read-only **OpenZeekr Synced Settings** section showing live confirmation of Ready-to-Drive, Sentry Deterrence, and Offline Valet Guard parameters.
+- Auto Sunshade GPS: removed the one-shot Android `LocationManager` guard so coordinates refresh automatically across trips (60 s cooldown), and tapping Coordinates forces an immediate GPS refresh.
+- Docs: added `docs/FORK_FEATURES.md` documenting all fork capabilities and the OpenZeekr ntfy bridge protocol.
+
 ## [4.25.5.1-alpha] - 2026-12-02
 
 - Upstream sync: merged `dts88/zeekr-shortcut-car` `v4.25.1-alpha` and `v4.25.2-alpha` (larger Cluster blind-spot view and updated Cluster speed-limit/blind-spot window rendering).

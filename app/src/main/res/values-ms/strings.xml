@@ -1588,4 +1588,21 @@
     <string name="auto_sunshade_testing_close">Menguji tutup pelindung matahari…</string>
     <string name="auto_sunshade_sunrise_offset_title">Ofset matahari terbit</string>
     <string name="auto_sunshade_sunset_offset_title">Ofset matahari terbenam</string>
+    <string name="auto_sunshade_location_auto_fmt">%1$s (GPS auto · ketik untuk segar semula)</string>
+    <string name="auto_sunshade_location_refreshed">Koordinat dikemas kini daripada GPS kereta</string>
+    <string name="oz_sync_group">Tetapan Disegerakkan OpenZeekr (Baca Sahaja)</string>
+    <string name="oz_sync_managed_by_phone">Diuruskan oleh OpenZeekr pada telefon — ubah di sana dan segerakkan</string>
+    <string name="oz_sync_val_on">Hidup</string>
+    <string name="oz_sync_val_off">Mati</string>
+    <string name="oz_sync_status_title">Segerakan Terakhir</string>
+    <string name="oz_sync_status_synced">Disegerakkan v%1$d · %2$s</string>
+    <string name="oz_sync_status_never">Menunggu penyegerakan pertama daripada OpenZeekr</string>
+    <string name="oz_sync_rtd_title">Sedia Memandu</string>
+    <string name="oz_sync_rtd_summary">Mod Comfort lalai: %1$s · Sambung HVAC: %2$s</string>
+    <string name="oz_sync_deter_title">Pencegahan Sentry</string>
+    <string name="oz_sync_deter_summary">Penggera: %1$s · Amaran: %2$s · Suara: %3$s · Bunyi: %4$s · Lampu: %5$s · Bahasa: %6$s</string>
+    <string name="oz_sync_valet_title">Pengawal Valet Luar Talian</string>
+    <string name="oz_sync_valet_active">Aktif</string>
+    <string name="oz_sync_valet_standby">Siap sedia</string>
+    <string name="oz_sync_valet_summary">%1$s · Had %2$d km/j · Kunci auto %3$d min · Kunci Comfort: %4$s · Suara kabin: %5$s</string>
 </resources>
