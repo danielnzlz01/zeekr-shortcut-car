@@ -220,7 +220,11 @@ public class CarMovesTest {
             functions.put("IHvac.HVAC_FUNC_RAPID_COOLG_REQ", RAPID_COOL);
             functions.put("IVehicle.SETTING_FUNC_SUSPENSION_HEIGHT_ADJUST", SUSPENSION);
             functions.put("IVehicle.SETTING_FUNC_ENERGY_REGENERATION", REGEN);
+            functions.put("IBcm.BCM_FUNC_WINDOW", 0x21030100);
+            functions.put("IBcm.WINDOW_OPEN", 1);
+            functions.put("IBcm.WINDOW_CLOSE", 0);
             functions.put("IBcm.BCM_FUNC_WINDOW_POS", WINDOW_POS);
+            functions.put("IVehicle.SETTING_FUNC_SUNCURT_SOFT_SWITCH", CarMoves.SHADE_MOVING_FALLBACK_ID);
             functions.put("IHvac.HVAC_FUNC_DEFROST_FRONT_MAX", DEFROST_FRONT);
             functions.put("IADAS.SETTING_FUNC_HDC_SWITCH", HILL_DESCENT);
             functions.put("IADAS.SETTING_FUNC_PEB_MODE", PEB);
@@ -1565,23 +1569,110 @@ public class CarMovesTest {
     }
 
     @Test
-    public void sunshadeFallsBackToDiscreteWhenFloatProducesNoMovement() {
+    public void sunshadeZeekr7xOpensViaSettingFuncAllZoneWithStep26Ignoring1016Float() {
         FakeCar car = new FakeCar() {
             @Override
             public boolean writeFloat(int id, int zone, float value) {
                 writes.add(id + "@" + zone + "=" + value);
-                // Accepted by HAL, but float does not move this vehicle's shade
+                // Real Zeekr 7X accepts float IPC on 0x8 but leaves value at 1016.0
                 return true;
             }
         };
-        car.speed = 18.0f;
+        car.speed = 20.0f; // Driving in D
         int shadeZone = Signal.SUNROOF_SHADE.zone;
-        car.floats.put(WINDOW_POS + "@" + shadeZone, 0f);
-        car.set(Signal.SUNROOF_SHADE.id, shadeZone, 0);
+        car.floats.put(WINDOW_POS + "@" + shadeZone, 1016.0f);
+        car.set(Signal.SUNROOF_SHADE.id, ALL, CarMoves.SHADE_POS_CLOSED);
+        car.set(Signal.SUNROOF_SHADE.id, shadeZone, CarMoves.SHADE_POS_CLOSED);
+
+        // Open must write 26 (0x1a) to 0x20080100 @ VehicleZone.ALL FIRST (not float 100, not 0x1!)
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(true)));
+        assertEquals(1, car.writes.size());
+        assertEquals(Signal.SUNROOF_SHADE.id + "@" + ALL + "=" + CarMoves.SHADE_POS_OPEN, car.writes.get(0));
+
+        // Already open at 26 (0x1a) -> skips redundant write
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(true)));
+        assertEquals(1, car.writes.size());
+
+        // Close writes 1 (0x1) to 0x20080100 @ VehicleZone.ALL
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(false)));
+        assertEquals(2, car.writes.size());
+        assertEquals(Signal.SUNROOF_SHADE.id + "@" + ALL + "=" + CarMoves.SHADE_POS_CLOSED, car.writes.get(1));
+    }
+
+    @Test
+    public void sunshadeDetectsMovementViaSoftSwitchFlagEvenBeforePositionUpdates() {
+        FakeCar car = new FakeCar() {
+            @Override
+            public boolean write(int id, int zone, int value) {
+                writes.add(id + "@" + zone + "=" + value);
+                if (id == Signal.SUNROOF_SHADE.id && zone == ALL && value == CarMoves.SHADE_POS_OPEN) {
+                    // Simulate motor starting (0x20319500 = 1) before 0x20080100 steps increment
+                    values.put(String.valueOf(CarMoves.SHADE_MOVING_FALLBACK_ID), 1);
+                    return true;
+                }
+                return true;
+            }
+        };
+        int shadeZone = Signal.SUNROOF_SHADE.zone;
+        car.floats.put(WINDOW_POS + "@" + shadeZone, 1016.0f);
+        car.set(Signal.SUNROOF_SHADE.id, shadeZone, CarMoves.SHADE_POS_CLOSED);
+        car.values.put(String.valueOf(CarMoves.SHADE_MOVING_FALLBACK_ID), 0);
+
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(true)));
+        assertEquals(1, car.writes.size());
+        assertEquals(Signal.SUNROOF_SHADE.id + "@" + ALL + "=" + CarMoves.SHADE_POS_OPEN, car.writes.get(0));
+    }
+
+    @Test
+    public void sunshadeFallsBackFromAllZoneToShadeZoneAndBcmWindow() {
+        int shadeZone = Signal.SUNROOF_SHADE.zone;
+        FakeCar car = new FakeCar() {
+            @Override
+            public boolean write(int id, int zone, int value) {
+                writes.add(id + "@" + zone + "=" + value);
+                // Ignore 0x20080100@ALL, accept and move only on 0x20080100@0x8
+                if (id == Signal.SUNROOF_SHADE.id && zone == shadeZone && value == CarMoves.SHADE_POS_OPEN) {
+                    values.put(id + "@" + shadeZone, value);
+                }
+                return true;
+            }
+        };
+        car.floats.put(WINDOW_POS + "@" + shadeZone, 1016.0f);
+        car.set(Signal.SUNROOF_SHADE.id, shadeZone, CarMoves.SHADE_POS_CLOSED);
 
         assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(true)));
         assertEquals(2, car.writes.size());
-        assertTrue(car.writes.get(0).startsWith(WINDOW_POS + "@" + shadeZone + "="));
-        assertTrue(car.writes.get(1).startsWith(Signal.SUNROOF_SHADE.id + "@" + shadeZone + "="));
+        assertEquals(Signal.SUNROOF_SHADE.id + "@" + ALL + "=" + CarMoves.SHADE_POS_OPEN, car.writes.get(0));
+        assertEquals(Signal.SUNROOF_SHADE.id + "@" + shadeZone + "=" + CarMoves.SHADE_POS_OPEN, car.writes.get(1));
+    }
+
+    @Test
+    public void sunshadeFallsBackToBcmFuncWindowWhenSettingFuncDoesNotMove() {
+        int shadeZone = Signal.SUNROOF_SHADE.zone;
+        FakeCar car = new FakeCar() {
+            @Override
+            public boolean write(int id, int zone, int value) {
+                writes.add(id + "@" + zone + "=" + value);
+                if (id == 0x21030100 && zone == shadeZone && value == 1) {
+                    values.put(Signal.SUNROOF_SHADE.id + "@" + shadeZone, CarMoves.SHADE_POS_OPEN);
+                }
+                return true;
+            }
+
+            @Override
+            public boolean write(int id, int value) {
+                writes.add(id + "=" + value);
+                return true;
+            }
+        };
+        car.floats.put(WINDOW_POS + "@" + shadeZone, 1016.0f);
+        car.set(Signal.SUNROOF_SHADE.id, shadeZone, CarMoves.SHADE_POS_CLOSED);
+
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.sunshade(true)));
+        assertEquals(4, car.writes.size());
+        assertEquals(Signal.SUNROOF_SHADE.id + "@" + ALL + "=" + CarMoves.SHADE_POS_OPEN, car.writes.get(0));
+        assertEquals(Signal.SUNROOF_SHADE.id + "@" + shadeZone + "=" + CarMoves.SHADE_POS_OPEN, car.writes.get(1));
+        assertEquals(Signal.SUNROOF_SHADE.id + "=" + CarMoves.SHADE_POS_OPEN, car.writes.get(2));
+        assertEquals(0x21030100 + "@" + shadeZone + "=1", car.writes.get(3));
     }
 }

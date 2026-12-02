@@ -342,16 +342,18 @@ final class AutoSunshadeRows {
 
     private void runTest(Context context, boolean open) {
         Context app = context.getApplicationContext();
-        Toast.makeText(app, open ? R.string.auto_sunshade_testing_open : R.string.auto_sunshade_testing_close,
+        Toast.makeText(context, open ? R.string.auto_sunshade_testing_open : R.string.auto_sunshade_testing_close,
                 Toast.LENGTH_SHORT).show();
         CarMoves.runRemote(app, open ? "test_sunshade_open" : "test_sunshade_close", CarMoves.sunshade(open),
                 (res, detail) -> main.post(() -> {
+                    Context uiCtx = fragment.getContext();
+                    Context textCtx = uiCtx != null ? uiCtx : app;
                     String msg = String.format(Locale.US, "%s: %s%s",
-                            app.getString(open ? R.string.smart_button_action_sunshade_open
+                            textCtx.getString(open ? R.string.smart_button_action_sunshade_open
                                     : R.string.smart_button_action_sunshade_close),
                             res.name(),
                             (detail == null || detail.isEmpty()) ? "" : (" (" + detail + ")"));
-                    Toast.makeText(app, msg, Toast.LENGTH_LONG).show();
+                    Toast.makeText(textCtx, msg, Toast.LENGTH_LONG).show();
                 }));
     }
 }

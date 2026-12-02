@@ -80,6 +80,12 @@ public final class CarMoves {
     static final float TEMP_STEP = 0.5f;
     static final float TEMP_MIN = 15.5f;
     static final float TEMP_MAX = 28.5f;
+    static final long SUNSHADE_WAIT_MS = 1800;
+    /** Zeekr Settings (WindowCloseSunCurtainRequest / DoorAndLockFragment): 0x20080100 position 1..26 (1=closed, 26/0x1a=open). */
+    static final int SHADE_POS_CLOSED = 1;
+    static final int SHADE_POS_OPEN = 26;
+    /** IVehicle.SETTING_FUNC_SUNCURT_SOFT_SWITCH: 1 while roof sunshade motor is moving. */
+    static final int SHADE_MOVING_FALLBACK_ID = 0x20319500;
     /** 一键运动记下的原来的驾驶模式（运行状态，在 {@code smart_button_state} 里）。 */
     static final String SPORT_SAVED = "sport_saved_mode";
 
@@ -765,6 +771,36 @@ public final class CarMoves {
             return accepted;
         }
 
+        /** Write strictly with an explicit zone (no automatic un-zoned fallback), honoring {@link #blocked()}. */
+        boolean writeZonedDirect(int id, int zone, int value) {
+            if (blocked()) {
+                return false;
+            }
+            boolean accepted = access.write(id, zone, value);
+            note(String.format(Locale.US, "write %s@%s=%s %s", hex(id), hex(zone), hex(value), accepted ? "ok" : "refused"));
+            return accepted;
+        }
+
+        /** Write strictly un-zoned ({@code setFunctionValue(id, value)}), honoring {@link #blocked()}. */
+        boolean writePlainDirect(int id, int value) {
+            if (blocked()) {
+                return false;
+            }
+            boolean accepted = access.write(id, value);
+            note(String.format(Locale.US, "write %s=%s %s", hex(id), hex(value), accepted ? "ok" : "refused"));
+            return accepted;
+        }
+
+        /** Write float position with an explicit zone, honoring {@link #blocked()}. */
+        boolean writeFloatChecked(int id, int zone, float value) {
+            if (blocked()) {
+                return false;
+            }
+            boolean accepted = access.writeFloat(id, zone, value);
+            note(String.format(Locale.US, "writeFloat %s@%s=%.0f %s", hex(id), hex(zone), value, accepted ? "ok" : "refused"));
+            return accepted;
+        }
+
         /** 写一个值、读回来：{@link #BACK_MS} 内变成写的值是 {@link Result#DONE}，没变是 {@link Result#NO_CHANGE}，车机不受理是做不了。 */
         Result set(int id, int zone, int value) {
             Integer before = read(id, zone);
@@ -1064,40 +1100,73 @@ public final class CarMoves {
     }
 
     /**
-     * 天窗遮阳帘打开 / 关闭：车机本地通过 ECARX {@code IBcm.BCM_FUNC_WINDOW_POS}（0–100%，同四门车窗旋钮）
-     * 或 {@link Signal#SUNROOF_SHADE}（{@code 0x20080100}，区域 {@code 0x8}）控制，不走远控 T-Box，因此行驶中（D 挡）
-     * 到了日落也能正常开关。若浮点写入受理后未见位置变化，自动降级尝试离散指令，避免 7X 等车型只认离散信号时静默无动作。
+     * 天窗遮阳帘打开 / 关闭：不走远控 T-Box，因此行驶中（D 挡）到了日落也能正常开关。
+     * <p>
+     * 实测及原厂设置（{@code DoorAndLockFragment} / {@code WindowCloseSunCurtainRequest}）协议：
+     * <ul>
+     *   <li>{@link Signal#SUNROOF_SHADE}（{@code IVehicle.SETTING_FUNC_WINDOW_CLOSE_SUNCURTAIN = 0x20080100}）：
+     *       区域 {@code VehicleZone.ALL (0x80000000)}，步进位置 {@code 1..26}——{@code 1 (0x1)} 全关，{@code 26 (0x1a)} 全开。
+     *       运行中 {@code IVehicle.SETTING_FUNC_SUNCURT_SOFT_SWITCH (0x20319500)} 会置 {@code 1}。</li>
+     *   <li>部分车机在 {@code IBcm.BCM_FUNC_WINDOW_POS (0x21030300)} @ {@code 0x8} 上返回非百分比占位值（如 7X 实测 {@code 1016.0}），
+     *       只认 {@code 0..100} 为有效百分比，避免误判或被静默忽略。</li>
+     *   <li>若 {@code 0x20080100} 在 {@code ALL} / {@code 0x8} / 无区域均未触发运动，依次降级尝试
+     *       {@code IBcm.BCM_FUNC_WINDOW (0x21030100)} @ {@code 0x8} 与 {@code IBcm.BCM_FUNC_WINDOW_POS}。</li>
+     * </ul>
      */
     public static Job sunshade(boolean open) {
         return c -> {
-            int zone = c.names.sunroofShadeWindow();
-            Integer posId = c.function("BCM_FUNC_WINDOW_POS", "IBcm");
+            int allZone = c.all();
+            int shadeZone = c.names.sunroofShadeWindow();
+            int shadeId = Signal.SUNROOF_SHADE.id; // 0x20080100 IVehicle.SETTING_FUNC_WINDOW_CLOSE_SUNCURTAIN
+            Integer movingIdObj = c.names.function("IVehicle", "SETTING_FUNC_SUNCURT_SOFT_SWITCH");
+            int movingId = movingIdObj != null ? movingIdObj : SHADE_MOVING_FALLBACK_ID;
+            Integer posId = c.names.function("IBcm", "BCM_FUNC_WINDOW_POS");
+            Integer winId = c.names.function("IBcm", "BCM_FUNC_WINDOW");
+
+            int targetStep = open ? SHADE_POS_OPEN : SHADE_POS_CLOSED; // 26 (0x1a) open, 1 (0x1) closed
             float targetPos = open ? 100f : 0f;
 
-            Float posBefore = posId == null ? null : c.access.readFloat(posId, zone);
-            Integer rawBefore = c.read(Signal.SUNROOF_SHADE.id, zone);
-            c.note(String.format(Locale.US, "shade zone=%s posBefore=%s rawBefore=%s target=%.0f",
-                    hex(zone),
-                    posBefore == null ? "?" : String.format(Locale.US, "%.1f", posBefore),
-                    hex(rawBefore),
-                    targetPos));
+            Integer rawAllBefore = c.access.read(shadeId, allZone);
+            Integer rawShadeBefore = c.access.read(shadeId, shadeZone);
+            Integer rawPlainBefore = c.access.read(shadeId);
+            Integer movingBefore = readShadeMoving(c, movingId, allZone);
+            Float posBefore = posId == null ? null : c.access.readFloat(posId, shadeZone);
+            boolean posValid = isValidPercent(posBefore);
 
-            if (posBefore != null && Math.abs(posBefore - targetPos) < 1.0f) {
+            c.note(String.format(Locale.US, "shade rawAll=%s raw0x8=%s raw0=%s mov=%s pos=%s target=%s",
+                    hex(rawAllBefore),
+                    hex(rawShadeBefore),
+                    hex(rawPlainBefore),
+                    hex(movingBefore),
+                    posBefore == null ? "?" : String.format(Locale.US, "%.1f", posBefore),
+                    hex(targetStep)));
+
+            Integer bestRaw = firstNonNull(rawAllBefore, rawShadeBefore, rawPlainBefore);
+            boolean rawInScale = bestRaw != null && bestRaw >= SHADE_POS_CLOSED && bestRaw <= SHADE_POS_OPEN;
+
+            if (rawInScale && bestRaw == targetStep && (movingBefore == null || movingBefore != 1)) {
+                if (!posValid || Math.abs(posBefore - targetPos) < 1.0f) {
+                    c.note("already at target");
+                    return Result.DONE;
+                }
+            } else if (!rawInScale && posValid && Math.abs(posBefore - targetPos) < 1.0f) {
                 c.note("already at target");
                 return Result.DONE;
             }
 
             boolean anyAccepted = false;
+            boolean triedFloat = false;
 
-            // Step 1: Try continuous float position (BCM_FUNC_WINDOW_POS 0..100%)
-            if (posId != null) {
-                String st = c.access.status(posId, zone);
+            // If this head unit only reports a valid 0..100% float sensor (and no 1..26 step reading), try float first.
+            if (!rawInScale && posValid && posId != null) {
+                triedFloat = true;
+                String st = c.access.status(posId, shadeZone);
                 if (st == null || active(st)) {
-                    boolean floatAccepted = c.access.writeFloat(posId, zone, targetPos);
-                    c.note("writeFloat " + (floatAccepted ? "ok" : "refused"));
-                    if (floatAccepted) {
+                    if (c.writeFloatChecked(posId, shadeZone, targetPos)) {
                         anyAccepted = true;
-                        if (waitSunshadeMove(c, posId, zone, posBefore, rawBefore, targetPos)) {
+                        if (waitSunshadeMove(c, shadeId, allZone, shadeZone, movingId, posId,
+                                rawAllBefore, rawShadeBefore, rawPlainBefore, movingBefore, posBefore,
+                                targetStep, targetPos, BACK_MS)) {
                             return Result.DONE;
                         }
                     }
@@ -1106,35 +1175,73 @@ public final class CarMoves {
                 }
             }
 
-            // Step 2: Fallback to discrete Signal.SUNROOF_SHADE (WINDOW_OPEN/CLOSE enum, then 1/0)
-            Integer cmdConst = c.function(open ? "WINDOW_OPEN" : "WINDOW_CLOSE", "IBcm");
-            int discreteVal = cmdConst != null ? cmdConst : (Signal.SUNROOF_SHADE.id + (open ? 1 : 2));
-            boolean discreteAccepted = c.write(Signal.SUNROOF_SHADE.id, zone, discreteVal);
-            c.note("discrete " + hex(discreteVal) + " " + (discreteAccepted ? "ok" : "refused"));
-            if (discreteAccepted) {
+            // Step 1: Official Zeekr Settings protocol — 0x20080100 with step 26 (0x1a)=open / 1 (0x1)=closed.
+            // 1a: VehicleZone.ALL (0x80000000) — exact WindowCloseSunCurtainRequest zone.
+            if (c.writeZonedDirect(shadeId, allZone, targetStep)) {
                 anyAccepted = true;
-                if (waitSunshadeMove(c, posId, zone, posBefore, rawBefore, targetPos)) {
+                if (waitSunshadeMove(c, shadeId, allZone, shadeZone, movingId, posId,
+                        rawAllBefore, rawShadeBefore, rawPlainBefore, movingBefore, posBefore,
+                        targetStep, targetPos, SUNSHADE_WAIT_MS)) {
                     return Result.DONE;
                 }
             }
 
-            int simpleVal = open ? 1 : 0;
-            if (simpleVal != discreteVal) {
-                boolean simpleAccepted = c.write(Signal.SUNROOF_SHADE.id, zone, simpleVal);
-                c.note("discrete " + simpleVal + " " + (simpleAccepted ? "ok" : "refused"));
-                if (simpleAccepted) {
+            // 1b: Roof shade zone (VehicleWindow.WINDOW_ROOF_ABAT_VENT = 0x8).
+            if (shadeZone != allZone && c.writeZonedDirect(shadeId, shadeZone, targetStep)) {
+                anyAccepted = true;
+                if (waitSunshadeMove(c, shadeId, allZone, shadeZone, movingId, posId,
+                        rawAllBefore, rawShadeBefore, rawPlainBefore, movingBefore, posBefore,
+                        targetStep, targetPos, BACK_MS)) {
+                    return Result.DONE;
+                }
+            }
+
+            // 1c: Un-zoned 2-arg setFunctionValue(0x20080100, targetStep).
+            if (c.writePlainDirect(shadeId, targetStep)) {
+                anyAccepted = true;
+                if (waitSunshadeMove(c, shadeId, allZone, shadeZone, movingId, posId,
+                        rawAllBefore, rawShadeBefore, rawPlainBefore, movingBefore, posBefore,
+                        targetStep, targetPos, BACK_MS)) {
+                    return Result.DONE;
+                }
+            }
+
+            // Step 2: Fallback to IBcm.BCM_FUNC_WINDOW (0x21030100) @ shadeZone (0x8) with WINDOW_OPEN(1)/WINDOW_CLOSE(0).
+            if (winId != null) {
+                Integer cmdConst = c.names.function("IBcm", open ? "WINDOW_OPEN" : "WINDOW_CLOSE");
+                int cmdVal = cmdConst != null ? cmdConst : (open ? 1 : 0);
+                if (c.writeZonedDirect(winId, shadeZone, cmdVal)) {
                     anyAccepted = true;
-                    if (waitSunshadeMove(c, posId, zone, posBefore, rawBefore, targetPos)) {
+                    if (waitSunshadeMove(c, shadeId, allZone, shadeZone, movingId, posId,
+                            rawAllBefore, rawShadeBefore, rawPlainBefore, movingBefore, posBefore,
+                            targetStep, targetPos, BACK_MS)) {
                         return Result.DONE;
                     }
+                }
+            }
+
+            // Step 3: Fallback to IBcm.BCM_FUNC_WINDOW_POS (0x21030300) @ shadeZone (0x8) 100f/0f if not already tried.
+            if (!triedFloat && posId != null) {
+                String st = c.access.status(posId, shadeZone);
+                if (st == null || active(st)) {
+                    if (c.writeFloatChecked(posId, shadeZone, targetPos)) {
+                        anyAccepted = true;
+                        if (waitSunshadeMove(c, shadeId, allZone, shadeZone, movingId, posId,
+                                rawAllBefore, rawShadeBefore, rawPlainBefore, movingBefore, posBefore,
+                                targetStep, targetPos, BACK_MS)) {
+                            return Result.DONE;
+                        }
+                    }
+                } else {
+                    c.note("pos status " + st);
                 }
             }
 
             if (!anyAccepted) {
                 return Result.UNAVAILABLE;
             }
-            // Some head units do not expose intermediate shade travel sensors; if no sensor existed before and write succeeded, treat as DONE.
-            if (posBefore == null && rawBefore == null) {
+            // Some head units do not expose any shade position/moving sensor; if no sensor existed before and write succeeded, treat as DONE.
+            if (bestRaw == null && !posValid && movingBefore == null) {
                 c.note("accepted (position sensor not exposed during travel)");
                 return Result.DONE;
             }
@@ -1142,20 +1249,61 @@ public final class CarMoves {
         };
     }
 
-    private static boolean waitSunshadeMove(Car c, Integer posId, int zone, Float posBefore,
-                                            Integer rawBefore, float targetPos) {
-        for (long n = BACK_MS / BACK_STEP_MS, waited = BACK_STEP_MS; n > 0; n--, waited += BACK_STEP_MS) {
+    private static boolean isValidPercent(Float value) {
+        return value != null && !Float.isNaN(value) && value >= 0f && value <= 100f;
+    }
+
+    private static Integer firstNonNull(Integer a, Integer b, Integer c) {
+        if (a != null) {
+            return a;
+        }
+        return b != null ? b : c;
+    }
+
+    private static Integer readShadeMoving(Car c, int movingId, int allZone) {
+        Integer v = c.access.read(movingId);
+        return v != null ? v : c.access.read(movingId, allZone);
+    }
+
+    private static boolean rawChanged(Integer before, Integer now, int targetStep) {
+        if (now == null) {
+            return false;
+        }
+        if (before != null) {
+            return !now.equals(before);
+        }
+        return now == targetStep;
+    }
+
+    private static boolean waitSunshadeMove(Car c, int shadeId, int allZone, int shadeZone,
+                                            int movingId, Integer posId,
+                                            Integer rawAllBefore, Integer rawShadeBefore,
+                                            Integer rawPlainBefore, Integer movingBefore,
+                                            Float posBefore, int targetStep, float targetPos,
+                                            long waitMs) {
+        boolean posBeforeValid = isValidPercent(posBefore);
+        for (long waited = BACK_STEP_MS; waited <= waitMs; waited += BACK_STEP_MS) {
             c.sleeper.sleep(BACK_STEP_MS);
-            Float posNow = posId == null ? null : c.access.readFloat(posId, zone);
-            Integer rawNow = c.read(Signal.SUNROOF_SHADE.id, zone);
-            boolean posMoved = posNow != null && (Math.abs(posNow - targetPos) < 1.0f
-                    || (posBefore != null && Math.abs(posNow - posBefore) >= 1.0f));
-            boolean rawMoved = rawNow != null && rawBefore != null && !rawNow.equals(rawBefore);
-            if (posMoved || rawMoved) {
-                c.note(String.format(Locale.US, "moving after %d ms (pos=%s raw=%s)",
+            Integer rawAllNow = c.access.read(shadeId, allZone);
+            Integer rawShadeNow = c.access.read(shadeId, shadeZone);
+            Integer rawPlainNow = c.access.read(shadeId);
+            Integer movingNow = readShadeMoving(c, movingId, allZone);
+            Float posNow = posId == null ? null : c.access.readFloat(posId, shadeZone);
+
+            boolean rawMoved = rawChanged(rawAllBefore, rawAllNow, targetStep)
+                    || rawChanged(rawShadeBefore, rawShadeNow, targetStep)
+                    || rawChanged(rawPlainBefore, rawPlainNow, targetStep);
+            boolean motorMoving = movingNow != null && movingNow == 1
+                    && (movingBefore == null || movingBefore != 1);
+            boolean posMoved = isValidPercent(posNow) && (Math.abs(posNow - targetPos) < 1.0f
+                    || (posBeforeValid && Math.abs(posNow - posBefore) >= 1.0f));
+            if (rawMoved || motorMoving || posMoved) {
+                c.note(String.format(Locale.US, "moving after %d ms (rawAll=%s raw0x8=%s mov=%s pos=%s)",
                         waited,
-                        posNow == null ? "?" : String.format(Locale.US, "%.1f", posNow),
-                        hex(rawNow)));
+                        hex(rawAllNow),
+                        hex(rawShadeNow),
+                        hex(movingNow),
+                        posNow == null ? "?" : String.format(Locale.US, "%.1f", posNow)));
                 return true;
             }
         }

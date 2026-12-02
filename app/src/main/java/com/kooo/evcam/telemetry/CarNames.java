@@ -45,6 +45,7 @@ public final class CarNames {
     public static final String WINDOW_ROW_1_RIGHT = "WINDOW_ROW_1_RIGHT";
     public static final String WINDOW_ROW_2_LEFT = "WINDOW_ROW_2_LEFT";
     public static final String WINDOW_ROW_2_RIGHT = "WINDOW_ROW_2_RIGHT";
+    public static final String WINDOW_ROOF_ABAT_VENT = "WINDOW_ROOF_ABAT_VENT";
     public static final String WINDOW_SUNROOF_CURTAIN = "WINDOW_SUNROOF_CURTAIN";
     public static final String WINDOW_ROOF_ABOVE_1 = "WINDOW_ROOF_ABOVE_1";
 
@@ -65,6 +66,7 @@ public final class CarNames {
         FALLBACK_WINDOWS.put(WINDOW_ROW_1_RIGHT, 0x20);
         FALLBACK_WINDOWS.put(WINDOW_ROW_2_LEFT, 0x100);
         FALLBACK_WINDOWS.put(WINDOW_ROW_2_RIGHT, 0x200);
+        FALLBACK_WINDOWS.put(WINDOW_ROOF_ABAT_VENT, 0x8);
         FALLBACK_WINDOWS.put(WINDOW_SUNROOF_CURTAIN, 0x8);
         FALLBACK_WINDOWS.put(WINDOW_ROOF_ABOVE_1, 0x8);
     }
@@ -121,7 +123,7 @@ public final class CarNames {
 
     /** 天窗遮阳帘在 {@code VehicleWindow} 里的区域号（优先查车机类里的常量，落回 7X 实测确认的 {@code 0x8}）。 */
     public static synchronized int sunroofShadeWindow() {
-        for (String name : new String[]{WINDOW_SUNROOF_CURTAIN, WINDOW_ROOF_ABOVE_1}) {
+        for (String name : new String[]{WINDOW_ROOF_ABAT_VENT, WINDOW_SUNROOF_CURTAIN, WINDOW_ROOF_ABOVE_1}) {
             String key = "VehicleWindow." + name;
             if (!FOUND.containsKey(key)) {
                 FOUND.put(key, constant(WINDOW_CLASS, name));
