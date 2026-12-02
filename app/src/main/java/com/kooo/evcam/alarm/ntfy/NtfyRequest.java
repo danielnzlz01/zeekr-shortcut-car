@@ -75,6 +75,9 @@ public final class NtfyRequest {
     /** 远程寻车闪灯（find_lights）确认回执标签。 */
     public static final String TAGS_FIND_ACK = "car,find,ack";
 
+    /** 远程喊话 / 声光威慑（warn / warn_audio）确认回执标签。 */
+    public static final String TAGS_WARN_ACK = "car,warn,ack";
+
     /** 命令副通道后缀（{@code TOPIC-cmd}）。 */
     public static final String COMMAND_SUFFIX = "-cmd";
 

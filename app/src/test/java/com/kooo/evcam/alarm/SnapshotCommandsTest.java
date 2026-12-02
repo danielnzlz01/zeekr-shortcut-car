@@ -231,4 +231,30 @@ public class SnapshotCommandsTest {
         assertEquals(SnapshotCommands.CommandKind.FIND_LIGHTS, fl.kind);
         assertEquals("car,find,ack,req_fl_3,ok", SnapshotCommands.findAckTags("fl_3", true));
     }
+
+    @Test
+    public void parsesWarnAndWarnAudioCommands() {
+        long now = 1_733_000_300L;
+        String warnLine = "{\"event\":\"message\",\"time\":1733000300,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"warn\\\",\\\"reqId\\\":\\\"w_1\\\",\\\"preset\\\":\\\"step_back\\\","
+                + "\\\"lang\\\":\\\"es\\\",\\\"chime\\\":true,\\\"lights\\\":true,\\\"ts\\\":1733000295}\"}";
+        SnapshotCommands.CommandSpec w = SnapshotCommands.CommandSpec.parseNdjsonLine(warnLine, now);
+        assertNotNull(w);
+        assertEquals(SnapshotCommands.CommandKind.WARN, w.kind);
+        assertEquals("car,warn,ack,req_w_1,ok", SnapshotCommands.warnAckTags("w_1", true));
+
+        String audioGood = "{\"event\":\"message\",\"time\":1733000300,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"warn_audio\\\",\\\"reqId\\\":\\\"wa_2\\\",\\\"ts\\\":1733000298}\","
+                + "\"attachment\":{\"name\":\"warn.wav\",\"url\":\"https://ntfy.sh/file/abc123.wav\"}}";
+        SnapshotCommands.CommandSpec wa = SnapshotCommands.CommandSpec.parseNdjsonLine(audioGood, now);
+        assertNotNull(wa);
+        assertEquals(SnapshotCommands.CommandKind.WARN_AUDIO, wa.kind);
+        assertEquals("https://ntfy.sh/file/abc123.wav", wa.attachmentUrl);
+
+        // Non-HTTPS attachment URL must be rejected for warn_audio
+        String audioHttp = "{\"event\":\"message\",\"time\":1733000300,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"warn_audio\\\",\\\"reqId\\\":\\\"wa_bad\\\",\\\"ts\\\":1733000298}\","
+                + "\"attachment\":{\"name\":\"warn.wav\",\"url\":\"http://evil.example/warn.wav\"}}";
+        assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine(audioHttp, now));
+    }
 }
