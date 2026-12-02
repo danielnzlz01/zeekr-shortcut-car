@@ -298,5 +298,31 @@ public class SnapshotCommandsTest {
         assertTrue(json.contains("\"doorsMask\":32"));
         assertTrue(json.contains("\"shadePct\":52"));
         assertTrue(json.contains("\"locked\":true"));
+
+        SnapshotCommands.ExtraTelemetry extra = new SnapshotCommands.ExtraTelemetry();
+        extra.winFL = 0;
+        extra.winFR = 25;
+        extra.winRL = 1016; // sentinel -> must be excluded
+        extra.winRR = 100;
+        extra.hvacOn = true;
+        extra.hvacDrvC = 21.5f;
+        extra.hvacPasC = 22.0f;
+        extra.screenOn = true;
+        extra.recording = true;
+        extra.usbFreeGb = 42.34;
+        extra.usbTotalGb = 119.8;
+        extra.lat = 19.43261;
+        extra.lon = -99.13321;
+        extra.appVer = "4.25.5.3-alpha";
+        String rich = SnapshotCommands.buildLiveStatusJson(null, stub, 14, 1, false, 77L, now, extra);
+        assertTrue(rich.contains("\"winFL\":0"));
+        assertTrue(rich.contains("\"winFR\":25"));
+        assertTrue(!rich.contains("\"winRL\""));
+        assertTrue(rich.contains("\"winRR\":100"));
+        assertTrue(rich.contains("\"hvacOn\":true"));
+        assertTrue(rich.contains("\"hvacDrvC\":21.5"));
+        assertTrue(rich.contains("\"recording\":true"));
+        assertTrue(rich.contains("\"usbFreeGb\":42.3"));
+        assertTrue(rich.contains("\"appVer\":\"4.25.5.3-alpha\""));
     }
 }
