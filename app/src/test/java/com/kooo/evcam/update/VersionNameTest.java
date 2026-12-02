@@ -148,4 +148,16 @@ public class VersionNameTest {
         assertTrue(VersionName.major("") == -1);
         assertTrue(VersionName.major(null) == -1);
     }
+
+    /** 4-part fork tags (vX.Y.Z.N-alpha) sort cleanly between upstream 3-part releases. */
+    @Test
+    public void fourPartForkVersionsAreOrderedAndRecognized() {
+        assertTrue(VersionName.isNewer("v4.25.5.1-alpha", "4.25.5-alpha"));
+        assertTrue(VersionName.isNewer("v4.25.5.2-alpha", "4.25.5.1-alpha"));
+        assertTrue(VersionName.isNewer("v4.26.0-alpha", "4.25.5.2-alpha"));
+        assertTrue(VersionName.isNewer("v4.26.0.1-alpha", "4.26.0-alpha"));
+        assertFalse(VersionName.isNewer("v4.25.5.1-alpha", "4.25.5.1-alpha"));
+        assertTrue(VersionName.isAlphaBetaOrRelease("v4.25.5.1-alpha"));
+        assertTrue(VersionName.major("4.25.5.1-alpha") == 4);
+    }
 }

@@ -9,25 +9,11 @@ package com.kooo.evcam.zeekr;
 
 import android.content.Context;
 import android.view.Display;
-import android.view.Gravity;
 import android.view.Window;
 import android.view.WindowManager;
 
 import com.kooo.evcam.AppConfig;
 
-/**
- * 盲区画面在仪表上的窗口（项目所有者 2026-12-01，ui-spec §九「仪表上的画面」）：和 HUD 那个（{@link SideViewHudWindow}）
- * 同一个窗口结构 —— 透明的 Presentation、一块画布、两侧各一份画面 —— 只换了几处：
- *
- * <ul>
- *   <li>开在仪表那块屏的导航地图卡上（{@link ClusterScreen#MAP_LEFT} …，整块屏只有那一块看得见），窗口就那么大；</li>
- *   <li>画面铺满整个窗口、位置固定，没有可调的设置；</li>
- *   <li>和中控屏上的画面一样：不过对比度曲线、不左右翻转、四边不渐隐，显示着时不透明。</li>
- * </ul>
- *
- * <p>一次只显示一侧：服务只把优先的那一侧交给它（两侧同时亮时转向灯那一侧 &gt; 先亮的 &gt; 淡出中的），换侧时收起另一侧。
- * 显示没显示告诉 {@link ClusterScreen}：画面盖住整块地图卡，限速角标这时让开。</p>
- */
 public class SideViewClusterWindow extends SideViewHudWindow {
 
     public SideViewClusterWindow(Context context, AppConfig appConfig, Display display) {
@@ -41,7 +27,7 @@ public class SideViewClusterWindow extends SideViewHudWindow {
 
     @Override
     protected HudPicture.Rect pictureRect(int width, int height, int side) {
-        return new HudPicture.Rect(0, 0, width, height);
+        return ClusterScreen.sideViewRect(width, height);
     }
 
     @Override
@@ -64,16 +50,15 @@ public class SideViewClusterWindow extends SideViewHudWindow {
         return 1f;
     }
 
-    /** 窗口只开在地图卡那一块上。 */
     @Override
     protected void placeWindow(Window window) {
-        window.setGravity(Gravity.TOP | Gravity.LEFT);
-        WindowManager.LayoutParams attrs = window.getAttributes();
-        attrs.x = ClusterScreen.MAP_LEFT;
-        attrs.y = ClusterScreen.MAP_TOP;
-        attrs.width = ClusterScreen.MAP_WIDTH;
-        attrs.height = ClusterScreen.MAP_HEIGHT;
-        window.setAttributes(attrs);
+        window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+    }
+
+    @Override
+    protected int presentationTheme() {
+        return android.R.style.Theme_Translucent_NoTitleBar;
     }
 
     @Override
