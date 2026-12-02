@@ -11,6 +11,24 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.1-alpha] - 2026-12-02
+
+- Upstream sync: merged `dts88/zeekr-shortcut-car` `v4.25.1-alpha` and `v4.25.2-alpha` (larger Cluster blind-spot view and updated Cluster speed-limit/blind-spot window rendering).
+- Fork releases & CI: switched fork tags to 4-part `vX.Y.Z.N-alpha` versioning and git-ancestry upstream sync detection so upstream releases are never skipped when fork hotfixes increment the 4th segment.
+
+## [4.25.2-alpha] - 2026-12-02
+
+- Cluster: the blind spot view is drawn larger.
+
+## [4.25.1-alpha] - 2026-12-02
+
+- Cluster: changed how the blind spot view and the speed limit sign are drawn.
+
+## [4.25.0-alpha] - 2026-12-01
+
+- Cluster: a speed limit sign while the floating button shows a speed limit; temporary size setting (80 to 140) under Buttons.
+- Blind spot view: Show on adds Cluster and Center screen and cluster.
+
 ## [4.23.2-alpha] - 2026-11-30
 
 - Sentry alerts (ntfy): tag Sentry triggers as `alert` (warning) or `alarm` (break-in/tamper) so the phone app can always surface alarms loudly even when wind/foliage bursts are muted.

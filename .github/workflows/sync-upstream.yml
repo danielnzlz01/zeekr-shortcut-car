@@ -25,12 +25,13 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Check upstream dts88/zeekr-shortcut-car for newer release tag
+      - name: Check upstream dts88/zeekr-shortcut-car for unmerged release tag
         id: check
         run: |
           set -euo pipefail
           git remote add upstream https://github.com/dts88/zeekr-shortcut-car.git || true
-          git fetch upstream main --tags --force
+          # Fetch upstream tags into a private ref namespace so they never collide with fork tags.
+          git fetch upstream main "+refs/tags/v*:refs/tags/upstream/v*" --prune
 
           python3 - <<'PY'
           import os, re, subprocess
@@ -65,6 +66,13 @@ jobs:
                   return -1 if pa else 1
               return -1 if ca[1] < cb[1] else (1 if ca[1] > cb[1] else 0)
 
+          def is_ancestor(ref):
+              return subprocess.run(
+                  ["git", "merge-base", "--is-ancestor", ref, "HEAD"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              ).returncode == 0
+
           gradle = open("app/build.gradle.kts", encoding="utf-8").read()
           cur_ver = re.search(r'versionName\s*=\s*"([^"]+)"', gradle).group(1)
           cur_vc = int(re.search(r'versionCode\s*=\s*(\d+)', gradle).group(1))
@@ -81,23 +89,46 @@ jobs:
               if best is None or cmp_ver(t, best) > 0:
                   best = t
 
+          # Guardrail: check git ancestry of the latest upstream tag rather than comparing
+          # upstream's 3-part tag against the fork's versionName, so fork releases never mask upstream drops
+          # and orphaned historical tags on old branches are ignored.
+          needs_sync = bool(best) and not is_ancestor(f"refs/tags/upstream/{best}")
+
           gh_out = os.environ["GITHUB_OUTPUT"]
           with open(gh_out, "a", encoding="utf-8") as f:
-              if best and cmp_ver(best, cur_ver) > 0:
-                  print(f"Found newer upstream tag {best} (current fork versionName={cur_ver}, versionCode={cur_vc})")
+              if needs_sync:
+                  u_core, u_pre = split_core(best)
+                  c_core, c_pre = split_core(cur_ver)
+                  u_nums = nums(u_core)
+                  c_nums = nums(c_core)
+                  u_base = tuple((u_nums + [0, 0, 0])[:3])
+                  c_base = tuple((c_nums + [0, 0, 0])[:3])
+                  c_fork = c_nums[3] if len(c_nums) >= 4 else 0
+                  suffix = f"-{u_pre}" if u_pre else ("" if not u_pre and u_base > c_base else (f"-{c_pre}" if c_pre else ""))
+
+                  if u_base > c_base:
+                      fork_ver = f"{u_base[0]}.{u_base[1]}.{u_base[2]}.1{suffix}"
+                  else:
+                      # Upstream is on the same 3-part base (or temporarily behind during transition);
+                      # keep fork's 3-part base and increment the 4th segment so in-car OTA always sees a newer version.
+                      fork_ver = f"{c_base[0]}.{c_base[1]}.{c_base[2]}.{c_fork + 1}{suffix}"
+
+                  fork_tag = f"v{fork_ver}"
+                  print(f"Found unmerged upstream tag {best} (current fork={cur_ver}, vc={cur_vc}) -> releasing {fork_tag}")
                   f.write("has_update=true\n")
-                  f.write(f"tag={best}\n")
-                  f.write(f"version={best.lstrip('vV')}\n")
+                  f.write(f"upstream_tag={best}\n")
+                  f.write(f"fork_tag={fork_tag}\n")
+                  f.write(f"version={fork_ver}\n")
                   f.write(f"prev_vc={cur_vc}\n")
               else:
-                  print(f"Up to date: upstream best={best}, fork current={cur_ver}")
+                  print(f"Up to date: all upstream v* release tags are already merged into HEAD (fork={cur_ver})")
                   f.write("has_update=false\n")
           PY
 
       - name: Merge upstream tag & preserve fork settings
         if: steps.check.outputs.has_update == 'true'
         env:
-          UPSTREAM_TAG: ${{ steps.check.outputs.tag }}
+          UPSTREAM_TAG: ${{ steps.check.outputs.upstream_tag }}
           TARGET_VER: ${{ steps.check.outputs.version }}
           PREV_VC: ${{ steps.check.outputs.prev_vc }}
         run: |
@@ -105,13 +136,13 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git merge --no-edit -X ours "refs/tags/${UPSTREAM_TAG}"
+          git merge --no-edit -X ours "refs/tags/upstream/${UPSTREAM_TAG}"
 
-          UPSTREAM_GRADLE=$(git show "refs/tags/${UPSTREAM_TAG}:app/build.gradle.kts")
+          UPSTREAM_GRADLE=$(git show "refs/tags/upstream/${UPSTREAM_TAG}:app/build.gradle.kts")
           UPSTREAM_VC=$(echo "$UPSTREAM_GRADLE" | grep -E 'versionCode[[:space:]]*=' | head -1 | grep -oE '[0-9]+')
           NEXT_VC=$(( PREV_VC + 1 ))
-          if [ "${UPSTREAM_VC:-0}" -gt "$NEXT_VC" ]; then
-            NEXT_VC="$UPSTREAM_VC"
+          if [ "${UPSTREAM_VC:-0}" -ge "$NEXT_VC" ]; then
+            NEXT_VC=$(( UPSTREAM_VC + 1 ))
           fi
 
           python3 - "$TARGET_VER" "$NEXT_VC" <<'PY'
@@ -137,7 +168,7 @@ jobs:
 
           if ! git diff --quiet; then
             git add -A
-            git commit -m "chore(sync): merge upstream ${UPSTREAM_TAG} into fork (versionCode=${NEXT_VC})"
+            git commit -m "chore(sync): merge upstream ${UPSTREAM_TAG} into fork as v${TARGET_VER} (versionCode=${NEXT_VC})"
           fi
 
       - name: Set up JDK 17
@@ -180,7 +211,8 @@ jobs:
         if: steps.check.outputs.has_update == 'true'
         id: apk
         env:
-          UPSTREAM_TAG: ${{ steps.check.outputs.tag }}
+          UPSTREAM_TAG: ${{ steps.check.outputs.upstream_tag }}
+          FORK_TAG: ${{ steps.check.outputs.fork_tag }}
           VERSION: ${{ steps.check.outputs.version }}
         run: |
           set -euo pipefail
@@ -190,17 +222,17 @@ jobs:
           cp "$SRC" "$OUT"
           echo "path=$OUT" >> "$GITHUB_OUTPUT"
 
-          python3 .github/scripts/release_notes.py "${VERSION}" > RELEASE_NOTES.md
+          python3 .github/scripts/release_notes.py "${VERSION}" "${UPSTREAM_TAG#v}" > RELEASE_NOTES.md
 
-          git tag -f "${UPSTREAM_TAG}" HEAD
+          git tag -f "${FORK_TAG}" HEAD
           git push origin main
-          git push origin "refs/tags/${UPSTREAM_TAG}" --force
+          git push origin "refs/tags/${FORK_TAG}"
 
       - name: Publish fork GitHub Release
         if: steps.check.outputs.has_update == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.check.outputs.tag }}
+          tag_name: ${{ steps.check.outputs.fork_tag }}
           name: ${{ steps.check.outputs.version }}
           files: ${{ steps.apk.outputs.path }}
           prerelease: ${{ contains(steps.check.outputs.version, '-') }}

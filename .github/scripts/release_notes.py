@@ -55,6 +55,7 @@ def promote_headings(section):
 
 def main():
     version = sys.argv[1] if len(sys.argv) > 1 else "unknown"
+    fallback_version = sys.argv[2] if len(sys.argv) > 2 else ""
     stable = "-" not in version
 
     out = []
@@ -62,6 +63,12 @@ def main():
     out.append("")
 
     section = changelog_section(version)
+    if not section and fallback_version:
+        section = changelog_section(fallback_version)
+    if not section:
+        m = re.match(r"^(\d+\.\d+\.\d+)\.\d+(-.+)?$", version)
+        if m:
+            section = changelog_section(m.group(1) + (m.group(2) or ""))
     if stable:
         if section:
             out.append(promote_headings(section))

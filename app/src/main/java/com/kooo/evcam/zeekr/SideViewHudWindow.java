@@ -34,6 +34,7 @@ import android.widget.FrameLayout;
 import com.kooo.evcam.AppConfig;
 import com.kooo.evcam.AppLog;
 import com.kooo.evcam.AutoFitTextureView;
+import com.kooo.evcam.blackbox.BlackBox;
 
 /**
  * 盲区画面在 HUD 上的窗口（2026-10-21）：和中控屏那个（{@link SideViewWindow}）同一个画面（{@link SideViewPicture}），只换窗口。
@@ -60,8 +61,6 @@ import com.kooo.evcam.AutoFitTextureView;
  *
  * <p>来源：FerixzTanz 的 CAMCORDER（SideViewHudPanel，GPL-3.0）—— 用 Presentation 投 HUD、透明窗口、对比度和渐隐的画法；
  * 他在自己的 7X 上实车用着。代码照我们的窗口和画面结构自己写。</p>
- *
- * <p>仪表上的那个（{@link SideViewClusterWindow}，项目所有者 2026-12-01）是同一个窗口，改写几处：画面放在哪（{@link #pictureRect}）、对比度、翻转、渐隐、透明度、窗口摆在屏上哪里（{@link #placeWindow}）。</p>
  */
 public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow {
 
@@ -103,6 +102,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     private Presentation presentation;
     private FrameLayout root;
     private boolean attached;
+    private boolean geometryNoted;
     private boolean night;
     /** 画面过的对比度曲线；对比度 100 时是 null（原样）。 */
     private Paint tonePaint;
@@ -239,41 +239,37 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         fadeShaders = null;
     }
 
-    // ------------------------------------------------------------------ HUD 和仪表不一样的地方（SideViewClusterWindow 改写）
 
-    /** 仪表上的那个（{@link SideViewClusterWindow}）：日志里的叫法。 */
     protected boolean cluster() {
         return false;
     }
 
-    /** 一侧的画面在这块窗口（宽 × 高）里的位置和大小：HUD 照设置放（{@link HudPicture#place}，左灯靠左、右灯靠右）。 */
     protected HudPicture.Rect pictureRect(int width, int height, int side) {
         return HudPicture.place(width, height, appConfig.getHudHeight(), appConfig.getHudShape(), appConfig.getHudEdge(),
                 appConfig.getHudVertical(), side == LaneCycle.RIGHT);
     }
 
-    /** 画面过的对比度曲线（100 = 原样）：HUD 白天、夜间各一档。 */
     protected int contrast(boolean night) {
         return appConfig.getHudContrast(night);
     }
 
-    /** 左右翻转：HUD 照设置。 */
     protected boolean mirror() {
         return appConfig.isHudMirrored();
     }
 
-    /** 四边渐隐（短边的百分比，0 硬边）：HUD 照设置。 */
     protected int edgeFade() {
         return appConfig.getHudFade();
     }
 
-    /** 有一侧显示着时窗口的透明度：HUD 照设置，夜间再乘夜间亮度。 */
     protected float opacity(boolean night) {
         return HudPicture.opacity(appConfig.getHudOpacity(), appConfig.getHudNight(), night);
     }
 
-    /** 窗口摆在那块屏上的哪里：HUD 铺满整块，不用动。 */
     protected void placeWindow(Window window) {
+    }
+
+    protected int presentationTheme() {
+        return 0;
     }
 
     private Picture picture(int side) {
@@ -371,7 +367,10 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
                 return;
             }
             try {
-                Presentation p = new Presentation(getContext(), display);
+                int theme = presentationTheme();
+                Presentation p = theme == 0 ? new Presentation(getContext(), display)
+                        : new Presentation(getContext(), display, theme);
+                geometryNoted = false;
                 FrameLayout frame = new FrameLayout(p.getContext());
                 frame.setBackgroundColor(0);
                 frame.addView(this, new FrameLayout.LayoutParams(
@@ -408,7 +407,6 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         invalidate();
     }
 
-    /** 画面在这块窗口里的位置和大小，照窗口此刻的尺寸算（{@link #pictureRect}）。 */
     private HudPicture.Rect placement(int side) {
         return pictureRect(getWidth(), getHeight(), side);
     }
@@ -471,6 +469,13 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         textureView.layout(0, 0, textureView.getMeasuredWidth(), textureView.getMeasuredHeight());
+        if (attached && !geometryNoted && getWidth() > 0) {
+            geometryNoted = true;
+            int[] at = new int[2];
+            getLocationOnScreen(at);
+            BlackBox.note("盲区画面" + (cluster() ? "（仪表）" : "（HUD）") + "窗口：屏 " + display.getDisplayId()
+                    + " 上 (" + at[0] + ", " + at[1] + ") 起，" + getWidth() + "×" + getHeight());
+        }
     }
 
     @Override
