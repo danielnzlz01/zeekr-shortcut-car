@@ -66,6 +66,7 @@ public class ZeekrShortcutApp extends Application {
         // 地点与自动化（ui-spec §十八）：听上面装好的熄屏判断的亮屏、熄屏和车辆信号；一条规则都没开时不读车
         com.kooo.evcam.automation.Automations.install(this);
         com.kooo.evcam.automation.AutoSunshade.install(this);
+        com.kooo.evcam.automation.ReadyToDrive.install(this);
         // 相机管家（要相机做什么都向它请求）在这里起来：「这一趟」的录像选择从盘上读回来（规格 §2.5：进程被杀又拉回来时还在）；
         // 车机真正开机是新的一趟
         com.kooo.evcam.camera.CameraKeeper keeper = com.kooo.evcam.camera.CameraKeeper.get(this);

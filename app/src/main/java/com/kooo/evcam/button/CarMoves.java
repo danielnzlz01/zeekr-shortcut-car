@@ -1594,6 +1594,187 @@ public final class CarMoves {
         }
     }
 
+    /** 切到舒适驾驶模式（Ready-to-Drive / Valet 共用）。 */
+    public static Job driveModeComfort() {
+        return driveMode(Signal.DRIVE_MODE_COMFORT);
+    }
+
+    /**
+     * 远程预冷/预热无缝接力（Smart Heat/Cool Handoff）：上车时把手机设定的目标温度交给车机原生空调
+     * 持续保持（开启前排电源 + AUTO + 写入主副驾温度），直到车主在车内手动关闭空调。
+     */
+    public static Job climateHandoff(float targetTempC) {
+        return c -> {
+            float to = Math.round(Math.max(TEMP_MIN, Math.min(TEMP_MAX, targetTempC)) * 2f) / 2f;
+            int row1 = c.zone(CarNames.ROW_1);
+            openClimate(c, row1);
+
+            Integer autoId = c.function("HVAC_FUNC_AUTO", "IHvac");
+            if (autoId != null) {
+                boolean autoOk = c.write(autoId, row1, 1);
+                if (!autoOk) {
+                    c.access.write(autoId, 1);
+                }
+            }
+
+            Integer tempId = c.function(TEMP_FIELD, "IHvac");
+            if (tempId == null) {
+                return Result.UNAVAILABLE;
+            }
+            int drv = c.zone(CarNames.DRIVER);
+            int pas = c.zone(CarNames.PASSENGER);
+            boolean drvOk = c.access.writeFloat(tempId, drv, to);
+            boolean pasOk = c.access.writeFloat(tempId, pas, to);
+            c.note(String.format(Locale.US, "handoff %.1fC drv=%b pas=%b", to, drvOk, pasOk));
+            if (!drvOk && !pasOk) {
+                return Result.UNAVAILABLE;
+            }
+            for (long n = BACK_MS / BACK_STEP_MS, waited = BACK_STEP_MS; n > 0; n--, waited += BACK_STEP_MS) {
+                c.sleeper.sleep(BACK_STEP_MS);
+                Float seen = c.access.readFloat(tempId, drv);
+                if (seen != null && Math.abs(seen - to) < 0.05f) {
+                    c.note("back after " + waited + " ms");
+                    return Result.DONE;
+                }
+            }
+            return Result.DONE;
+        };
+    }
+
+    /**
+     * 一键关窗、关四门与尾门、落中控锁（可选顺带开哨兵）并读回确认。
+     * 仅在车停稳（{@link #STANDSTILL_KMH} 以内）执行，绝不在行进中关门或落锁。
+     */
+    public static Job secureAll(boolean armSentry) {
+        return standstill(c -> {
+            // 1. 关四扇侧窗
+            Integer posId = c.names.function("IBcm", "BCM_FUNC_WINDOW_POS");
+            Integer winId = c.names.function("IBcm", "BCM_FUNC_WINDOW");
+            int[] sideZones = {0x10, 0x20, 0x100, 0x200};
+            int winSent = 0;
+            if (posId != null) {
+                for (int z : sideZones) {
+                    if (c.access.writeFloat(posId, z, 0f)) {
+                        winSent++;
+                    }
+                }
+            } else if (winId != null) {
+                Integer closeVal = c.names.function("IBcm", "WINDOW_CLOSE");
+                int v = closeVal != null ? closeVal : 0;
+                for (int z : sideZones) {
+                    if (c.write(winId, z, v)) {
+                        winSent++;
+                    }
+                }
+            }
+            c.note("windows=" + winSent);
+
+            // 2. 关四门与电动尾门并读回
+            Result doorsRes = closeDoors(
+                    Signal.DOOR_DRIVER,
+                    Signal.DOOR_PASSENGER,
+                    Signal.DOOR_REAR_LEFT,
+                    Signal.DOOR_REAR_RIGHT,
+                    Signal.DOOR_TRUNK
+            ).run(c);
+            c.note("doors=" + doorsRes);
+
+            // 3. 中控落锁并读回确认
+            Integer lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "ISafety");
+            boolean lockedOk = false;
+            if (lockId != null) {
+                int all = c.all();
+                boolean accepted = c.write(lockId, all, 1);
+                if (!accepted) {
+                    accepted = c.access.write(lockId, 1);
+                }
+                if (accepted) {
+                    for (int i = 0; i < 15; i++) {
+                        c.sleeper.sleep(200);
+                        Integer lv = c.read(lockId, all);
+                        if (lv == null) lv = c.access.read(lockId);
+                        if (lv != null && lv == 1) {
+                            lockedOk = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            c.note("locked=" + lockedOk);
+
+            // 4. 可选开启哨兵（地库离线 Valet 自动布防用）
+            if (armSentry) {
+                Integer sentryId = c.function(SENTRY_FIELD, SENTRY_IFACE);
+                if (sentryId != null) {
+                    Result sr = c.set(sentryId, c.all(), 1);
+                    c.note("sentry=" + sr);
+                }
+            }
+
+            if (doorsRes == Result.UNAVAILABLE && !lockedOk) {
+                return Result.UNAVAILABLE;
+            }
+            return lockedOk ? Result.DONE : (doorsRes == Result.DONE ? Result.NO_CHANGE : doorsRes);
+        });
+    }
+
+    /**
+     * 寻车闪灯（仅闪双闪 + 迎宾灯/大灯，不鸣笛）：暗处找车更安静礼貌，结束后务必全部复位关闭。
+     */
+    public static Job findLights() {
+        return c -> flashWarningLights(c, false, 3, 800L, 450L);
+    }
+
+    /**
+     * 哨兵高危威慑灯光组合（双闪 + 后雾灯 + 迎宾灯，不动充电口灯）：闪约 4 秒后全部复位关闭。
+     */
+    public static Job sentryLightDeterrence() {
+        return c -> flashWarningLights(c, true, 4, 600L, 400L);
+    }
+
+    private static Result flashWarningLights(Car c, boolean includeRearFog, int pulses, long onMs, long offMs) {
+        Integer hzrdObj = c.names.function("ILamp", "BCM_FUNC_SWT_LI_HZRD_WARN");
+        int hzrdId = hzrdObj != null ? hzrdObj : 0x2b030900;
+        Integer welObj = c.names.function("ILamp", "SETTING_FUNC_WELCOME_LIGHT");
+        int welId = welObj != null ? welObj : 0x2b030100;
+        int fogId = Signal.REAR_FOG.id;
+        int all = c.all();
+
+        boolean anyAccepted = false;
+        try {
+            for (int i = 0; i < pulses; i++) {
+                boolean hOn = c.access.write(hzrdId, 1) || c.write(hzrdId, all, 1);
+                boolean wOn = c.access.write(welId, 1) || c.write(welId, all, 1);
+                boolean fOn = includeRearFog && (c.access.write(fogId, 1) || c.write(fogId, all, 1));
+                anyAccepted |= (hOn || wOn || fOn);
+                c.sleeper.sleep(onMs);
+
+                c.access.write(hzrdId, 0);
+                c.write(hzrdId, all, 0);
+                c.access.write(welId, 0);
+                c.write(welId, all, 0);
+                if (includeRearFog) {
+                    c.access.write(fogId, 0);
+                    c.write(fogId, all, 0);
+                }
+                if (i + 1 < pulses) {
+                    c.sleeper.sleep(offMs);
+                }
+            }
+        } finally {
+            c.access.write(hzrdId, 0);
+            c.write(hzrdId, all, 0);
+            c.access.write(welId, 0);
+            c.write(welId, all, 0);
+            if (includeRearFog) {
+                c.access.write(fogId, 0);
+                c.write(fogId, all, 0);
+            }
+        }
+        c.note("lights pulses=" + pulses + " fog=" + includeRearFog + " ok=" + anyAccepted);
+        return anyAccepted ? Result.DONE : Result.UNAVAILABLE;
+    }
+
     // ================================================================= 纯函数
 
     static float nextTemperature(float now, int steps) {

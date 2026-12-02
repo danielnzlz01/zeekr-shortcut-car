@@ -173,7 +173,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         SUNSHADE("sunshade"),
         SUNSHADE_CFG("sunshade_cfg"),
         CAR_CFG("car_cfg"),
-        STATUS("status");
+        STATUS("status"),
+        CLIMATE_HANDOFF("climate_handoff"),
+        SECURE_ALL("secure_all"),
+        FIND_LIGHTS("find_lights");
 
         public final String wire;
 
@@ -191,6 +194,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "sunshade_cfg": return SUNSHADE_CFG;
                 case "car_cfg": return CAR_CFG;
                 case "status": return STATUS;
+                case "climate_handoff": return CLIMATE_HANDOFF;
+                case "secure_all": return SECURE_ALL;
+                case "find_lights": return FIND_LIGHTS;
                 default: return null;
             }
         }
@@ -271,7 +277,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 long maxAgeSec;
                 if (kind == CommandKind.SUNSHADE_CFG || kind == CommandKind.CAR_CFG) {
                     maxAgeSec = 24L * 3600L;
-                } else if (kind == CommandKind.SUNSHADE) {
+                } else if (kind == CommandKind.CLIMATE_HANDOFF) {
+                    maxAgeSec = 3600L;
+                } else if (kind == CommandKind.SUNSHADE || kind == CommandKind.SECURE_ALL || kind == CommandKind.FIND_LIGHTS) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
                 } else if (kind == CommandKind.STATUS) {
                     maxAgeSec = 60L;
@@ -616,6 +624,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return NtfyRequest.TAGS_STATUS + ",req_" + reqId;
     }
 
+    public static String secureAckTags(String reqId, boolean ok) {
+        return NtfyRequest.TAGS_SECURE_ACK + ",req_" + reqId + (ok ? ",ok" : ",error");
+    }
+
+    public static String findAckTags(String reqId, boolean ok) {
+        return NtfyRequest.TAGS_FIND_ACK + ",req_" + reqId + (ok ? ",ok" : ",error");
+    }
+
     /**
      * Builds a compact (< 350 byte) live telemetry JSON snapshot from local ECARX {@link Readings}
      * and direct {@link CarAccess} reads for OpenZeekr's real-time dashboard.
@@ -870,7 +886,33 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             long appliedVer = CarConfigStore.of(app).applyRemoteConfig(
                     app, spec.rawPayload, System.currentTimeMillis());
             BlackBox.note("车机配置：已同步手机配置 v=" + appliedVer);
+            com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
             sendCfgAck(spec.reqId, appliedVer, true, "v=" + appliedVer);
+            return;
+        }
+        if (spec.kind == CommandKind.CLIMATE_HANDOFF) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            float tempC = 22.0f;
+            String mode = "cool";
+            long validUntilSec = (System.currentTimeMillis() / 1000L) + 1800L;
+            if (spec.rawPayload != null) {
+                try {
+                    if (spec.rawPayload.has("tempC")) tempC = spec.rawPayload.get("tempC").getAsFloat();
+                    if (spec.rawPayload.has("mode")) mode = spec.rawPayload.get("mode").getAsString();
+                    if (spec.rawPayload.has("validUntilSec")) {
+                        long v = spec.rawPayload.get("validUntilSec").getAsLong();
+                        if (v > 0L) validUntilSec = v;
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+            CarConfigStore.of(app).setClimateHandoff(tempC, mode, validUntilSec);
+            BlackBox.note("远程空调接力：收到 " + mode + " " + tempC + "°C，有效至 " + validUntilSec);
+            com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
+            sendCfgAck(spec.reqId, CarConfigStore.of(app).cfgVersion(), true,
+                    String.format(Locale.US, "handoff %.1fC", tempC));
             return;
         }
         if (spec.kind == CommandKind.STATUS) {
@@ -878,6 +920,25 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 return;
             }
             sendLiveStatusReply(spec.reqId);
+            return;
+        }
+        if (spec.kind == CommandKind.SECURE_ALL) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            boolean armSentry = spec.rawPayload != null
+                    && spec.rawPayload.has("armSentry")
+                    && spec.rawPayload.get("armSentry").getAsBoolean();
+            CarMoves.runRemote(app, "secure_all", CarMoves.secureAll(armSentry),
+                    (res, detail) -> sendSecureAck(spec.reqId, res, detail));
+            return;
+        }
+        if (spec.kind == CommandKind.FIND_LIGHTS) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                return;
+            }
+            CarMoves.runRemote(app, "find_lights", CarMoves.findLights(),
+                    (res, detail) -> sendFindAck(spec.reqId, res, detail));
             return;
         }
         if (spec.kind == CommandKind.SUNSHADE) {
@@ -1106,6 +1167,30 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             );
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText("Live car status", json, statusReplyTags(reqId), NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    private void sendSecureAck(String reqId, CarMoves.Result res, String detail) {
+        worker.execute(() -> {
+            boolean ok = res == CarMoves.Result.DONE;
+            String title = ok ? "Car closed & locked" : "Close & secure incomplete";
+            String body = detail == null || detail.trim().isEmpty()
+                    ? String.valueOf(res)
+                    : res + ": " + detail.trim();
+            AlertChannel channel = AlertStore.of(app).channel();
+            channel.sendText(title, body, secureAckTags(reqId, ok), NtfyRequest.PRIORITY_DEFAULT);
+        });
+    }
+
+    private void sendFindAck(String reqId, CarMoves.Result res, String detail) {
+        worker.execute(() -> {
+            boolean ok = res == CarMoves.Result.DONE;
+            String title = ok ? "Lights flashed" : "Light flash unavailable";
+            String body = detail == null || detail.trim().isEmpty()
+                    ? String.valueOf(res)
+                    : res + ": " + detail.trim();
+            AlertChannel channel = AlertStore.of(app).channel();
+            channel.sendText(title, body, findAckTags(reqId, ok), NtfyRequest.PRIORITY_LOW);
         });
     }
 
