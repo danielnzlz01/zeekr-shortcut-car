@@ -204,4 +204,31 @@ public class SnapshotCommandsTest {
         assertTrue(json.contains("\"cfgVersion\":99"));
         assertTrue(json.length() < 350);
     }
+
+    @Test
+    public void parsesClimateHandoffSecureAllAndFindLightsCommands() {
+        long now = 1_733_000_200L;
+        String handoffLine = "{\"event\":\"message\",\"time\":1733000200,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"climate_handoff\\\",\\\"reqId\\\":\\\"ch_1\\\","
+                + "\\\"tempC\\\":21.5,\\\"mode\\\":\\\"cool\\\",\\\"validUntilSec\\\":1733002000,\\\"ts\\\":1733000180}\"}";
+        SnapshotCommands.CommandSpec ch = SnapshotCommands.CommandSpec.parseNdjsonLine(handoffLine, now);
+        assertNotNull(ch);
+        assertEquals(SnapshotCommands.CommandKind.CLIMATE_HANDOFF, ch.kind);
+        assertEquals("ch_1", ch.reqId);
+
+        String secLine = "{\"event\":\"message\",\"time\":1733000200,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"secure_all\\\",\\\"reqId\\\":\\\"sec_9\\\",\\\"armSentry\\\":true,\\\"ts\\\":1733000190}\"}";
+        SnapshotCommands.CommandSpec sec = SnapshotCommands.CommandSpec.parseNdjsonLine(secLine, now);
+        assertNotNull(sec);
+        assertEquals(SnapshotCommands.CommandKind.SECURE_ALL, sec.kind);
+        assertEquals("car,secure,ack,req_sec_9,ok", SnapshotCommands.secureAckTags("sec_9", true));
+        assertEquals("car,secure,ack,req_sec_9,error", SnapshotCommands.secureAckTags("sec_9", false));
+
+        String findLine = "{\"event\":\"message\",\"time\":1733000200,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"find_lights\\\",\\\"reqId\\\":\\\"fl_3\\\",\\\"ts\\\":1733000195}\"}";
+        SnapshotCommands.CommandSpec fl = SnapshotCommands.CommandSpec.parseNdjsonLine(findLine, now);
+        assertNotNull(fl);
+        assertEquals(SnapshotCommands.CommandKind.FIND_LIGHTS, fl.kind);
+        assertEquals("car,find,ack,req_fl_3,ok", SnapshotCommands.findAckTags("fl_3", true));
+    }
 }

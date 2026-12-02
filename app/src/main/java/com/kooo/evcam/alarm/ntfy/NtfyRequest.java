@@ -69,6 +69,12 @@ public final class NtfyRequest {
     /** 车机实时状态（温度、电量、门窗、遮阳帘步进、哨兵档位）回传标签。 */
     public static final String TAGS_STATUS = "car,status";
 
+    /** 一键关窗关门落锁（secure_all）确认回执标签。 */
+    public static final String TAGS_SECURE_ACK = "car,secure,ack";
+
+    /** 远程寻车闪灯（find_lights）确认回执标签。 */
+    public static final String TAGS_FIND_ACK = "car,find,ack";
+
     /** 命令副通道后缀（{@code TOPIC-cmd}）。 */
     public static final String COMMAND_SUFFIX = "-cmd";
 
