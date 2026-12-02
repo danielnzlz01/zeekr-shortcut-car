@@ -92,6 +92,7 @@ public class SentryTest {
         }
         List<String> shown = Arrays.asList(
                 "alarm/SentryAlerts.java",               // 哨兵提醒需要识别 3（警戒）和 4（报警）触发推送
+                "alarm/SnapshotCommands.java",           // 实时状态上报（status）：向手机展示当前哨兵挡位（0–4）
                 "telemetry/VehicleStateMapper.java",     // 快照：信息条、设置里那一行照实显示
                 "zeekr/DiagnosticsCollector.java",       // 诊断报告
                 "screen/ScreenState.java",               // 遥控挪车那一段只记录
