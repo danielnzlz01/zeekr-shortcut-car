@@ -60,9 +60,14 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
 
     static final long SPEED_SUSTAIN_MS = 3_000L;
     static final long SEAT_SUSTAIN_MS = 2_000L;
+    static final long GEO_SUSTAIN_MS = 5_000L;
     static final long SPEED_ALERT_COOLDOWN_MS = 30_000L;
     static final long TRUNK_ALERT_COOLDOWN_MS = 20_000L;
     static final long SEAT_ALERT_COOLDOWN_MS = 45_000L;
+    static final long GEO_ALERT_COOLDOWN_MS = 60_000L;
+    static final int GEO_DISTANCE_STEP_M = 150;
+    static final float MAX_GEO_ACCURACY_M = 50f;
+    static final long MAX_GEO_AGE_MS = 30_000L;
     static final long COMFORT_RETRY_COOLDOWN_MS = 5_000L;
     private static final long TICK_MS = 5_000L;
 
@@ -77,10 +82,22 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
         public final boolean trunkOpen;
         public final boolean frunkOpen;
         public final boolean anySideDoorOpen;
+        public final Double lat;
+        public final Double lon;
+        public final Float accuracyM;
+        public final Long positionAgeMs;
 
         public Input(long nowElapsedMs, float speedKmh, String gear, Integer driveMode,
                      boolean driverSeatOccupied, boolean extraSeatOccupied,
                      boolean trunkOpen, boolean frunkOpen, boolean anySideDoorOpen) {
+            this(nowElapsedMs, speedKmh, gear, driveMode, driverSeatOccupied, extraSeatOccupied,
+                    trunkOpen, frunkOpen, anySideDoorOpen, null, null, null, null);
+        }
+
+        public Input(long nowElapsedMs, float speedKmh, String gear, Integer driveMode,
+                     boolean driverSeatOccupied, boolean extraSeatOccupied,
+                     boolean trunkOpen, boolean frunkOpen, boolean anySideDoorOpen,
+                     Double lat, Double lon, Float accuracyM, Long positionAgeMs) {
             this.nowElapsedMs = nowElapsedMs;
             this.speedKmh = speedKmh;
             this.gear = gear == null ? "" : gear;
@@ -90,6 +107,10 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
             this.trunkOpen = trunkOpen;
             this.frunkOpen = frunkOpen;
             this.anySideDoorOpen = anySideDoorOpen;
+            this.lat = lat;
+            this.lon = lon;
+            this.accuracyM = accuracyM;
+            this.positionAgeMs = positionAgeMs;
         }
     }
 
@@ -101,6 +122,9 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
         public boolean frunkOpened;
         public boolean extraSeatViolation;
         public boolean triggerOfflineSecure;
+        public boolean geofenceBreach;
+        public int geofenceDistanceM;
+        public boolean anchorAutoLatched;
     }
 
     /** Mutable tracker state owned on the main thread (and directly exercisable in unit tests). */
@@ -115,6 +139,22 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
         long lastComfortEnforceMs = -COMFORT_RETRY_COOLDOWN_MS;
         long idleSinceMs;
         boolean securedThisStop;
+        double anchorLat = Double.NaN;
+        double anchorLon = Double.NaN;
+        long geoBreachSinceMs;
+        long lastGeoAlertMs = -GEO_ALERT_COOLDOWN_MS;
+        int lastGeoAlertDistM;
+
+        public void setAnchor(double lat, double lon) {
+            if (SolarTimes.isValidCoordinate(lat, lon)) {
+                this.anchorLat = lat;
+                this.anchorLon = lon;
+            }
+        }
+
+        public boolean hasAnchor() {
+            return SolarTimes.isValidCoordinate(anchorLat, anchorLon);
+        }
 
         public void reset() {
             overSpeedSinceMs = 0L;
@@ -123,11 +163,34 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
             prevFrunkOpen = false;
             idleSinceMs = 0L;
             securedThisStop = false;
+            anchorLat = Double.NaN;
+            anchorLon = Double.NaN;
+            geoBreachSinceMs = 0L;
+            lastGeoAlertMs = -GEO_ALERT_COOLDOWN_MS;
+            lastGeoAlertDistM = 0;
         }
     }
 
-    /** Pure decision step (unit-tested in {@code ValetGuardTest}). */
+    /** Pure WGS-84 Haversine distance in meters (no Android Location dependency so JVM tests match device). */
+    public static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
+        double r = 6_371_008.8;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2.0) * Math.sin(dLat / 2.0)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                * Math.sin(dLon / 2.0) * Math.sin(dLon / 2.0);
+        double c = 2.0 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0.0, 1.0 - a)));
+        return r * c;
+    }
+
+    /** Backward-compatible 5-arg decision step (geofence disabled). */
     public static Actions step(State s, Input in, int maxSpeedKmh, int idleLockMin, boolean enforceComfort) {
+        return step(s, in, maxSpeedKmh, idleLockMin, enforceComfort, 0);
+    }
+
+    /** Pure decision step (unit-tested in {@code ValetGuardTest}). */
+    public static Actions step(State s, Input in, int maxSpeedKmh, int idleLockMin,
+                               boolean enforceComfort, int geofenceRadiusM) {
         Actions out = new Actions();
         long now = in.nowElapsedMs;
 
@@ -195,6 +258,39 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
             }
         }
 
+        // 6. Offline GPS geofence (rejects stale/poor-accuracy fixes so underground garages never false-alarm)
+        if (geofenceRadiusM >= 100
+                && in.lat != null && in.lon != null
+                && SolarTimes.isValidCoordinate(in.lat, in.lon)
+                && (in.accuracyM == null || (in.accuracyM >= 0f && in.accuracyM <= MAX_GEO_ACCURACY_M))
+                && (in.positionAgeMs == null || (in.positionAgeMs >= 0L && in.positionAgeMs <= MAX_GEO_AGE_MS))) {
+            if (!s.hasAnchor()) {
+                s.anchorLat = in.lat;
+                s.anchorLon = in.lon;
+                out.anchorAutoLatched = true;
+            } else {
+                int distM = (int) Math.round(distanceMeters(s.anchorLat, s.anchorLon, in.lat, in.lon));
+                if (distM > geofenceRadiusM) {
+                    if (s.geoBreachSinceMs == 0L) {
+                        s.geoBreachSinceMs = now;
+                    } else if (now - s.geoBreachSinceMs >= GEO_SUSTAIN_MS) {
+                        boolean cooldownElapsed = now - s.lastGeoAlertMs >= GEO_ALERT_COOLDOWN_MS;
+                        boolean escalatedFarther = s.lastGeoAlertDistM > 0
+                                && distM >= s.lastGeoAlertDistM + GEO_DISTANCE_STEP_M;
+                        if (cooldownElapsed || escalatedFarther) {
+                            s.lastGeoAlertMs = now;
+                            s.lastGeoAlertDistM = distM;
+                            out.geofenceBreach = true;
+                            out.geofenceDistanceM = distM;
+                        }
+                    }
+                } else {
+                    s.geoBreachSinceMs = 0L;
+                    s.lastGeoAlertDistM = 0;
+                }
+            }
+        }
+
         return out;
     }
 
@@ -243,6 +339,9 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
         boolean want = cfg.valetActive(nowSec) && !UserExit.isExited(app);
         if (want == watching) {
             if (want) {
+                if (cfg.hasValetAnchor() && !state.hasAnchor()) {
+                    state.setAnchor(cfg.valetAnchorLat(), cfg.valetAnchorLon());
+                }
                 flushPendingAlerts();
             }
             return;
@@ -251,10 +350,15 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
         main.removeCallbacks(tickTask);
         if (want) {
             state.reset();
+            if (cfg.hasValetAnchor()) {
+                state.setAnchor(cfg.valetAnchorLat(), cfg.valetAnchorLon());
+            }
             Telemetry.get().addListener(this);
             main.postDelayed(tickTask, TICK_MS);
             BlackBox.noteImportant("ValetGuard: armed (maxSpeed=" + cfg.valetMaxSpeedKmh()
-                    + " km/h, idleLock=" + cfg.valetIdleLockMin() + " min, comfort=" + cfg.valetEnforceComfort() + ")");
+                    + " km/h, idleLock=" + cfg.valetIdleLockMin()
+                    + " min, comfort=" + cfg.valetEnforceComfort()
+                    + ", geofence=" + cfg.valetGeofenceRadiusM() + " m)");
             onReadingsChanged(Telemetry.get().readings());
             flushPendingAlerts();
         } else {
@@ -319,11 +423,47 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
                 || Boolean.TRUE.equals(r.bool(Signal.DOOR_REAR_LEFT))
                 || Boolean.TRUE.equals(r.bool(Signal.DOOR_REAR_RIGHT));
 
-        Input in = new Input(SystemClock.elapsedRealtime(), speedKmh, gear, driveMode,
-                driverSeat, extraSeat, trunkOpen, frunkOpen, sideDoor);
-        Actions act = step(state, in, cfg.valetMaxSpeedKmh(), cfg.valetIdleLockMin(), cfg.valetEnforceComfort());
+        long nowElapsed = SystemClock.elapsedRealtime();
+        com.kooo.evcam.telemetry.VehicleState vst = Telemetry.get().latest();
+        Double gpsLat = vst != null ? vst.latitude : null;
+        Double gpsLon = vst != null ? vst.longitude : null;
+        Float gpsAcc = vst != null ? vst.positionAccuracy : null;
+        Long gpsAge = (vst != null && vst.positionAt != null)
+                ? Math.max(0L, nowElapsed - vst.positionAt) : null;
+
+        int geoRadiusM = cfg.valetGeofenceRadiusM();
+        Input in = new Input(nowElapsed, speedKmh, gear, driveMode,
+                driverSeat, extraSeat, trunkOpen, frunkOpen, sideDoor,
+                gpsLat, gpsLon, gpsAcc, gpsAge);
+        Actions act = step(state, in, cfg.valetMaxSpeedKmh(), cfg.valetIdleLockMin(),
+                cfg.valetEnforceComfort(), geoRadiusM);
         String lang = cfg.voiceLang();
         boolean speak = cfg.valetCabinWarnings();
+
+        if (act.anchorAutoLatched && state.hasAnchor()) {
+            cfg.setValetAnchor(state.anchorLat, state.anchorLon);
+            BlackBox.noteImportant(String.format(Locale.US,
+                    "ValetGuard: auto-latched geofence anchor %.5f, %.5f (radius %d m)",
+                    state.anchorLat, state.anchorLon, geoRadiusM));
+        }
+
+        if (act.geofenceBreach) {
+            BlackBox.noteImportant(String.format(Locale.US,
+                    "ValetGuard: geofence breached (%d m > %d m)", act.geofenceDistanceM, geoRadiusM));
+            if (speak) {
+                CarVoicePlayer.playPreset(app, CarVoicePlayer.Target.CABIN, lang,
+                        true, CarVoicePlayer.Clip.VALET_DRIVE, null);
+            }
+            try {
+                CameraKeeper.get(app).takePhoto(null);
+            } catch (RuntimeException ignored) {
+            }
+            String coordSuffix = (gpsLat != null && gpsLon != null)
+                    ? String.format(Locale.US, " (%.5f, %.5f)", gpsLat, gpsLon) : "";
+            sendOrQueueAlert("Valet geofence alert",
+                    String.format(Locale.US, "Car is %d m from handover (limit %d m)%s",
+                            act.geofenceDistanceM, geoRadiusM, coordSuffix));
+        }
 
         if (act.enforceComfort) {
             BlackBox.note("ValetGuard: reverting Drive Mode to Comfort");

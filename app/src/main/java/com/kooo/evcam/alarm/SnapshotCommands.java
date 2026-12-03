@@ -672,6 +672,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public Double lat;
         public Double lon;
         public String appVer;
+        /** Raw ECARX `BCM_FUNC_FOLD_REAR_MIRROR` state (`0`/`1`) when readable. */
+        public Integer mirrorFold;
     }
 
     /**
@@ -803,6 +805,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             if (extra.appVer != null && !extra.appVer.trim().isEmpty()) {
                 o.addProperty("appVer", extra.appVer.trim());
+            }
+            if (extra.mirrorFold != null && (extra.mirrorFold == 0 || extra.mirrorFold == 1)) {
+                o.addProperty("mirrorFold", extra.mirrorFold);
             }
         }
         return o.toString();
@@ -1397,6 +1402,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (hvacTempId != null) {
                 extra.hvacDrvC = access.readFloat(hvacTempId, CarNames.zone(CarNames.DRIVER));
                 extra.hvacPasC = access.readFloat(hvacTempId, CarNames.zone(CarNames.PASSENGER));
+            }
+            Integer mirrorId = CarNames.function("IBcm", "BCM_FUNC_FOLD_REAR_MIRROR");
+            if (mirrorId != null) {
+                Integer mRaw = access.read(mirrorId, CarNames.zone(CarNames.ALL));
+                if (mRaw == null) mRaw = access.read(mirrorId);
+                if (mRaw != null && (mRaw == 0 || mRaw == 1)) {
+                    extra.mirrorFold = mRaw;
+                }
             }
         }
         extra.screenOn = !ScreenState.dark();

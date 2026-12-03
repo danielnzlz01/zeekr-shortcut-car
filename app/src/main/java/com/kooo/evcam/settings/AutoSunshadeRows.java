@@ -247,13 +247,16 @@ final class AutoSunshadeRows {
                     : context.getString(R.string.oz_sync_valet_standby);
             String comfort = cfg.valetEnforceComfort() ? onText : offText;
             String cabin = cfg.valetCabinWarnings() ? onText : offText;
+            int geoM = cfg.valetGeofenceRadiusM();
+            String geoText = geoM > 0 ? (geoM + " m") : offText;
             valetRow.setSummary(context.getString(
                     R.string.oz_sync_valet_summary,
                     state,
                     cfg.valetMaxSpeedKmh(),
                     cfg.valetIdleLockMin(),
                     comfort,
-                    cabin));
+                    cabin,
+                    geoText));
         }
     }
 

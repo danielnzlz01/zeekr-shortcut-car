@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.4-alpha] - 2026-12-02
+
+- Offline Valet Guard geofence: added configurable geofence radius (default 300 m, synced via `car_cfg` and shown in OpenZeekr Synced Settings) with handover anchor latching, underground accuracy/age filtering, in-cabin spoken warning, camera snapshot, and queued `car,valet` ntfy alerts.
+- Telemetry (`status` over ntfy): added raw `mirrorFold` (`BCM_FUNC_FOLD_REAR_MIRROR`) state probe for OpenZeekr's Telemetry tab.
+
 ## [4.25.5.3-alpha] - 2026-12-02
 
 - Telemetry (`status` over ntfy): expanded the on-demand car snapshot with 4 side window positions, HVAC power & driver/passenger setpoints, 5-seat cabin occupancy & driver seatbelt, exterior lights mask, ignition/power-flow, screen & dashcam recording state, USB free/total space, cached GPS coordinates, and head-unit app version for OpenZeekr's new Telemetry tab.

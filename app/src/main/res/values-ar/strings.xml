@@ -1668,5 +1668,5 @@
     <string name="oz_sync_valet_title">حماية وضع الخادم</string>
     <string name="oz_sync_valet_active">نشط</string>
     <string name="oz_sync_valet_standby">استعداد</string>
-    <string name="oz_sync_valet_summary">%1$s · حد %2$d كم/س · قفل بعد %3$d د · قفل المريح: %4$s · تحذير المقصورة: %5$s</string>
+    <string name="oz_sync_valet_summary">%1$s · حد %2$d كم/س · السياج: %6$s · قفل بعد %3$d د · قفل المريح: %4$s · تحذير المقصورة: %5$s</string>
 </resources>
