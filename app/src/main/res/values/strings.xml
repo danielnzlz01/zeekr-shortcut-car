@@ -1638,5 +1638,5 @@
     <string name="oz_sync_valet_title">离线代客守卫</string>
     <string name="oz_sync_valet_active">已激活</string>
     <string name="oz_sync_valet_standby">待命</string>
-    <string name="oz_sync_valet_summary">%1$s · 限速 %2$d km/h · 无移动 %3$d 分钟自动锁车 · 锁定舒适：%4$s · 车内语音警告：%5$s</string>
+    <string name="oz_sync_valet_summary">%1$s · 限速 %2$d km/h · 围栏：%6$s · 无移动 %3$d 分钟自动锁车 · 锁定舒适：%4$s · 车内语音警告：%5$s</string>
 </resources>

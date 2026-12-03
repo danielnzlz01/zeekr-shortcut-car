@@ -1604,5 +1604,5 @@
     <string name="oz_sync_valet_title">Pengawal Valet Luar Talian</string>
     <string name="oz_sync_valet_active">Aktif</string>
     <string name="oz_sync_valet_standby">Siap sedia</string>
-    <string name="oz_sync_valet_summary">%1$s · Had %2$d km/j · Kunci auto %3$d min · Kunci Comfort: %4$s · Suara kabin: %5$s</string>
+    <string name="oz_sync_valet_summary">%1$s · Had %2$d km/j · Geofence: %6$s · Kunci auto %3$d min · Kunci Comfort: %4$s · Suara kabin: %5$s</string>
 </resources>

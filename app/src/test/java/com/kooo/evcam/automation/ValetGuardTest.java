@@ -98,4 +98,65 @@ public class ValetGuardTest {
                 30, 5, true);
         assertFalse(p6.triggerOfflineSecure);
     }
+
+    @Test
+    public void geofenceLatchesAnchorRejectsBadFixesAndTriggersOnSustainedBreach() {
+        ValetGuard.State s = new ValetGuard.State();
+        double baseLat = 37.7749;
+        double baseLon = -122.4194;
+
+        // First good fix auto-latches anchor (no breach)
+        ValetGuard.Actions a0 = ValetGuard.step(s,
+                new ValetGuard.Input(1_000L, 0f, "P", Signal.DRIVE_MODE_COMFORT, true, false, false, false, false,
+                        baseLat, baseLon, 8f, 500L),
+                30, 5, true, 300);
+        assertTrue(a0.anchorAutoLatched);
+        assertFalse(a0.geofenceBreach);
+
+        // ~400 m north (~0.0036 deg lat) with poor underground accuracy (90 m) -> IGNORED
+        double farLat = baseLat + 0.0036;
+        ValetGuard.Actions badAcc = ValetGuard.step(s,
+                new ValetGuard.Input(10_000L, 15f, "D", Signal.DRIVE_MODE_COMFORT, true, false, false, false, false,
+                        farLat, baseLon, 90f, 500L),
+                30, 5, true, 300);
+        assertFalse(badAcc.geofenceBreach);
+
+        // ~400 m north with stale fix (45 s old) -> IGNORED
+        ValetGuard.Actions stale = ValetGuard.step(s,
+                new ValetGuard.Input(12_000L, 15f, "D", Signal.DRIVE_MODE_COMFORT, true, false, false, false, false,
+                        farLat, baseLon, 10f, 45_000L),
+                30, 5, true, 300);
+        assertFalse(stale.geofenceBreach);
+
+        // Good fix ~400 m north starts 5 s sustain timer -> not yet triggered
+        ValetGuard.Actions b0 = ValetGuard.step(s,
+                new ValetGuard.Input(20_000L, 20f, "D", Signal.DRIVE_MODE_COMFORT, true, false, false, false, false,
+                        farLat, baseLon, 10f, 1_000L),
+                30, 5, true, 300);
+        assertFalse(b0.geofenceBreach);
+
+        // 5.5 s later still ~400 m north -> TRIGGERS breach!
+        ValetGuard.Actions b1 = ValetGuard.step(s,
+                new ValetGuard.Input(25_500L, 20f, "D", Signal.DRIVE_MODE_COMFORT, true, false, false, false, false,
+                        farLat, baseLon, 10f, 1_000L),
+                30, 5, true, 300);
+        assertTrue(b1.geofenceBreach);
+        assertTrue(b1.geofenceDistanceM > 350 && b1.geofenceDistanceM < 450);
+
+        // 10 s later at same distance -> within 60 s cooldown, does NOT spam
+        ValetGuard.Actions b2 = ValetGuard.step(s,
+                new ValetGuard.Input(35_500L, 20f, "D", Signal.DRIVE_MODE_COMFORT, true, false, false, false, false,
+                        farLat, baseLon, 10f, 1_000L),
+                30, 5, true, 300);
+        assertFalse(b2.geofenceBreach);
+
+        // Moves another +200 m farther (~600 m total) -> escalates immediately!
+        double fartherLat = baseLat + 0.0055;
+        ValetGuard.Actions b3 = ValetGuard.step(s,
+                new ValetGuard.Input(40_000L, 25f, "D", Signal.DRIVE_MODE_COMFORT, true, false, false, false, false,
+                        fartherLat, baseLon, 10f, 1_000L),
+                30, 5, true, 300);
+        assertTrue(b3.geofenceBreach);
+        assertTrue(b3.geofenceDistanceM > 550);
+    }
 }

@@ -1630,5 +1630,5 @@
     <string name="oz_sync_valet_title">Offline Valet Guard</string>
     <string name="oz_sync_valet_active">Active</string>
     <string name="oz_sync_valet_standby">Standby</string>
-    <string name="oz_sync_valet_summary">%1$s · Max %2$d km/h · Auto-lock %3$d min · Comfort lock: %4$s · Cabin voice: %5$s</string>
+    <string name="oz_sync_valet_summary">%1$s · Max %2$d km/h · Geofence: %6$s · Auto-lock %3$d min · Comfort lock: %4$s · Cabin voice: %5$s</string>
 </resources>

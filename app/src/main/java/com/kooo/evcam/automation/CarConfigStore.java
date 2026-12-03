@@ -49,9 +49,13 @@ public final class CarConfigStore {
     private static final String KEY_VALET_IDLE_LOCK_MIN = "valet_idle_lock_min";
     private static final String KEY_VALET_ENFORCE_COMFORT = "valet_enforce_comfort";
     private static final String KEY_VALET_CABIN_WARNINGS = "valet_cabin_warnings";
+    private static final String KEY_VALET_GEOFENCE_M = "valet_geofence_m";
+    private static final String KEY_VALET_ANCHOR_LAT = "valet_anchor_lat";
+    private static final String KEY_VALET_ANCHOR_LON = "valet_anchor_lon";
 
     public static final int DEFAULT_VALET_MAX_SPEED_KMH = 30;
     public static final int DEFAULT_VALET_IDLE_LOCK_MIN = 5;
+    public static final int DEFAULT_VALET_GEOFENCE_M = 300;
     public static final String DEFAULT_VOICE_LANG = "es";
 
     private final SharedPreferences prefs;
@@ -168,11 +172,49 @@ public final class CarConfigStore {
         return prefs.getBoolean(KEY_VALET_CABIN_WARNINGS, true);
     }
 
-    public void setValetActive(boolean active, long expiresAtSec) {
+    /** Valet geofence radius in meters (`0` = disabled, otherwise 100..5000 m, default 300 m). */
+    public int valetGeofenceRadiusM() {
+        int raw = prefs.getInt(KEY_VALET_GEOFENCE_M, DEFAULT_VALET_GEOFENCE_M);
+        return sanitizeGeofenceM(raw);
+    }
+
+    public double valetAnchorLat() {
+        return Double.longBitsToDouble(prefs.getLong(KEY_VALET_ANCHOR_LAT, Double.doubleToRawLongBits(Double.NaN)));
+    }
+
+    public double valetAnchorLon() {
+        return Double.longBitsToDouble(prefs.getLong(KEY_VALET_ANCHOR_LON, Double.doubleToRawLongBits(Double.NaN)));
+    }
+
+    public boolean hasValetAnchor() {
+        return SolarTimes.isValidCoordinate(valetAnchorLat(), valetAnchorLon());
+    }
+
+    public void setValetAnchor(double lat, double lon) {
+        if (!SolarTimes.isValidCoordinate(lat, lon)) {
+            return;
+        }
         prefs.edit()
-                .putBoolean(KEY_VALET_ACTIVE, active)
-                .putLong(KEY_VALET_EXPIRES_SEC, active ? Math.max(0L, expiresAtSec) : 0L)
+                .putLong(KEY_VALET_ANCHOR_LAT, Double.doubleToRawLongBits(lat))
+                .putLong(KEY_VALET_ANCHOR_LON, Double.doubleToRawLongBits(lon))
                 .apply();
+    }
+
+    public void clearValetAnchor() {
+        prefs.edit()
+                .remove(KEY_VALET_ANCHOR_LAT)
+                .remove(KEY_VALET_ANCHOR_LON)
+                .apply();
+    }
+
+    public void setValetActive(boolean active, long expiresAtSec) {
+        SharedPreferences.Editor ed = prefs.edit()
+                .putBoolean(KEY_VALET_ACTIVE, active)
+                .putLong(KEY_VALET_EXPIRES_SEC, active ? Math.max(0L, expiresAtSec) : 0L);
+        if (!active) {
+            ed.remove(KEY_VALET_ANCHOR_LAT).remove(KEY_VALET_ANCHOR_LON);
+        }
+        ed.apply();
     }
 
     /**
@@ -251,7 +293,12 @@ public final class CarConfigStore {
         JsonObject valet = optObj(payload, "valet");
         if (valet != null) {
             Boolean active = optBool(valet, "active");
-            if (active != null) ed.putBoolean(KEY_VALET_ACTIVE, active);
+            if (active != null) {
+                ed.putBoolean(KEY_VALET_ACTIVE, active);
+                if (!active) {
+                    ed.remove(KEY_VALET_ANCHOR_LAT).remove(KEY_VALET_ANCHOR_LON);
+                }
+            }
             Long exp = optLongObj(valet, "expiresAtSec");
             if (exp != null) ed.putLong(KEY_VALET_EXPIRES_SEC, Math.max(0L, exp));
             Integer maxSpd = optIntObj(valet, "maxSpeedKmh");
@@ -262,10 +309,24 @@ public final class CarConfigStore {
             if (enfComfort != null) ed.putBoolean(KEY_VALET_ENFORCE_COMFORT, enfComfort);
             Boolean cabWarn = optBool(valet, "cabinWarnings");
             if (cabWarn != null) ed.putBoolean(KEY_VALET_CABIN_WARNINGS, cabWarn);
+            Integer geoM = optIntObj(valet, "geofenceRadiusM");
+            if (geoM != null) ed.putInt(KEY_VALET_GEOFENCE_M, sanitizeGeofenceM(geoM));
+            Double anchorLat = optDoubleObj(valet, "anchorLat");
+            Double anchorLon = optDoubleObj(valet, "anchorLon");
+            if (Boolean.TRUE.equals(active) && anchorLat != null && anchorLon != null
+                    && SolarTimes.isValidCoordinate(anchorLat, anchorLon)) {
+                ed.putLong(KEY_VALET_ANCHOR_LAT, Double.doubleToRawLongBits(anchorLat));
+                ed.putLong(KEY_VALET_ANCHOR_LON, Double.doubleToRawLongBits(anchorLon));
+            }
         }
 
         ed.apply();
         return nextVer;
+    }
+
+    public static int sanitizeGeofenceM(int raw) {
+        if (raw <= 0) return 0;
+        return clampInt(raw, 100, 5000);
     }
 
     private static int clampInt(int v, int min, int max) {
