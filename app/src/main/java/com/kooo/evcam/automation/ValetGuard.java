@@ -534,27 +534,50 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
         });
     }
 
+    private final java.util.concurrent.atomic.AtomicBoolean flushInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile long lastFlushAttemptElapsedMs;
+    private static final long FLUSH_RETRY_BACKOFF_MS = 30_000L;
+
     private void flushPendingAlerts() {
         if (app == null) return;
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (lastFlushAttemptElapsedMs > 0L && (nowElapsed - lastFlushAttemptElapsedMs) < FLUSH_RETRY_BACKOFF_MS) {
+            return;
+        }
+        if (!flushInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        lastFlushAttemptElapsedMs = nowElapsed;
         sender.execute(() -> {
-            SharedPreferences sp = app.getSharedPreferences(QUEUE_PREFS, Context.MODE_PRIVATE);
-            String raw = sp.getString(KEY_QUEUE, "");
-            if (raw == null || raw.trim().isEmpty()) return;
-            AlertChannel ch = AlertStore.of(app).channel();
-            if (!ch.ready()) return;
-            String[] lines = raw.split("\n");
-            List<String> remaining = new ArrayList<>();
-            for (String line : lines) {
-                if (line.trim().isEmpty()) continue;
-                int sep = line.indexOf(" | ");
-                String t = sep > 0 ? line.substring(0, sep) : "Valet alert";
-                String b = sep > 0 ? line.substring(sep + 3) : line;
-                AlertChannel.Result res = ch.sendText(t, b, NtfyRequest.TAGS_VALET, NtfyRequest.PRIORITY);
-                if (!res.ok) {
-                    remaining.add(line);
+            try {
+                SharedPreferences sp = app.getSharedPreferences(QUEUE_PREFS, Context.MODE_PRIVATE);
+                String raw = sp.getString(KEY_QUEUE, "");
+                if (raw == null || raw.trim().isEmpty()) return;
+                AlertChannel ch = AlertStore.of(app).channel();
+                if (!ch.ready()) return;
+                String[] lines = raw.split("\n");
+                List<String> remaining = new ArrayList<>();
+                boolean networkFailed = false;
+                for (String line : lines) {
+                    if (line.trim().isEmpty()) continue;
+                    if (networkFailed) {
+                        remaining.add(line);
+                        continue;
+                    }
+                    int sep = line.indexOf(" | ");
+                    String t = sep > 0 ? line.substring(0, sep) : "Valet alert";
+                    String b = sep > 0 ? line.substring(sep + 3) : line;
+                    AlertChannel.Result res = ch.sendText(t, b, NtfyRequest.TAGS_VALET, NtfyRequest.PRIORITY);
+                    if (!res.ok) {
+                        remaining.add(line);
+                        networkFailed = true;
+                    }
                 }
+                sp.edit().putString(KEY_QUEUE, String.join("\n", remaining)).apply();
+            } finally {
+                flushInFlight.set(false);
             }
-            sp.edit().putString(KEY_QUEUE, String.join("\n", remaining)).apply();
         });
     }
 

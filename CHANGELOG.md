@@ -11,6 +11,12 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.5-alpha] - 2026-12-03
+
+- Lights (`Find` / Sentry Deterrence): removed `SETTING_FUNC_WELCOME_LIGHT` writes from `flashWarningLights` so flashing lights never disables the car's Welcome Lights setting.
+- Smart Climate handoff: fixed `validUntilSec <= 0` cancel handling (`clearClimateHandoff()`), and retry `climateHandoff` once after wake instead of clearing before ECARX confirms.
+- ECARX reliability: `HVAC_FUNC_POWER` now reads `ROW_1` first (matching Zeekr front HVAC zone), `SETTING_FUNC_CENTRAL_LOCK` checks both `IVehicle` and `ISafety`, `secureAll` reuses `sentryOn()` (preserving already-armed Sentry state 2), `armSentry` parsing is null-safe, parked `sunshade` commands return a fast unavailable ACK, and `ValetGuard` offline queue flushing uses a 30 s retry backoff.
+
 ## [4.25.5.4-alpha] - 2026-12-02
 
 - Offline Valet Guard geofence: added configurable geofence radius (default 300 m, synced via `car_cfg` and shown in OpenZeekr Synced Settings) with handover anchor latching, underground accuracy/age filtering, in-cabin spoken warning, camera snapshot, and queued `car,valet` ntfy alerts.

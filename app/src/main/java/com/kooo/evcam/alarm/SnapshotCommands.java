@@ -1089,22 +1089,37 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             float tempC = 22.0f;
             String mode = "cool";
             long validUntilSec = (System.currentTimeMillis() / 1000L) + 1800L;
+            boolean explicitClear = false;
             if (spec.rawPayload != null) {
                 try {
-                    if (spec.rawPayload.has("tempC")) tempC = spec.rawPayload.get("tempC").getAsFloat();
-                    if (spec.rawPayload.has("mode")) mode = spec.rawPayload.get("mode").getAsString();
-                    if (spec.rawPayload.has("validUntilSec")) {
+                    if (spec.rawPayload.has("tempC") && spec.rawPayload.get("tempC").isJsonPrimitive()) {
+                        tempC = spec.rawPayload.get("tempC").getAsFloat();
+                    }
+                    if (spec.rawPayload.has("mode") && spec.rawPayload.get("mode").isJsonPrimitive()) {
+                        mode = spec.rawPayload.get("mode").getAsString();
+                    }
+                    if (spec.rawPayload.has("validUntilSec") && spec.rawPayload.get("validUntilSec").isJsonPrimitive()) {
                         long v = spec.rawPayload.get("validUntilSec").getAsLong();
-                        if (v > 0L) validUntilSec = v;
+                        if (v <= 0L) {
+                            explicitClear = true;
+                        } else {
+                            validUntilSec = v;
+                        }
                     }
                 } catch (RuntimeException ignored) {
                 }
             }
-            CarConfigStore.of(app).setClimateHandoff(tempC, mode, validUntilSec);
-            BlackBox.note("远程空调接力：收到 " + mode + " " + tempC + "°C，有效至 " + validUntilSec);
-            com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
-            sendCfgAck(spec.reqId, CarConfigStore.of(app).cfgVersion(), true,
-                    String.format(Locale.US, "handoff %.1fC", tempC));
+            if (explicitClear) {
+                CarConfigStore.of(app).clearClimateHandoff();
+                BlackBox.note("远程空调接力：收到取消指令，已清除");
+                sendCfgAck(spec.reqId, CarConfigStore.of(app).cfgVersion(), true, "handoff cleared");
+            } else {
+                CarConfigStore.of(app).setClimateHandoff(tempC, mode, validUntilSec);
+                BlackBox.note("远程空调接力：收到 " + mode + " " + tempC + "°C，有效至 " + validUntilSec);
+                com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
+                sendCfgAck(spec.reqId, CarConfigStore.of(app).cfgVersion(), true,
+                        String.format(Locale.US, "handoff %.1fC", tempC));
+            }
             return;
         }
         if (spec.kind == CommandKind.STATUS) {
@@ -1118,9 +1133,15 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
                 return;
             }
-            boolean armSentry = spec.rawPayload != null
-                    && spec.rawPayload.has("armSentry")
-                    && spec.rawPayload.get("armSentry").getAsBoolean();
+            boolean armSentry = false;
+            if (spec.rawPayload != null) {
+                try {
+                    if (spec.rawPayload.has("armSentry") && spec.rawPayload.get("armSentry").isJsonPrimitive()) {
+                        armSentry = spec.rawPayload.get("armSentry").getAsBoolean();
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
             CarMoves.runRemote(app, "secure_all", CarMoves.secureAll(armSentry),
                     (res, detail) -> sendSecureAck(spec.reqId, res, detail));
             return;
@@ -1152,6 +1173,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 return;
             }
             if (Parked.is() || ScreenState.dark()) {
+                sendSunshadeAck(spec, CarMoves.Result.UNAVAILABLE, "car parked/asleep");
                 return;
             }
             boolean open = "open".equals(spec.sunshadeAction);
@@ -1353,7 +1375,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 if (shadeStep == null) {
                     shadeStep = access.read(Signal.SUNROOF_SHADE.id);
                 }
-                Integer lockId = CarNames.function("ISafety", "SETTING_FUNC_CENTRAL_LOCK");
+                Integer lockId = CarNames.function("IVehicle", "SETTING_FUNC_CENTRAL_LOCK");
+                if (lockId == null) {
+                    lockId = CarNames.function("ISafety", "SETTING_FUNC_CENTRAL_LOCK");
+                }
                 if (lockId != null) {
                     lockRaw = access.read(lockId, allZone);
                     if (lockRaw == null) {
@@ -1394,7 +1419,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             Integer hvacPwrId = CarNames.function("IHvac", "HVAC_FUNC_POWER");
             if (hvacPwrId != null) {
-                Integer raw = access.read(hvacPwrId, CarNames.zone(CarNames.ALL));
+                Integer raw = access.read(hvacPwrId, CarNames.zone(CarNames.ROW_1));
+                if (raw == null) raw = access.read(hvacPwrId, CarNames.zone(CarNames.ALL));
                 if (raw == null) raw = access.read(hvacPwrId);
                 if (raw != null) extra.hvacOn = (raw == 1);
             }

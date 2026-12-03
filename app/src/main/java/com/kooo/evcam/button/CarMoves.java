@@ -1679,8 +1679,11 @@ public final class CarMoves {
             ).run(c);
             c.note("doors=" + doorsRes);
 
-            // 3. 中控落锁并读回确认
-            Integer lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "ISafety");
+            // 3. 中控落锁并读回确认（兼容 IVehicle 与 ISafety 两种声明）
+            Integer lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "IVehicle");
+            if (lockId == null) {
+                lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "ISafety");
+            }
             boolean lockedOk = false;
             if (lockId != null) {
                 int all = c.all();
@@ -1702,13 +1705,10 @@ public final class CarMoves {
             }
             c.note("locked=" + lockedOk);
 
-            // 4. 可选开启哨兵（地库离线 Valet 自动布防用）
+            // 4. 可选开启哨兵（复用 sentryOn，已处于布防态 2 时不会误覆盖）
             if (armSentry) {
-                Integer sentryId = c.function(SENTRY_FIELD, SENTRY_IFACE);
-                if (sentryId != null) {
-                    Result sr = c.set(sentryId, c.all(), 1);
-                    c.note("sentry=" + sr);
-                }
+                Result sr = sentryOn().run(c);
+                c.note("sentry=" + sr);
             }
 
             if (doorsRes == Result.UNAVAILABLE && !lockedOk) {
@@ -1719,14 +1719,14 @@ public final class CarMoves {
     }
 
     /**
-     * 寻车闪灯（仅闪双闪 + 迎宾灯/大灯，不鸣笛）：暗处找车更安静礼貌，结束后务必全部复位关闭。
+     * 寻车闪灯（仅闪双闪，不鸣笛、不改动迎宾灯开关设置）：暗处找车更安静礼貌，结束后务必全部复位关闭。
      */
     public static Job findLights() {
         return c -> flashWarningLights(c, false, 3, 800L, 450L);
     }
 
     /**
-     * 哨兵高危威慑灯光组合（双闪 + 后雾灯 + 迎宾灯，不动充电口灯）：闪约 4 秒后全部复位关闭。
+     * 哨兵高危威慑灯光组合（双闪 + 后雾灯，不动充电口灯与迎宾灯开关设置）：闪约 4 秒后全部复位关闭。
      */
     public static Job sentryLightDeterrence() {
         return c -> flashWarningLights(c, true, 4, 600L, 400L);
@@ -1735,8 +1735,6 @@ public final class CarMoves {
     private static Result flashWarningLights(Car c, boolean includeRearFog, int pulses, long onMs, long offMs) {
         Integer hzrdObj = c.names.function("ILamp", "BCM_FUNC_SWT_LI_HZRD_WARN");
         int hzrdId = hzrdObj != null ? hzrdObj : 0x2b030900;
-        Integer welObj = c.names.function("ILamp", "SETTING_FUNC_WELCOME_LIGHT");
-        int welId = welObj != null ? welObj : 0x2b030100;
         int fogId = Signal.REAR_FOG.id;
         int all = c.all();
 
@@ -1744,15 +1742,12 @@ public final class CarMoves {
         try {
             for (int i = 0; i < pulses; i++) {
                 boolean hOn = c.access.write(hzrdId, 1) || c.write(hzrdId, all, 1);
-                boolean wOn = c.access.write(welId, 1) || c.write(welId, all, 1);
                 boolean fOn = includeRearFog && (c.access.write(fogId, 1) || c.write(fogId, all, 1));
-                anyAccepted |= (hOn || wOn || fOn);
+                anyAccepted |= (hOn || fOn);
                 c.sleeper.sleep(onMs);
 
                 c.access.write(hzrdId, 0);
                 c.write(hzrdId, all, 0);
-                c.access.write(welId, 0);
-                c.write(welId, all, 0);
                 if (includeRearFog) {
                     c.access.write(fogId, 0);
                     c.write(fogId, all, 0);
@@ -1764,8 +1759,6 @@ public final class CarMoves {
         } finally {
             c.access.write(hzrdId, 0);
             c.write(hzrdId, all, 0);
-            c.access.write(welId, 0);
-            c.write(welId, all, 0);
             if (includeRearFog) {
                 c.access.write(fogId, 0);
                 c.write(fogId, all, 0);
