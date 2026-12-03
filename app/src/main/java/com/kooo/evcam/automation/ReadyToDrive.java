@@ -59,6 +59,8 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
     private boolean installed;
     private boolean appliedComfortThisTrip;
     private long lastComfortAttemptElapsedMs;
+    private boolean handoffInFlight;
+    private int handoffFailCount;
 
     private ReadyToDrive() {
     }
@@ -80,6 +82,7 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         Context appCtx = context.getApplicationContext();
         INSTANCE.main.post(() -> {
             INSTANCE.app = appCtx;
+            INSTANCE.handoffFailCount = 0;
             INSTANCE.scheduleCheck(500L);
         });
     }
@@ -108,13 +111,18 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
 
     @Override
     public void onScreenOn() {
-        main.post(() -> scheduleCheck(RECHECK_DELAY_MS));
+        main.post(() -> {
+            handoffFailCount = 0;
+            scheduleCheck(RECHECK_DELAY_MS);
+        });
     }
 
     @Override
     public void onScreenOff() {
         main.post(() -> {
             appliedComfortThisTrip = false;
+            handoffInFlight = false;
+            handoffFailCount = 0;
             main.removeCallbacks(checkTask);
         });
     }
@@ -175,13 +183,23 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             }
         }
 
-        if (plan.climateHandoffTempC != null) {
+        if (plan.climateHandoffTempC != null && !handoffInFlight) {
             float tempC = plan.climateHandoffTempC;
-            // Clear immediately so manual AC-off later during the drive is never overridden!
-            store.clearClimateHandoff();
+            handoffInFlight = true;
             BlackBox.note("ReadyToDrive: applying persistent Smart Climate handoff (" + tempC + "°C)");
             CarMoves.runRemote(app, "rtd_climate_handoff", CarMoves.climateHandoff(tempC), (res, detail) ->
-                    BlackBox.note("ReadyToDrive HVAC handoff result=" + res + " (" + detail + ")"));
+                    main.post(() -> {
+                        handoffInFlight = false;
+                        BlackBox.note("ReadyToDrive HVAC handoff result=" + res + " (" + detail + ")");
+                        if (res == CarMoves.Result.DONE || ++handoffFailCount >= 2) {
+                            // Clear once applied (or after 2 failed attempts) so manual AC-off later is never overridden.
+                            store.clearClimateHandoff();
+                            handoffFailCount = 0;
+                        } else {
+                            // IHvac can briefly report UNAVAILABLE right after screen wake -> retry once in 3.5 s.
+                            scheduleCheck(3_500L);
+                        }
+                    }));
         }
     }
 }
