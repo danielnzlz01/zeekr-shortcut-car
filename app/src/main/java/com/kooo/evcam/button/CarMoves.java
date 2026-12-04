@@ -939,7 +939,7 @@ public final class CarMoves {
         return toggle(SENTRY_IFACE, SENTRY_FIELD, CarNames.ALL);
     }
 
-    /** 哨兵模式只开不关：读到开着（1）或布防（2）不写、算做成；别的写 1、读回。 */
+    /** 哨兵模式只开不关：读到开着（1）或布防/警戒/报警（2–4）不写、算做成；别的写 1、读回。 */
     static Job sentryOn() {
         return c -> {
             Integer id = c.function(SENTRY_FIELD, SENTRY_IFACE);
@@ -948,11 +948,44 @@ public final class CarMoves {
             }
             int zone = c.zone(CarNames.ALL);
             Integer cur = c.read(id, zone);
-            if (cur != null && (cur == 1 || cur == 2)) {
+            if (cur != null && cur >= 1 && cur <= 4) {
                 c.note("already " + hex(cur));
                 return Result.DONE;
             }
             return c.set(id, zone, 1);
+        };
+    }
+
+    /**
+     * Offline Auto-Sentry arming job: checks central lock first when readable. If explicitly
+     * unlocked (`0`), returns {@link Result#NO_CHANGE} so the caller can wait for walk-away lock
+     * to finish; if locked (`1`) or lock readback is unsupported on this firmware, delegates to
+     * {@link #sentryOn()}.
+     */
+    public static Job sentryOnIfLocked() {
+        return c -> {
+            Integer sentryId = c.function(SENTRY_FIELD, SENTRY_IFACE);
+            if (sentryId == null) {
+                return Result.UNAVAILABLE;
+            }
+            int zone = c.zone(CarNames.ALL);
+            Integer curSentry = c.read(sentryId, zone);
+            if (curSentry != null && curSentry >= 1 && curSentry <= 4) {
+                c.note("already " + hex(curSentry));
+                return Result.DONE;
+            }
+            Integer lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "IVehicle");
+            if (lockId == null) {
+                lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "ISafety");
+            }
+            if (lockId != null) {
+                Integer lockVal = c.read(lockId, zone);
+                if (lockVal != null && lockVal == 0) {
+                    c.note("central lock still unlocked");
+                    return Result.NO_CHANGE;
+                }
+            }
+            return c.set(sentryId, zone, 1);
         };
     }
 

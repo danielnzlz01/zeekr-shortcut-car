@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.6-alpha] - 2026-12-03
+
+- Offline Car-Side Auto-Sentry: syncs Auto-Sentry toggle and Trusted Areas via `car_cfg`, caches the last valid head-unit GPS fix (15 min window for underground garages), and arms Sentry Mode locally over ECARX after parking & locking outside Trusted Areas — works 100% offline with zero phone or car mobile data.
+
 ## [4.25.5.5-alpha] - 2026-12-03
 
 - Lights (`Find` / Sentry Deterrence): removed `SETTING_FUNC_WELCOME_LIGHT` writes from `flashWarningLights` so flashing lights never disables the car's Welcome Lights setting.
