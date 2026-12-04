@@ -10,17 +10,37 @@ package com.kooo.evcam.automation;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * Unified car-side settings synced from OpenZeekr via {@code ntfy <topic>-cmd} ({@code cmd: "car_cfg"}).
- * Persists monotonically versioned settings for Ready-to-Drive, Sentry Auto-Deterrence, and Offline Valet Guard,
- * and mirrors Sunrise/Sunset offsets straight into {@link AutoSunshadeStore}.
+ * Persists monotonically versioned settings for Ready-to-Drive, Sentry Auto-Deterrence, Offline Valet Guard,
+ * and Offline Auto-Sentry (with Trusted Areas), and mirrors Sunrise/Sunset offsets into {@link AutoSunshadeStore}.
  */
 public final class CarConfigStore {
+
+    /** Circular exclusion area synced from OpenZeekr where Offline Auto-Sentry stays disarmed. */
+    public static final class TrustedZone {
+        public final String name;
+        public final double lat;
+        public final double lon;
+        public final int radiusM;
+
+        public TrustedZone(String name, double lat, double lon, int radiusM) {
+            this.name = name == null ? "" : name.trim();
+            this.lat = lat;
+            this.lon = lon;
+            this.radiusM = clampInt(radiusM, 50, 5000);
+        }
+    }
 
     private static final String PREFS = "car_bridge_cfg_prefs";
 
@@ -52,6 +72,14 @@ public final class CarConfigStore {
     private static final String KEY_VALET_GEOFENCE_M = "valet_geofence_m";
     private static final String KEY_VALET_ANCHOR_LAT = "valet_anchor_lat";
     private static final String KEY_VALET_ANCHOR_LON = "valet_anchor_lon";
+
+    // Offline Car-Side Auto-Sentry (works in zero-signal underground garages)
+    private static final String KEY_AUTO_SENTRY_ENABLED = "auto_sentry_enabled";
+    private static final String KEY_AUTO_SENTRY_ZONES_JSON = "auto_sentry_zones_json";
+    private static final String KEY_LAST_GPS_LAT = "last_valid_gps_lat";
+    private static final String KEY_LAST_GPS_LON = "last_valid_gps_lon";
+    private static final String KEY_LAST_GPS_AT_MS = "last_valid_gps_at_ms";
+    private static final int MAX_TRUSTED_ZONES = 20;
 
     public static final int DEFAULT_VALET_MAX_SPEED_KMH = 30;
     public static final int DEFAULT_VALET_IDLE_LOCK_MIN = 5;
@@ -217,6 +245,92 @@ public final class CarConfigStore {
         ed.apply();
     }
 
+    public boolean offlineAutoSentryEnabled() {
+        return prefs.getBoolean(KEY_AUTO_SENTRY_ENABLED, false);
+    }
+
+    public List<TrustedZone> trustedZones() {
+        String raw = prefs.getString(KEY_AUTO_SENTRY_ZONES_JSON, "");
+        return parseTrustedZonesJson(raw);
+    }
+
+    public void recordLastValidGps(double lat, double lon, long nowWallMs) {
+        if (!SolarTimes.isValidCoordinate(lat, lon) || nowWallMs <= 0L) {
+            return;
+        }
+        prefs.edit()
+                .putLong(KEY_LAST_GPS_LAT, Double.doubleToRawLongBits(lat))
+                .putLong(KEY_LAST_GPS_LON, Double.doubleToRawLongBits(lon))
+                .putLong(KEY_LAST_GPS_AT_MS, nowWallMs)
+                .apply();
+    }
+
+    public double lastValidGpsLat() {
+        return Double.longBitsToDouble(prefs.getLong(KEY_LAST_GPS_LAT, Double.doubleToRawLongBits(Double.NaN)));
+    }
+
+    public double lastValidGpsLon() {
+        return Double.longBitsToDouble(prefs.getLong(KEY_LAST_GPS_LON, Double.doubleToRawLongBits(Double.NaN)));
+    }
+
+    public long lastValidGpsAtMs() {
+        return prefs.getLong(KEY_LAST_GPS_AT_MS, 0L);
+    }
+
+    /** Pure JSON parser for persisted / synced Trusted Areas (unit-tested in {@code OfflineAutoSentryTest}). */
+    public static List<TrustedZone> parseTrustedZonesJson(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(raw);
+            if (parsed == null || !parsed.isJsonArray()) {
+                return Collections.emptyList();
+            }
+            return parseTrustedZonesArray(parsed.getAsJsonArray());
+        } catch (RuntimeException e) {
+            return Collections.emptyList();
+        }
+    }
+
+    private static List<TrustedZone> parseTrustedZonesArray(JsonArray arr) {
+        if (arr == null || arr.size() == 0) {
+            return Collections.emptyList();
+        }
+        List<TrustedZone> out = new ArrayList<>();
+        for (int i = 0; i < arr.size() && out.size() < MAX_TRUSTED_ZONES; i++) {
+            JsonElement el = arr.get(i);
+            if (el == null || !el.isJsonObject()) continue;
+            JsonObject o = el.getAsJsonObject();
+            Double lat = optDoubleObj(o, "lat");
+            Double lon = optDoubleObj(o, "lon");
+            if (lat == null || lon == null || !SolarTimes.isValidCoordinate(lat, lon)) continue;
+            Integer rad = optIntObj(o, "radiusM");
+            int radiusM = rad != null ? rad : 150;
+            String name = optStr(o, "name");
+            out.add(new TrustedZone(name, lat, lon, radiusM));
+        }
+        return out;
+    }
+
+    public static String serializeTrustedZonesJson(List<TrustedZone> zones) {
+        if (zones == null || zones.isEmpty()) {
+            return "[]";
+        }
+        JsonArray arr = new JsonArray();
+        for (int i = 0; i < zones.size() && i < MAX_TRUSTED_ZONES; i++) {
+            TrustedZone z = zones.get(i);
+            if (z == null || !SolarTimes.isValidCoordinate(z.lat, z.lon)) continue;
+            JsonObject o = new JsonObject();
+            o.addProperty("name", z.name);
+            o.addProperty("lat", z.lat);
+            o.addProperty("lon", z.lon);
+            o.addProperty("radiusM", z.radiusM);
+            arr.add(o);
+        }
+        return arr.toString();
+    }
+
     /**
      * Applies a {@code car_cfg} JSON payload from OpenZeekr atomically and mirrors sunshade offsets
      * into {@link AutoSunshadeStore}. Returns the effective persisted {@code cfgVersion}.
@@ -317,6 +431,20 @@ public final class CarConfigStore {
                     && SolarTimes.isValidCoordinate(anchorLat, anchorLon)) {
                 ed.putLong(KEY_VALET_ANCHOR_LAT, Double.doubleToRawLongBits(anchorLat));
                 ed.putLong(KEY_VALET_ANCHOR_LON, Double.doubleToRawLongBits(anchorLon));
+            }
+        }
+
+        // Offline Car-Side Auto-Sentry (synced toggle + Trusted Areas)
+        JsonObject autoSentry = optObj(payload, "autoSentry");
+        if (autoSentry != null) {
+            Boolean enabled = optBool(autoSentry, "enabled");
+            if (enabled != null) {
+                ed.putBoolean(KEY_AUTO_SENTRY_ENABLED, enabled);
+            }
+            JsonElement zonesEl = autoSentry.get("trustedZones");
+            if (zonesEl != null && zonesEl.isJsonArray()) {
+                List<TrustedZone> parsed = parseTrustedZonesArray(zonesEl.getAsJsonArray());
+                ed.putString(KEY_AUTO_SENTRY_ZONES_JSON, serializeTrustedZonesJson(parsed));
             }
         }
 
