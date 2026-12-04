@@ -324,7 +324,7 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
                     || Boolean.TRUE.equals(r.bool(Signal.DOOR_FRUNK));
             frontSeat = Boolean.TRUE.equals(r.bool(Signal.SEAT_DRIVER))
                     || Boolean.TRUE.equals(r.bool(Signal.SEAT_PASSENGER));
-            sentryCode = r.code(Signal.SENTRY_MODE);
+            sentryCode = com.kooo.evcam.telemetry.Sentry.forDecisions(r.code(Signal.SENTRY_MODE));
         }
 
         Double liveLat = vst != null ? vst.latitude : null;
