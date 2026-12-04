@@ -45,7 +45,7 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
     static final long MAX_LIVE_GPS_AGE_MS = 60_000L;
     static final long MAX_CACHED_GPS_AGE_MS = 15 * 60_000L;
     private static final long GPS_PERSIST_MIN_INTERVAL_MS = 15_000L;
-    private static final long[] CHECK_DELAYS_MS = {3_000L, 12_000L, 25_000L};
+    private static final long[] CHECK_DELAYS_MS = {3_000L, 12_000L, 25_000L, 45_000L};
 
     public enum Action {
         DISABLED,
@@ -363,8 +363,9 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
                     if (res == CarMoves.Result.DONE) {
                         handledThisDark = true;
                         BlackBox.noteImportant("OfflineAutoSentry: Sentry armed locally (" + detail + ")");
-                    } else if (res == CarMoves.Result.NO_CHANGE && idx + 1 < CHECK_DELAYS_MS.length) {
-                        BlackBox.note("OfflineAutoSentry: not locked yet (" + detail + ") -> retry #" + (idx + 1));
+                    } else if ((res == CarMoves.Result.NO_CHANGE || res == CarMoves.Result.UNAVAILABLE)
+                            && idx + 1 < CHECK_DELAYS_MS.length) {
+                        BlackBox.note("OfflineAutoSentry: retryable result " + res + " (" + detail + ") -> retry #" + (idx + 1));
                         scheduleAttempt(gen, idx + 1);
                     } else {
                         handledThisDark = true;

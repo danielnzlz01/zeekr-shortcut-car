@@ -325,4 +325,24 @@ public class SnapshotCommandsTest {
         assertTrue(rich.contains("\"usbFreeGb\":42.3"));
         assertTrue(rich.contains("\"appVer\":\"4.25.5.3-alpha\""));
     }
+
+    @Test
+    public void shouldListenWhileSentryActiveEvenWithoutDarkRecording() {
+        // Owner awake in car -> listen
+        assertTrue(SnapshotCommands.shouldListen(true, false, false, false, false, false, 0));
+        // Parked, screen dark, Sentry OFF, not recording -> do NOT listen (zero drain)
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, false, true, true, false, false, 0));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, false, true, true, false, false, null));
+        // Parked, screen dark, Sentry ARMED (2) after sleep so dark recording is OFF -> STILL listen!
+        assertTrue(SnapshotCommands.shouldListen(true, false, true, true, false, false, 2));
+        // Parked, screen dark, Sentry Standby (1) while head unit awake -> listen
+        assertTrue(SnapshotCommands.shouldListen(true, false, true, true, false, false, 1));
+        // Head unit Android sleeping -> do NOT listen unless dark recording active
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, false, true, true, true, false, 2));
+        // Dark recording active -> listen
+        assertTrue(SnapshotCommands.shouldListen(true, false, true, true, false, true, 2));
+        // Not ready or user exited -> never listen
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(false, false, false, false, false, true, 2));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, true, false, false, false, true, 2));
+    }
 }

@@ -181,8 +181,9 @@ public final class SentryAlerts implements Telemetry.Listener {
             return;
         }
         boolean alarm = trigger == SentryWatch.Trigger.ALARM;
-        if (!recordingInDark()) {
-            BlackBox.note("哨兵提醒：" + (alarm ? "哨兵报警" : "哨兵警戒") + "，熄屏持续录制没在录，不发");
+        boolean darkRec = recordingInDark();
+        if (!darkRec && com.kooo.evcam.screen.ScreenState.androidOff()) {
+            BlackBox.note("哨兵提醒：" + (alarm ? "哨兵报警" : "哨兵警戒") + "，车机已休眠且未录制，不发");
             return;
         }
         policy.setParked(true);
@@ -197,7 +198,7 @@ public final class SentryAlerts implements Telemetry.Listener {
     }
 
     /**
-     * 熄屏持续录制正在录：设置开着、相机管家说在录（项目所有者 2026-11-23：哨兵提醒只在这时运作）。哨兵开没开看读数，在调用方。
+     * 熄屏持续录制正在录：设置开着、相机管家说在录（项目所有者 2026-11-23：哨兵提醒拍照只在这时运作）。哨兵开没开看读数，在调用方。
      */
     private boolean recordingInDark() {
         try {
@@ -248,8 +249,9 @@ public final class SentryAlerts implements Telemetry.Listener {
                 BlackBox.note("哨兵提醒：哨兵已不在布防（车解锁了），不发");
                 return;
             }
-            if (!recordingInDark()) {
-                BlackBox.note("哨兵提醒：熄屏持续录制已不在录，不发");
+            boolean canTakePhoto = recordingInDark();
+            if (!canTakePhoto && com.kooo.evcam.screen.ScreenState.androidOff()) {
+                BlackBox.note("哨兵提醒：车机已休眠且熄屏持续录制不在录，不发");
                 return;
             }
             // 到这里才占名额：2 秒里先亮起的那一条占了，后面的就是冷却
@@ -260,7 +262,10 @@ public final class SentryAlerts implements Telemetry.Listener {
             }
             // 高危哨兵（默认仅 ALARM 4 档）本地自动声光威慑，无需等待手机指令
             SentryDeterrence.onConfirmedTrigger(app, trigger);
-            if (!AlertStore.of(app).picture()) {
+            if (!AlertStore.of(app).picture() || !canTakePhoto) {
+                if (!canTakePhoto) {
+                    BlackBox.note("哨兵提醒：熄屏持续录制未在录，仅发文字提醒（不开相机）");
+                }
                 photoDone = true;
                 send();
                 return;
