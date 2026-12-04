@@ -957,36 +957,14 @@ public final class CarMoves {
     }
 
     /**
-     * Offline Auto-Sentry arming job: checks central lock first when readable. If explicitly
-     * unlocked (`0`), returns {@link Result#NO_CHANGE} so the caller can wait for walk-away lock
-     * to finish; if locked (`1`) or lock readback is unsupported on this firmware, delegates to
-     * {@link #sentryOn()}.
+     * Offline Auto-Sentry arming job: enables Sentry Mode Standby ({@code 1}) via {@link #sentryOn()}
+     * (no-op when already {@code 1..4}). Writing Standby ({@code 1}) lets Zeekr's BCM arm Sentry
+     * ({@code 1 -> 2}) automatically once exterior lock finishes AND keeps {@code CameraKeeper}
+     * dark-recording alive inside {@code HOLD_MS} without being blocked by interior central-lock
+     * readback quirks.
      */
     public static Job sentryOnIfLocked() {
-        return c -> {
-            Integer sentryId = c.function(SENTRY_FIELD, SENTRY_IFACE);
-            if (sentryId == null) {
-                return Result.UNAVAILABLE;
-            }
-            int zone = c.zone(CarNames.ALL);
-            Integer curSentry = c.read(sentryId, zone);
-            if (curSentry != null && curSentry >= 1 && curSentry <= 4) {
-                c.note("already " + hex(curSentry));
-                return Result.DONE;
-            }
-            Integer lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "IVehicle");
-            if (lockId == null) {
-                lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "ISafety");
-            }
-            if (lockId != null) {
-                Integer lockVal = c.read(lockId, zone);
-                if (lockVal != null && lockVal == 0) {
-                    c.note("central lock still unlocked");
-                    return Result.NO_CHANGE;
-                }
-            }
-            return c.set(sentryId, zone, 1);
-        };
+        return sentryOn();
     }
 
     /**

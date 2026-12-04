@@ -932,16 +932,44 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private boolean canListenNow() {
-        if (app == null || UserExit.isExited(app)) {
+        if (app == null) {
             return false;
         }
-        AlertStore store = AlertStore.of(app);
-        if (!store.ready()) {
+        Readings r = Telemetry.get().readings();
+        Integer sentryCode = r != null
+                ? com.kooo.evcam.telemetry.Sentry.forDecisions(r.code(Signal.SENTRY_MODE))
+                : null;
+        return shouldListen(
+                AlertStore.of(app).ready(),
+                UserExit.isExited(app),
+                Parked.is(),
+                ScreenState.dark(),
+                ScreenState.androidOff(),
+                recordingInDark(app),
+                sentryCode
+        );
+    }
+
+    /**
+     * Pure command-stream eligibility check:
+     * <ul>
+     *   <li>Owner awake in car ({@code !parked && !screenDark})</li>
+     *   <li>Dark Sentry dashcam recording active ({@code recordingInDark})</li>
+     *   <li>Sentry Mode active/armed ({@code sentryDecisionCode >= 1}) while head unit is awake
+     *       ({@code !androidOff}) — keeps telemetry, config sync, warn, and USB recovery working even
+     *       when Sentry was armed remotely after head-unit sleep and Android 12 blocked camera reopen.</li>
+     * </ul>
+     */
+    static boolean shouldListen(boolean ready, boolean exited, boolean parked, boolean screenDark,
+                                boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode) {
+        if (!ready || exited) {
             return false;
         }
-        boolean awakeInCar = !Parked.is() && !ScreenState.dark();
-        boolean sentryRecording = recordingInDark(app);
-        return awakeInCar || sentryRecording;
+        boolean awakeInCar = !parked && !screenDark;
+        boolean sentryAwake = !androidOff
+                && sentryDecisionCode != null
+                && sentryDecisionCode >= com.kooo.evcam.telemetry.Sentry.ON;
+        return awakeInCar || recordingInDark || sentryAwake;
     }
 
     private static boolean recordingInDark(Context app) {
@@ -1010,6 +1038,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
                 conn.setRequestProperty("Accept", "application/x-ndjson");
+                conn.setRequestProperty("Accept-Encoding", "identity");
                 activeConnection = conn;
                 int code = conn.getResponseCode();
                 if (code == 200) {
@@ -1263,7 +1292,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
             } else if (!done) {
                 done = true;
-                sendErrorReply(spec, "Camera busy or unavailable right now");
+                String reason = (ScreenState.dark() && !recordingInDark(app))
+                        ? "Camera unavailable — Sentry was armed after sleep; open a door once to resume dark recording"
+                        : "Camera busy or unavailable right now";
+                sendErrorReply(spec, reason);
             }
         }
 

@@ -11,6 +11,12 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.7-alpha] - 2026-12-03
+
+- Remote command stream (`SnapshotCommands`): stay connected while Sentry Mode is active (`SENTRY_MODE >= 1`) and the head unit is awake even if dark camera recording stopped after sleep, fixing unresponsive Telemetry pings, `car_cfg` sync ACKs, and remote commands; disable gzip buffering on NDJSON stream (`Accept-Encoding: identity`) and return an immediate diagnostic error if dark camera recording is unavailable for live snapshots.
+- Sentry Alerts (`SentryAlerts`): still deliver text-only alerts and local deterrence when Sentry triggers while awake without dark camera recording (never opening the camera when not recording).
+- Offline Auto-Sentry (`OfflineAutoSentry` / `CarMoves`): remove the interior `SETTING_FUNC_CENTRAL_LOCK == 0` blocker so Sentry Standby (`1`) is enabled cleanly inside `HOLD_MS` before walk-away lock finishes, keeping dark surround recording alive and letting Zeekr's BCM arm Sentry (`1 -> 2`) automatically on lock.
+
 ## [4.25.5.6-alpha] - 2026-12-03
 
 - Offline Car-Side Auto-Sentry: syncs Auto-Sentry toggle and Trusted Areas via `car_cfg`, caches the last valid head-unit GPS fix (15 min window for underground garages), and arms Sentry Mode locally over ECARX after parking & locking outside Trusted Areas — works 100% offline with zero phone or car mobile data.
