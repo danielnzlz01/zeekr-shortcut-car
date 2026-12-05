@@ -84,7 +84,11 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private static final long PHOTO_WAIT_MS = 20_000L;
     private static final int STREAM_CONNECT_TIMEOUT_MS = 15_000;
-    private static final int STREAM_READ_TIMEOUT_MS = 75_000;
+    private static final int STREAM_READ_TIMEOUT_MS = 55_000;
+    static final long STREAM_BACKOFF_INITIAL_MS = 1_000L;
+    static final long STREAM_BACKOFF_DRIVING_MAX_MS = 10_000L;
+    static final long STREAM_BACKOFF_PARKED_MAX_MS = 30_000L;
+    static final long STREAM_BACKOFF_HTTP_MAX_MS = 60_000L;
 
     private static SnapshotCommands instance;
 
@@ -893,6 +897,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private Context app;
     private boolean hooksInstalled;
+    private boolean networkCallbackRegistered;
+    private volatile long activeNetworkHandle = -1L;
+    private volatile boolean activeNetworkValidated;
     private volatile long streamGeneration;
     private volatile Thread streamThread;
     private volatile HttpURLConnection activeConnection;
@@ -911,6 +918,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 Telemetry.get().addListener(inst);
                 CameraKeeper.get(appCtx).addListener(inst);
             }
+            inst.registerNetworkCallbackIfNeeded(appCtx);
             inst.refresh();
         });
     }
@@ -920,6 +928,30 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         SnapshotCommands inst = instance();
         inst.main.post(() -> {
             inst.app = appCtx;
+            inst.registerNetworkCallbackIfNeeded(appCtx);
+            inst.refresh();
+        });
+    }
+
+    /**
+     * Called by {@link CarBtWakeReceiver} when a paired phone connects over Bluetooth:
+     * ensures hooks are installed and starts the {@code ntfy} command stream promptly if eligible.
+     */
+    public static void wakeFromBluetooth(Context context) {
+        if (context == null) {
+            return;
+        }
+        Context appCtx = context.getApplicationContext();
+        SnapshotCommands inst = instance();
+        inst.main.post(() -> {
+            inst.app = appCtx;
+            if (!inst.hooksInstalled) {
+                inst.hooksInstalled = true;
+                ScreenState.addListener(inst);
+                Telemetry.get().addListener(inst);
+                CameraKeeper.get(appCtx).addListener(inst);
+            }
+            inst.registerNetworkCallbackIfNeeded(appCtx);
             inst.refresh();
         });
     }
@@ -928,6 +960,128 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     public static void noteCapture(File surroundFile) {
         if (surroundFile != null) {
             instance().captureCache.record(surroundFile, SystemClock.elapsedRealtime());
+        }
+    }
+
+    private void registerNetworkCallbackIfNeeded(Context appCtx) {
+        if (networkCallbackRegistered || appCtx == null) {
+            return;
+        }
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return;
+            }
+            android.net.Network cur = cm.getActiveNetwork();
+            if (cur != null) {
+                activeNetworkHandle = cur.getNetworkHandle();
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cur);
+                activeNetworkValidated = caps != null
+                        && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            }
+            cm.registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(android.net.Network network) {
+                    if (network == null) return;
+                    boolean validated = false;
+                    try {
+                        android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                        validated = caps != null
+                                && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    } catch (RuntimeException ignored) {
+                    }
+                    onNetworkObserved(network.getNetworkHandle(), validated);
+                }
+
+                @Override
+                public void onCapabilitiesChanged(android.net.Network network,
+                                                  android.net.NetworkCapabilities networkCapabilities) {
+                    if (network == null || networkCapabilities == null) return;
+                    boolean validated = networkCapabilities.hasCapability(
+                            android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    onNetworkObserved(network.getNetworkHandle(), validated);
+                }
+
+                @Override
+                public void onLost(android.net.Network network) {
+                    if (network != null && network.getNetworkHandle() == activeNetworkHandle) {
+                        activeNetworkValidated = false;
+                    }
+                }
+            });
+            networkCallbackRegistered = true;
+        } catch (Throwable ignored) {
+            // Gracefully ignored in Robolectric/JVM tests or when ACCESS_NETWORK_STATE is absent.
+        }
+    }
+
+    private void onNetworkObserved(long newHandle, boolean newValidated) {
+        long prevHandle = activeNetworkHandle;
+        boolean prevValidated = activeNetworkValidated;
+        activeNetworkHandle = newHandle;
+        activeNetworkValidated = newValidated;
+        if (!shouldReconnectOnNetworkChange(prevHandle, prevValidated, newHandle, newValidated)) {
+            return;
+        }
+        main.post(this::forceReconnectForNetworkChange);
+    }
+
+    private void forceReconnectForNetworkChange() {
+        if (!canListenNow()) {
+            return;
+        }
+        if (streamThread != null && streamThread.isAlive()) {
+            BlackBox.note("远程抓拍：网络切换，重建指令通道连接");
+            stopStream();
+        }
+        refresh();
+    }
+
+    /**
+     * Pure network-change reconnect trigger:
+     * reconnects immediately on a default-network handoff (e.g. home Wi-Fi -> LTE or new cellular
+     * bearer after a tunnel) or when the current network transitions from unvalidated to validated
+     * (e.g. exiting an underground garage), while ignoring routine RSSI/link-speed updates on an
+     * already-validated network.
+     */
+    static boolean shouldReconnectOnNetworkChange(long prevHandle, boolean prevValidated,
+                                                  long newHandle, boolean newValidated) {
+        if (newHandle < 0L) {
+            return false;
+        }
+        if (prevHandle >= 0L && newHandle != prevHandle) {
+            return true;
+        }
+        return !prevValidated && newValidated;
+    }
+
+    /**
+     * Pure reconnect delay rule for {@link #runStreamLoop}:
+     * <ul>
+     *   <li>Clean server EOF (after HTTP 200): fast 1 s reconnect.</li>
+     *   <li>HTTP non-200 (e.g. 429 / 5xx): exponential backoff up to 60 s.</li>
+     *   <li>Network I/O drop while awake/driving: exponential backoff capped at 10 s (vs 30 s parked).</li>
+     * </ul>
+     */
+    static long nextReconnectDelayMs(long currentBackoffMs, boolean cleanEof,
+                                     boolean httpError, boolean activeDrivingOrAwake) {
+        if (cleanEof) {
+            return STREAM_BACKOFF_INITIAL_MS;
+        }
+        long base = currentBackoffMs <= 0L ? STREAM_BACKOFF_INITIAL_MS : currentBackoffMs;
+        if (httpError) {
+            return Math.min(STREAM_BACKOFF_HTTP_MAX_MS, Math.max(STREAM_BACKOFF_INITIAL_MS * 2L, base * 2L));
+        }
+        long cap = activeDrivingOrAwake ? STREAM_BACKOFF_DRIVING_MAX_MS : STREAM_BACKOFF_PARKED_MAX_MS;
+        return Math.min(cap, Math.max(STREAM_BACKOFF_INITIAL_MS, base * 2L));
+    }
+
+    private boolean isDrivingNow() {
+        try {
+            return com.kooo.evcam.camera.ChannelFacts.drivingNow();
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 
@@ -946,14 +1100,24 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 ScreenState.dark(),
                 ScreenState.androidOff(),
                 recordingInDark(app),
-                sentryCode
+                sentryCode,
+                isDrivingNow()
         );
+    }
+
+    /** Backwards-compatible overload defaulting {@code driving = false}. */
+    static boolean shouldListen(boolean ready, boolean exited, boolean parked, boolean screenDark,
+                                boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode) {
+        return shouldListen(ready, exited, parked, screenDark, androidOff, recordingInDark, sentryDecisionCode, false);
     }
 
     /**
      * Pure command-stream eligibility check:
      * <ul>
      *   <li>Owner awake in car ({@code !parked && !screenDark})</li>
+     *   <li>Actively driving ({@code !androidOff && driving}) — keeps Sync, Telemetry, Sunshade,
+     *       and Snapshots reachable even if {@code ScreenState.dark()}/{@code Parked.is()} missed
+     *       human-entry evidence after a background process restart</li>
      *   <li>Dark Sentry dashcam recording active ({@code recordingInDark})</li>
      *   <li>Sentry Mode active/armed ({@code sentryDecisionCode >= 1}) while head unit is awake
      *       ({@code !androidOff}) — keeps telemetry, config sync, warn, and USB recovery working even
@@ -961,15 +1125,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
      * </ul>
      */
     static boolean shouldListen(boolean ready, boolean exited, boolean parked, boolean screenDark,
-                                boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode) {
+                                boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode,
+                                boolean driving) {
         if (!ready || exited) {
             return false;
         }
         boolean awakeInCar = !parked && !screenDark;
+        boolean drivingAwake = !androidOff && driving;
         boolean sentryAwake = !androidOff
                 && sentryDecisionCode != null
                 && sentryDecisionCode >= com.kooo.evcam.telemetry.Sentry.ON;
-        return awakeInCar || recordingInDark || sentryAwake;
+        return awakeInCar || drivingAwake || recordingInDark || sentryAwake;
     }
 
     private static boolean recordingInDark(Context app) {
@@ -1022,7 +1188,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private void runStreamLoop(long gen) {
-        long backoffMs = 3_000L;
+        long backoffMs = STREAM_BACKOFF_INITIAL_MS;
         while (gen == streamGeneration && !Thread.currentThread().isInterrupted()) {
             AlertStore store = AlertStore.of(app);
             String url = NtfyRequest.commandStreamUrl(store.server(), store.topic());
@@ -1030,6 +1196,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 break;
             }
             HttpURLConnection conn = null;
+            boolean cleanEof = false;
+            boolean httpError = false;
             try {
                 conn = (HttpURLConnection) new URL(url).openConnection();
                 conn.setRequestMethod("GET");
@@ -1042,7 +1210,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 activeConnection = conn;
                 int code = conn.getResponseCode();
                 if (code == 200) {
-                    backoffMs = 3_000L;
+                    backoffMs = STREAM_BACKOFF_INITIAL_MS;
                     try (BufferedReader reader = new BufferedReader(
                             new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                         String line;
@@ -1053,14 +1221,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                             }
                         }
                     }
+                    cleanEof = true;
                 } else {
-                    backoffMs = Math.min(60_000L, backoffMs * 2);
+                    httpError = true;
                 }
             } catch (IOException | RuntimeException e) {
                 if (gen != streamGeneration) {
                     break;
                 }
-                backoffMs = Math.min(30_000L, backoffMs * 2);
             } finally {
                 if (activeConnection == conn) {
                     activeConnection = null;
@@ -1073,6 +1241,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
             }
             if (gen != streamGeneration) break;
+            boolean activeDrivingOrAwake = (!Parked.is() && !ScreenState.dark()) || isDrivingNow();
+            backoffMs = nextReconnectDelayMs(backoffMs, cleanEof, httpError, activeDrivingOrAwake);
             try {
                 Thread.sleep(backoffMs);
             } catch (InterruptedException ie) {
@@ -1202,7 +1372,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
                 return;
             }
-            if (Parked.is() || ScreenState.dark()) {
+            if ((Parked.is() || ScreenState.dark()) && !isDrivingNow()) {
                 sendSunshadeAck(spec, CarMoves.Result.UNAVAILABLE, "car parked/asleep");
                 return;
             }
@@ -1263,6 +1433,46 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
     }
 
+    /** Pure diagnostic message explaining why a live snapshot could not capture a surround frame. */
+    static String diagnosePhotoUnavailable(boolean screenDark, boolean recordingInDark, boolean driving,
+                                           boolean isRecording, boolean foregroundServiceRunning,
+                                           boolean hasStorage) {
+        if (!hasStorage) {
+            return "No USB drive available on head unit";
+        }
+        if (screenDark && !recordingInDark && !driving) {
+            return "Camera unavailable — Sentry was armed after sleep; open a door once to resume dark recording";
+        }
+        if (driving && !isRecording && !foregroundServiceRunning) {
+            return "Camera unavailable in background while driving — enable Auto-start recording or open Zeekr Shortcut";
+        }
+        if (driving) {
+            return "Surround camera busy (360° view or reverse cam active) — try again when clear";
+        }
+        return "Surround camera did not produce a photo";
+    }
+
+    private String currentPhotoUnavailableReason() {
+        boolean recording = false;
+        try {
+            recording = CameraKeeper.get(app).isRecording();
+        } catch (RuntimeException ignored) {
+        }
+        boolean fgs = false;
+        try {
+            fgs = com.kooo.evcam.CameraForegroundService.isRunning();
+        } catch (RuntimeException ignored) {
+        }
+        return diagnosePhotoUnavailable(
+                ScreenState.dark(),
+                recordingInDark(app),
+                isDrivingNow(),
+                recording,
+                fgs,
+                true
+        );
+    }
+
     private final class LiveSnapJob implements MultiCameraManager.PhotoCallback {
         private final CommandSpec spec;
         private final Runnable timeout;
@@ -1292,10 +1502,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
             } else if (!done) {
                 done = true;
-                String reason = (ScreenState.dark() && !recordingInDark(app))
-                        ? "Camera unavailable — Sentry was armed after sleep; open a door once to resume dark recording"
-                        : "Camera busy or unavailable right now";
-                sendErrorReply(spec, reason);
+                sendErrorReply(spec, currentPhotoUnavailableReason());
             }
         }
 
@@ -1314,7 +1521,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (done) return;
             done = true;
             main.removeCallbacks(timeout);
-            sendErrorReply(spec, "No USB drive available on head unit");
+            sendErrorReply(spec, diagnosePhotoUnavailable(false, false, false, false, false, false));
         }
 
         private void finish() {
@@ -1322,7 +1529,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             done = true;
             main.removeCallbacks(timeout);
             if (surround == null || !surround.exists()) {
-                sendErrorReply(spec, "Surround camera did not produce a photo");
+                sendErrorReply(spec, currentPhotoUnavailableReason());
                 return;
             }
             captureCache.record(surround, SystemClock.elapsedRealtime());

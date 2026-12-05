@@ -345,4 +345,68 @@ public class SnapshotCommandsTest {
         org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(false, false, false, false, false, true, 2));
         org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, true, false, false, false, true, 2));
     }
+
+    @Test
+    public void shouldListenWhileDrivingEvenWhenScreenDarkAndParkedStuckTrue() {
+        // Driving in D after background restart where ScreenState.dark()/Parked.is() missed entry evidence -> MUST listen!
+        assertTrue(SnapshotCommands.shouldListen(true, false, true, true, false, false, 0, true));
+        // Still never listens when Android is sleeping, user exited, or ntfy not ready
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, false, true, true, true, false, 0, true));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, true, false, false, false, false, 0, true));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(false, false, false, false, false, false, 0, true));
+    }
+
+    @Test
+    public void networkChangeReconnectsOnHandoffOrValidationWithoutChurn() {
+        // Wi-Fi (handle 10) -> LTE (handle 20) handoff -> reconnect immediately
+        assertTrue(SnapshotCommands.shouldReconnectOnNetworkChange(10L, true, 20L, true));
+        // Exiting underground garage (same handle 20 becomes validated) -> reconnect immediately
+        assertTrue(SnapshotCommands.shouldReconnectOnNetworkChange(20L, false, 20L, true));
+        // First validated network observed after offline start (-1 -> 20 validated) -> reconnect
+        assertTrue(SnapshotCommands.shouldReconnectOnNetworkChange(-1L, false, 20L, true));
+        // Routine RSSI/link-speed update on same validated network -> NO churn!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReconnectOnNetworkChange(20L, true, 20L, true));
+        // Unvalidated network drop -> don't churn
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReconnectOnNetworkChange(20L, true, 20L, false));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReconnectOnNetworkChange(20L, true, -1L, true));
+    }
+
+    @Test
+    public void reconnectDelayUsesFastDrivingCapAndRespectsHttpBackoff() {
+        // Clean server EOF -> fast 1 s reconnect
+        assertEquals(SnapshotCommands.STREAM_BACKOFF_INITIAL_MS,
+                SnapshotCommands.nextReconnectDelayMs(8_000L, true, false, true));
+        // Driving I/O drop caps at 10 s (1s -> 2s -> 4s -> 8s -> 10s)
+        assertEquals(2_000L, SnapshotCommands.nextReconnectDelayMs(1_000L, false, false, true));
+        assertEquals(10_000L, SnapshotCommands.nextReconnectDelayMs(8_000L, false, false, true));
+        // Parked I/O drop caps at 30 s
+        assertEquals(16_000L, SnapshotCommands.nextReconnectDelayMs(8_000L, false, false, false));
+        assertEquals(30_000L, SnapshotCommands.nextReconnectDelayMs(24_000L, false, false, false));
+        // HTTP 429/5xx backs off up to 60 s even while driving
+        assertEquals(60_000L, SnapshotCommands.nextReconnectDelayMs(40_000L, false, true, true));
+    }
+
+    @Test
+    public void photoUnavailableDiagnosticsDistinguishDrivingAndPostSleepCauses() {
+        assertTrue(SnapshotCommands.diagnosePhotoUnavailable(false, false, true, false, false, false)
+                .contains("No USB drive"));
+        assertTrue(SnapshotCommands.diagnosePhotoUnavailable(true, false, false, false, false, true)
+                .contains("Sentry was armed after sleep"));
+        assertTrue(SnapshotCommands.diagnosePhotoUnavailable(false, false, true, false, false, true)
+                .contains("background while driving"));
+        assertTrue(SnapshotCommands.diagnosePhotoUnavailable(false, false, true, true, true, true)
+                .contains("360°"));
+    }
+
+    @Test
+    public void btWakeReceiverOnlyWakesOnAclConnectedWhenReadyAndNotExited() {
+        assertTrue(CarBtWakeReceiver.shouldWakeOnBluetoothConnect(
+                android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED, false, true));
+        org.junit.Assert.assertFalse(CarBtWakeReceiver.shouldWakeOnBluetoothConnect(
+                android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED, false, true));
+        org.junit.Assert.assertFalse(CarBtWakeReceiver.shouldWakeOnBluetoothConnect(
+                android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED, true, true));
+        org.junit.Assert.assertFalse(CarBtWakeReceiver.shouldWakeOnBluetoothConnect(
+                android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED, false, false));
+    }
 }
