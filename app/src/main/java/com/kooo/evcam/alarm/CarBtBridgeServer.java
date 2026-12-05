@@ -389,7 +389,11 @@ public final class CarBtBridgeServer {
                 || kind == SnapshotCommands.CommandKind.EVENT) {
             return 28L;
         }
-        if (kind == SnapshotCommands.CommandKind.SECURE_ALL) {
+        if (kind == SnapshotCommands.CommandKind.SECURE_ALL
+                || kind == SnapshotCommands.CommandKind.TEST_DETER
+                || kind == SnapshotCommands.CommandKind.WARN
+                || kind == SnapshotCommands.CommandKind.WARN_AUDIO
+                || kind == SnapshotCommands.CommandKind.SAVE_DETER_AUDIO) {
             return 18L;
         }
         return 10L;

@@ -63,6 +63,8 @@ public final class CarVoicePlayer {
 
     public enum Clip {
         CHIME(R.raw.warn_chime, R.raw.warn_chime),
+        CHIRP(R.raw.warn_chirp, R.raw.warn_chirp),
+        SIREN(R.raw.warn_siren, R.raw.warn_siren),
         SENTRY_RECORDING(R.raw.warn_sentry_es, R.raw.warn_sentry_en),
         STEP_BACK(R.raw.warn_step_back_es, R.raw.warn_step_back_en),
         OWNER_WATCHING(R.raw.warn_owner_watching_es, R.raw.warn_owner_watching_en),
@@ -86,6 +88,8 @@ public final class CarVoicePlayer {
             if (wire == null) return null;
             switch (wire.trim().toLowerCase(Locale.ROOT)) {
                 case "chime": return CHIME;
+                case "chirp": return CHIRP;
+                case "siren": return SIREN;
                 case "sentry":
                 case "recording": return SENTRY_RECORDING;
                 case "step_back":
@@ -137,6 +141,66 @@ public final class CarVoicePlayer {
             } catch (IOException | RuntimeException e) {
                 AppLog.w(TAG, "preset play failed: " + e);
                 BlackBox.note("语音播放失败：" + e);
+                notifyCallback(callback, false, e.getMessage() == null ? e.toString() : e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Plays a per-tier deterrence sound effect (`none` | `chime` | `chirp` | `siren` | `custom`)
+     * optionally followed by a localized voice clip (`none` | `sentry` | `step_back` | `owner_watching`).
+     */
+    public static void playDeterrence(Context context, Target target, String soundWire,
+                                      String voiceWire, String lang, byte[] customSoundWav,
+                                      Callback callback) {
+        Context app = context.getApplicationContext();
+        Target resolvedTarget = target == null ? Target.EXTERIOR : target;
+        String resolvedLang = "en".equalsIgnoreCase(lang) ? "en" : "es";
+        String sound = soundWire == null ? "none" : soundWire.trim().toLowerCase(Locale.ROOT);
+        String voice = voiceWire == null ? "none" : voiceWire.trim().toLowerCase(Locale.ROOT);
+        PLAYER.execute(() -> {
+            try {
+                raisePriority();
+                float[] soundSamples = null;
+                switch (sound) {
+                    case "chime":
+                        soundSamples = parseAndResampleWavTo48k(readRaw(app, R.raw.warn_chime));
+                        break;
+                    case "chirp":
+                        soundSamples = parseAndResampleWavTo48k(readRaw(app, R.raw.warn_chirp));
+                        break;
+                    case "siren":
+                        soundSamples = parseAndResampleWavTo48k(readRaw(app, R.raw.warn_siren));
+                        break;
+                    case "custom":
+                        if (customSoundWav != null && customSoundWav.length >= 44) {
+                            soundSamples = parseAndResampleWavTo48k(customSoundWav);
+                        } else {
+                            // Graceful fallback if custom slot wasn't uploaded yet
+                            soundSamples = parseAndResampleWavTo48k(readRaw(app, R.raw.warn_chime));
+                        }
+                        break;
+                    case "none":
+                    default:
+                        break;
+                }
+                float[] voiceSamples = null;
+                if (!"none".equals(voice) && !voice.isEmpty()) {
+                    Clip clip = Clip.fromPresetWire(voice);
+                    if (clip != null && clip != Clip.CHIME && clip != Clip.CHIRP && clip != Clip.SIREN) {
+                        voiceSamples = parseAndResampleWavTo48k(readRaw(app, clip.rawResId(resolvedLang)));
+                    }
+                }
+                float[] combined = concatWithGap(soundSamples, voiceSamples, framesOf(GAP_MS));
+                if (combined.length == 0) {
+                    notifyCallback(callback, true, "no audio selected");
+                    return;
+                }
+                playSamplesToTarget(app, resolvedTarget, combined);
+                notifyCallback(callback, true, "played " + sound + "+" + voice + " (" + resolvedLang + ")");
+            } catch (IOException | RuntimeException e) {
+                AppLog.w(TAG, "deterrence play failed: " + e);
+                BlackBox.note("威慑音频播放失败：" + e);
                 notifyCallback(callback, false, e.getMessage() == null ? e.toString() : e.getMessage());
             }
         });
