@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.9-alpha] - 2026-12-05
+
+- Per-tier Sentry deterrence (`CarConfigStore` / `SentryDeterrence`): independent Tier 3 (Alert) and Tier 4 (Alarm) profiles with separate sound effects (`none`/`chime`/`chirp`/`siren`/`custom`), localized voice clips (`none`/`sentry`/`step_back`/`owner_watching`), independent light checkboxes (hazard, rear fog, experimental high-beam flash), and separate 60 s cooldowns so Tier 4 break-ins always escalate immediately after Tier 3 motion alerts.
+- Custom preloaded exterior sounds (`DeterAudioStore` / `CarVoicePlayer` / `SnapshotCommands`): added built-in `warn_chirp.wav` and `warn_siren.wav`, persistent per-tier custom WAV slots (`tier3.wav`, `tier4.wav`) saved via `save_deter_audio` (BT RFCOMM binary or `ntfy` attachment), and live on-demand `test_deter` command.
+
 ## [4.25.5.8-alpha] - 2026-12-05
 
 - Driving `ntfy` command stream (`SnapshotCommands`): allow listening and local `sunshade` commands whenever the car is actively driving (`ChannelFacts.drivingNow()`) even if `ScreenState.dark()` / `Parked.is()` missed human-entry evidence after a background restart.

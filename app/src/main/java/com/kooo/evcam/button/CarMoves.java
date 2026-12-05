@@ -1733,49 +1733,78 @@ public final class CarMoves {
      * 寻车闪灯（仅闪双闪，不鸣笛、不改动迎宾灯开关设置）：暗处找车更安静礼貌，结束后务必全部复位关闭。
      */
     public static Job findLights() {
-        return c -> flashWarningLights(c, false, 3, 800L, 450L);
+        return c -> flashWarningLights(c, true, false, false, 3, 800L, 450L);
     }
 
     /**
      * 哨兵高危威慑灯光组合（双闪 + 后雾灯，不动充电口灯与迎宾灯开关设置）：闪约 4 秒后全部复位关闭。
      */
     public static Job sentryLightDeterrence() {
-        return c -> flashWarningLights(c, true, 4, 600L, 400L);
+        return sentryLightDeterrence(true, true, false, 4);
     }
 
-    private static Result flashWarningLights(Car c, boolean includeRearFog, int pulses, long onMs, long offMs) {
+    /**
+     * Per-tier configurable light deterrence: independently controls hazard blinkers, rear fog lamp,
+     * and experimental high-beam flash (`Signal.HIGH_BEAM_FLASH`), resetting every written lamp to 0
+     * in `finally` without touching persistent vehicle light switches.
+     */
+    public static Job sentryLightDeterrence(boolean hazard, boolean rearFog, boolean highBeam, int pulses) {
+        int clampedPulses = Math.max(1, Math.min(8, pulses));
+        return c -> flashWarningLights(c, hazard, rearFog, highBeam, clampedPulses, 600L, 400L);
+    }
+
+    private static Result flashWarningLights(Car c, boolean includeHazard, boolean includeRearFog,
+                                             boolean includeHighBeam, int pulses, long onMs, long offMs) {
+        if (!includeHazard && !includeRearFog && !includeHighBeam) {
+            return Result.NO_CHANGE;
+        }
         Integer hzrdObj = c.names.function("ILamp", "BCM_FUNC_SWT_LI_HZRD_WARN");
         int hzrdId = hzrdObj != null ? hzrdObj : 0x2b030900;
         int fogId = Signal.REAR_FOG.id;
+        int highBeamId = Signal.HIGH_BEAM_FLASH.id;
         int all = c.all();
 
         boolean anyAccepted = false;
         try {
             for (int i = 0; i < pulses; i++) {
-                boolean hOn = c.access.write(hzrdId, 1) || c.write(hzrdId, all, 1);
+                boolean hOn = includeHazard && (c.access.write(hzrdId, 1) || c.write(hzrdId, all, 1));
                 boolean fOn = includeRearFog && (c.access.write(fogId, 1) || c.write(fogId, all, 1));
-                anyAccepted |= (hOn || fOn);
+                boolean hbOn = includeHighBeam && (c.access.write(highBeamId, 1) || c.write(highBeamId, all, 1));
+                anyAccepted |= (hOn || fOn || hbOn);
                 c.sleeper.sleep(onMs);
 
-                c.access.write(hzrdId, 0);
-                c.write(hzrdId, all, 0);
+                if (includeHazard) {
+                    c.access.write(hzrdId, 0);
+                    c.write(hzrdId, all, 0);
+                }
                 if (includeRearFog) {
                     c.access.write(fogId, 0);
                     c.write(fogId, all, 0);
+                }
+                if (includeHighBeam) {
+                    c.access.write(highBeamId, 0);
+                    c.write(highBeamId, all, 0);
                 }
                 if (i + 1 < pulses) {
                     c.sleeper.sleep(offMs);
                 }
             }
         } finally {
-            c.access.write(hzrdId, 0);
-            c.write(hzrdId, all, 0);
+            if (includeHazard) {
+                c.access.write(hzrdId, 0);
+                c.write(hzrdId, all, 0);
+            }
             if (includeRearFog) {
                 c.access.write(fogId, 0);
                 c.write(fogId, all, 0);
             }
+            if (includeHighBeam) {
+                c.access.write(highBeamId, 0);
+                c.write(highBeamId, all, 0);
+            }
         }
-        c.note("lights pulses=" + pulses + " fog=" + includeRearFog + " ok=" + anyAccepted);
+        c.note("lights pulses=" + pulses + " hazard=" + includeHazard
+                + " fog=" + includeRearFog + " highBeam=" + includeHighBeam + " ok=" + anyAccepted);
         return anyAccepted ? Result.DONE : Result.UNAVAILABLE;
     }
 

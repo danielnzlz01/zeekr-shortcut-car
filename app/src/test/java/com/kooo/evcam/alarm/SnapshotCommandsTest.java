@@ -473,4 +473,69 @@ public class SnapshotCommandsTest {
         String statusJson = SnapshotCommands.buildLiveStatusJson(null, null, null, null, false, 7L, now, extra);
         assertTrue(statusJson.contains("\"btBridge\":\"listening\""));
     }
+
+    @Test
+    public void perTierDeterrenceEscalatesTier4ImmediatelyAndStoresSeparateCustomSlots() throws Exception {
+        // Tier 3 fires at t=100_000; Tier 3 blocked within 60s, but Tier 4 MUST still fire immediately at t=105_000!
+        long t3Fired = 100_000L;
+        org.junit.Assert.assertFalse(SentryDeterrence.shouldFireWithCooldown(
+                SentryWatch.Trigger.ALERT, true, true, t3Fired + 5_000L, t3Fired, -60_000L));
+        assertTrue(SentryDeterrence.shouldFireWithCooldown(
+                SentryWatch.Trigger.ALARM, true, true, t3Fired + 5_000L, t3Fired, -60_000L));
+        // Tier 4 blocked within its own 60s cooldown, allowed again after 60s
+        org.junit.Assert.assertFalse(SentryDeterrence.shouldFireWithCooldown(
+                SentryWatch.Trigger.ALARM, true, true, t3Fired + 20_000L, t3Fired, t3Fired + 5_000L));
+        assertTrue(SentryDeterrence.shouldFireWithCooldown(
+                SentryWatch.Trigger.ALARM, true, true, t3Fired + 66_000L, t3Fired, t3Fired + 5_000L));
+
+        // Build minimal valid 16 kHz mono 16-bit PCM WAV (100 samples)
+        byte[] wav = buildMinimalValidWav(100);
+        File dir = tmp.newFolder("deter_slots");
+        assertTrue(com.kooo.evcam.sound.DeterAudioStore.saveSlotIn(dir, "tier3", wav));
+        assertTrue(com.kooo.evcam.sound.DeterAudioStore.saveSlotIn(dir, "tier4", wav));
+        org.junit.Assert.assertFalse(com.kooo.evcam.sound.DeterAudioStore.saveSlotIn(dir, "bad_slot", wav));
+        org.junit.Assert.assertFalse(com.kooo.evcam.sound.DeterAudioStore.saveSlotIn(dir, "tier3", new byte[10]));
+        org.junit.Assert.assertArrayEquals(wav, com.kooo.evcam.sound.DeterAudioStore.loadSlotIn(dir, "tier3"));
+        assertTrue(com.kooo.evcam.sound.DeterAudioStore.deleteSlotIn(dir, "tier3"));
+        assertNull(com.kooo.evcam.sound.DeterAudioStore.loadSlotIn(dir, "tier3"));
+        assertNotNull(com.kooo.evcam.sound.DeterAudioStore.loadSlotIn(dir, "tier4"));
+
+        // Command parser for save_deter_audio (binary, clear, invalid) and test_deter
+        long now = 1_733_000_100L;
+        String saveJson = "{\"cmd\":\"save_deter_audio\",\"reqId\":\"sd_1\",\"slot\":\"tier3\",\"label\":\"MyBeep\",\"ts\":1733000095}";
+        assertNull(SnapshotCommands.CommandSpec.parseDirectJson(saveJson, now, false));
+        SnapshotCommands.CommandSpec saveSpec = SnapshotCommands.CommandSpec.parseDirectJson(saveJson, now, true);
+        assertNotNull(saveSpec);
+        assertEquals(SnapshotCommands.CommandKind.SAVE_DETER_AUDIO, saveSpec.kind);
+
+        String clearJson = "{\"cmd\":\"save_deter_audio\",\"reqId\":\"sd_2\",\"slot\":\"tier4\",\"clear\":true,\"ts\":1733000095}";
+        assertNotNull(SnapshotCommands.CommandSpec.parseDirectJson(clearJson, now, false));
+
+        String testJson = "{\"cmd\":\"test_deter\",\"reqId\":\"td_1\",\"tier\":\"tier3\",\"sound\":\"chirp\",\"hazard\":true,\"highBeam\":true,\"ts\":1733000095}";
+        SnapshotCommands.CommandSpec testSpec = SnapshotCommands.CommandSpec.parseDirectJson(testJson, now, false);
+        assertNotNull(testSpec);
+        assertEquals(SnapshotCommands.CommandKind.TEST_DETER, testSpec.kind);
+    }
+
+    private static byte[] buildMinimalValidWav(int samples) {
+        int dataBytes = samples * 2;
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.put("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        bb.putInt(36 + dataBytes);
+        bb.put("WAVE".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        bb.put("fmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        bb.putInt(16);
+        bb.putShort((short) 1);
+        bb.putShort((short) 1);
+        bb.putInt(16_000);
+        bb.putInt(32_000);
+        bb.putShort((short) 2);
+        bb.putShort((short) 16);
+        bb.put("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        bb.putInt(dataBytes);
+        for (int i = 0; i < samples; i++) {
+            bb.putShort((short) (Math.sin(i * 0.2) * 12000));
+        }
+        return bb.array();
+    }
 }

@@ -14,25 +14,27 @@ import com.kooo.evcam.automation.CarConfigStore;
 import com.kooo.evcam.blackbox.BlackBox;
 import com.kooo.evcam.button.CarMoves;
 import com.kooo.evcam.sound.CarVoicePlayer;
+import com.kooo.evcam.sound.DeterAudioStore;
 
 /**
  * Automatic 100%-offline Sentry deterrence triggered locally on the car head unit after
  * {@link SentryAlerts}'s 2-second confirmation window (ensuring the owner walking up never gets
  * warned):
  * <ul>
- *   <li>Defaults to maximum risk tier ONLY ({@link SentryWatch.Trigger#ALARM}, Tier 4 break-in /
- *       tamper). Tier 3 ({@link SentryWatch.Trigger#ALERT}, motion) is opt-in and off by default.</li>
- *   <li>Plays exterior warning chime + localized Spanish/English warning clip over the exterior
- *       speaker ({@code BUS12_OUTER_NOTIFY}) and flashes hazard + rear fog + welcome lights (NO
- *       charging port light, NO extra camera burst).</li>
- *   <li>Enforces a 60-second cooldown between deterrence cycles.</li>
+ *   <li>Independently configurable profiles for Tier 3 ({@link SentryWatch.Trigger#ALERT}, motion)
+ *       and Tier 4 ({@link SentryWatch.Trigger#ALARM}, break-in / tamper): sound effect
+ *       ({@code none}/{@code chime}/{@code chirp}/{@code siren}/{@code custom}), localized voice
+ *       clip, and independent light flags (hazard, rear fog, experimental high-beam flash).</li>
+ *   <li>Separate 60-second cooldowns per tier so a Tier 4 break-in ALWAYS escalates immediately
+ *       even if a Tier 3 motion alert just fired seconds earlier.</li>
  * </ul>
  */
 public final class SentryDeterrence {
 
     static final long COOLDOWN_MS = 60_000L;
 
-    private static long lastFiredElapsedMs = -COOLDOWN_MS;
+    private static long lastTier3ElapsedMs = -COOLDOWN_MS;
+    private static long lastTier4ElapsedMs = -COOLDOWN_MS;
 
     private SentryDeterrence() {
     }
@@ -45,42 +47,91 @@ public final class SentryDeterrence {
         return false;
     }
 
+    /**
+     * Pure per-tier cooldown rule: Tier 3 and Tier 4 track separate 60 s cooldowns so a Tier 4
+     * break-in alarm is NEVER suppressed by a recent Tier 3 motion alert.
+     */
+    public static boolean shouldFireWithCooldown(SentryWatch.Trigger trigger,
+                                                 boolean tier3Enabled, boolean tier4Enabled,
+                                                 long nowElapsedMs, long lastT3Ms, long lastT4Ms) {
+        if (!shouldAutoDeter(trigger, tier4Enabled, tier3Enabled)) {
+            return false;
+        }
+        long lastForTier = trigger == SentryWatch.Trigger.ALARM ? lastT4Ms : lastT3Ms;
+        return (nowElapsedMs - lastForTier) >= COOLDOWN_MS;
+    }
+
     /** Called on main thread by {@link SentryAlerts} right after the 2 s confirmation succeeds. */
     public static synchronized void onConfirmedTrigger(Context context, SentryWatch.Trigger trigger) {
         if (context == null || trigger == null) return;
         Context app = context.getApplicationContext();
         CarConfigStore cfg = CarConfigStore.of(app);
-        if (!shouldAutoDeter(trigger, cfg.autoDeterOnAlarm(), cfg.autoDeterOnAlert())) {
+        CarConfigStore.DeterProfile t3 = cfg.tier3DeterProfile();
+        CarConfigStore.DeterProfile t4 = cfg.tier4DeterProfile();
+        boolean isAlarm = trigger == SentryWatch.Trigger.ALARM;
+        CarConfigStore.DeterProfile profile = isAlarm ? t4 : t3;
+        if (!profile.enabled) {
             return;
         }
         long now = SystemClock.elapsedRealtime();
-        if (now - lastFiredElapsedMs < COOLDOWN_MS) {
+        if (!shouldFireWithCooldown(trigger, t3.enabled, t4.enabled, now, lastTier3ElapsedMs, lastTier4ElapsedMs)) {
             BlackBox.note("哨兵威慑：60 秒冷却内跳过 (" + trigger + ")");
             return;
         }
-        lastFiredElapsedMs = now;
+        if (isAlarm) {
+            lastTier4ElapsedMs = now;
+        } else {
+            lastTier3ElapsedMs = now;
+        }
 
-        boolean chime = cfg.deterChimeEnabled();
-        boolean voice = cfg.deterVoiceEnabled();
-        boolean lights = cfg.deterLightsEnabled();
-        String lang = cfg.voiceLang();
-
+        String slot = isAlarm ? DeterAudioStore.SLOT_TIER4 : DeterAudioStore.SLOT_TIER3;
         BlackBox.noteImportant("哨兵威慑：触发自动威慑 trigger=" + trigger
-                + " chime=" + chime + " voice=" + voice + " (" + lang + ") lights=" + lights);
+                + " sound=" + profile.sound + " voice=" + profile.voice + " (" + cfg.voiceLang() + ")"
+                + " lights=[hzrd=" + profile.hazard + ",fog=" + profile.rearFog + ",hb=" + profile.highBeam + "]");
+        executeProfile(app, slot, profile, cfg.voiceLang(), isAlarm ? 4 : 3, null);
+    }
 
-        if (chime || voice) {
-            CarVoicePlayer.playPreset(
+    /**
+     * Executes a deterrence profile immediately (used both by live Sentry triggers and by OpenZeekr's
+     * on-demand Test Tier 3 / Test Tier 4 command, bypassing cooldown).
+     */
+    public static void executeProfile(Context context, String slot, CarConfigStore.DeterProfile profile,
+                                      String lang, int lightPulses, CarVoicePlayer.Callback callback) {
+        if (context == null || profile == null) {
+            if (callback != null) callback.onComplete(false, "invalid profile");
+            return;
+        }
+        Context app = context.getApplicationContext();
+        boolean hasAudio = profile.hasAudio();
+        boolean hasLights = profile.hasAnyLight();
+        if (!hasAudio && !hasLights) {
+            if (callback != null) callback.onComplete(true, "no deterrence actions enabled");
+            return;
+        }
+        if (hasLights) {
+            CarMoves.runRemote(
                     app,
-                    CarVoicePlayer.Target.EXTERIOR,
-                    lang,
-                    chime,
-                    voice ? CarVoicePlayer.Clip.SENTRY_RECORDING : null,
-                    null
+                    "sentry_deter_lights_" + slot,
+                    CarMoves.sentryLightDeterrence(profile.hazard, profile.rearFog, profile.highBeam, lightPulses),
+                    (res, detail) -> {
+                        BlackBox.note("哨兵威慑灯光(" + slot + ")：" + res + " (" + detail + ")");
+                        if (!hasAudio && callback != null) {
+                            callback.onComplete(res == CarMoves.Result.DONE, res + " · " + detail);
+                        }
+                    }
             );
         }
-        if (lights) {
-            CarMoves.runRemote(app, "sentry_deter_lights", CarMoves.sentryLightDeterrence(),
-                    (res, detail) -> BlackBox.note("哨兵威慑灯光：" + res + " (" + detail + ")"));
+        if (hasAudio) {
+            byte[] customWav = "custom".equals(profile.sound) ? DeterAudioStore.loadSlot(app, slot) : null;
+            CarVoicePlayer.playDeterrence(
+                    app,
+                    CarVoicePlayer.Target.EXTERIOR,
+                    profile.sound,
+                    profile.voice,
+                    lang,
+                    customWav,
+                    callback
+            );
         }
     }
 }

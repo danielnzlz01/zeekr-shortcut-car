@@ -182,7 +182,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         SECURE_ALL("secure_all"),
         FIND_LIGHTS("find_lights"),
         WARN("warn"),
-        WARN_AUDIO("warn_audio");
+        WARN_AUDIO("warn_audio"),
+        SAVE_DETER_AUDIO("save_deter_audio"),
+        TEST_DETER("test_deter");
 
         public final String wire;
 
@@ -205,6 +207,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "find_lights": return FIND_LIGHTS;
                 case "warn": return WARN;
                 case "warn_audio": return WARN_AUDIO;
+                case "save_deter_audio": return SAVE_DETER_AUDIO;
+                case "test_deter": return TEST_DETER;
                 default: return null;
             }
         }
@@ -299,13 +303,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 long cmdTs = getLong(payload, "ts", outerTimeSec);
                 long effectiveTs = cmdTs > 0 ? cmdTs : outerTimeSec;
                 long maxAgeSec;
-                if (kind == CommandKind.SUNSHADE_CFG || kind == CommandKind.CAR_CFG) {
+                if (kind == CommandKind.SUNSHADE_CFG || kind == CommandKind.CAR_CFG
+                        || kind == CommandKind.SAVE_DETER_AUDIO) {
                     maxAgeSec = 24L * 3600L;
                 } else if (kind == CommandKind.CLIMATE_HANDOFF) {
                     maxAgeSec = 3600L;
                 } else if (kind == CommandKind.SUNSHADE || kind == CommandKind.SECURE_ALL
                         || kind == CommandKind.FIND_LIGHTS || kind == CommandKind.WARN
-                        || kind == CommandKind.WARN_AUDIO) {
+                        || kind == CommandKind.WARN_AUDIO || kind == CommandKind.TEST_DETER) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
                 } else if (kind == CommandKind.STATUS) {
                     maxAgeSec = 60L;
@@ -317,6 +322,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
                 if (kind == CommandKind.WARN_AUDIO && attUrl.isEmpty() && !hasDirectBinary) {
                     return null;
+                }
+                if (kind == CommandKind.SAVE_DETER_AUDIO) {
+                    String slot = com.kooo.evcam.sound.DeterAudioStore.sanitizeSlot(getString(payload, "slot"));
+                    if (slot.isEmpty()) {
+                        return null;
+                    }
+                    boolean clear = payload.has("clear") && payload.get("clear").isJsonPrimitive()
+                            && payload.get("clear").getAsBoolean();
+                    if (!clear && attUrl.isEmpty() && !hasDirectBinary) {
+                        return null;
+                    }
                 }
 
                 String sunshadeAction = "";
@@ -1441,6 +1457,28 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             handleWarnAudioCommand(spec, directBinary, sink);
             return;
         }
+        if (spec.kind == CommandKind.SAVE_DETER_AUDIO) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, warnAckTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            handleSaveDeterAudioCommand(spec, directBinary, sink);
+            return;
+        }
+        if (spec.kind == CommandKind.TEST_DETER) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, warnAckTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            handleTestDeterCommand(spec, sink);
+            return;
+        }
         if (spec.kind == CommandKind.SUNSHADE) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
                 if (sink != null) {
@@ -1931,6 +1969,92 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             com.kooo.evcam.sound.CarVoicePlayer.playCustomWav(app, target, finalChime, wav,
                     (ok, detail) -> sendWarnAck(spec.reqId, ok, detail, sink));
         });
+    }
+
+    private void handleSaveDeterAudioCommand(CommandSpec spec, byte[] directBinary, ReplySink sink) {
+        String rawSlot = "";
+        String label = "";
+        boolean clear = false;
+        if (spec.rawPayload != null) {
+            try {
+                if (spec.rawPayload.has("slot")) rawSlot = spec.rawPayload.get("slot").getAsString();
+                if (spec.rawPayload.has("label")) label = spec.rawPayload.get("label").getAsString();
+                if (spec.rawPayload.has("clear")) clear = spec.rawPayload.get("clear").getAsBoolean();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        final String slot = com.kooo.evcam.sound.DeterAudioStore.sanitizeSlot(rawSlot);
+        final String finalLabel = label;
+        final boolean finalClear = clear;
+        if (slot.isEmpty()) {
+            sendWarnAck(spec.reqId, false, "Invalid deterrence audio slot", sink);
+            return;
+        }
+        worker.execute(() -> {
+            if (finalClear) {
+                com.kooo.evcam.sound.DeterAudioStore.deleteSlot(app, slot);
+                CarConfigStore.of(app).setCustomAudioLabel(slot, "");
+                BlackBox.note("哨兵威慑：已清除自定义音频槽位 " + slot);
+                sendWarnAck(spec.reqId, true, "Cleared custom audio (" + slot + ")", sink);
+                return;
+            }
+            byte[] wav = (directBinary != null && directBinary.length >= 44)
+                    ? directBinary
+                    : downloadBoundedAudioWav(spec.attachmentUrl, com.kooo.evcam.sound.DeterAudioStore.MAX_SLOT_BYTES);
+            if (wav == null || wav.length < 44) {
+                sendWarnAck(spec.reqId, false, "Could not download valid WAV audio", sink);
+                return;
+            }
+            boolean saved = com.kooo.evcam.sound.DeterAudioStore.saveSlot(app, slot, wav);
+            if (!saved) {
+                sendWarnAck(spec.reqId, false, "Invalid or unsupported PCM WAV file", sink);
+                return;
+            }
+            CarConfigStore.of(app).setCustomAudioLabel(slot, finalLabel);
+            BlackBox.note("哨兵威慑：已保存自定义音频 " + slot + " (" + (wav.length / 1024) + " KB)");
+            sendWarnAck(spec.reqId, true, "Saved " + slot + " (" + (wav.length / 1024) + " KB)", sink);
+        });
+    }
+
+    private void handleTestDeterCommand(CommandSpec spec, ReplySink sink) {
+        CarConfigStore cfg = CarConfigStore.of(app);
+        String tierWire = "tier4";
+        String lang = cfg.voiceLang();
+        if (spec.rawPayload != null) {
+            try {
+                if (spec.rawPayload.has("tier")) tierWire = spec.rawPayload.get("tier").getAsString();
+                if (spec.rawPayload.has("lang")) lang = spec.rawPayload.get("lang").getAsString();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        String slot = "tier3".equalsIgnoreCase(tierWire)
+                ? com.kooo.evcam.sound.DeterAudioStore.SLOT_TIER3
+                : com.kooo.evcam.sound.DeterAudioStore.SLOT_TIER4;
+        CarConfigStore.DeterProfile base = com.kooo.evcam.sound.DeterAudioStore.SLOT_TIER3.equals(slot)
+                ? cfg.tier3DeterProfile()
+                : cfg.tier4DeterProfile();
+        String sound = base.sound;
+        String voice = base.voice;
+        boolean hazard = base.hazard;
+        boolean rearFog = base.rearFog;
+        boolean highBeam = base.highBeam;
+        if (spec.rawPayload != null) {
+            try {
+                if (spec.rawPayload.has("sound")) sound = spec.rawPayload.get("sound").getAsString();
+                if (spec.rawPayload.has("voice")) voice = spec.rawPayload.get("voice").getAsString();
+                if (spec.rawPayload.has("hazard")) hazard = spec.rawPayload.get("hazard").getAsBoolean();
+                if (spec.rawPayload.has("rearFog")) rearFog = spec.rawPayload.get("rearFog").getAsBoolean();
+                if (spec.rawPayload.has("highBeam")) highBeam = spec.rawPayload.get("highBeam").getAsBoolean();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        CarConfigStore.DeterProfile profile = new CarConfigStore.DeterProfile(
+                true, sound, voice, hazard, rearFog, highBeam);
+        BlackBox.note("哨兵威慑：远程测试 " + slot + " sound=" + profile.sound + " voice=" + profile.voice
+                + " lights=[hzrd=" + profile.hazard + ",fog=" + profile.rearFog + ",hb=" + profile.highBeam + "]");
+        int pulses = com.kooo.evcam.sound.DeterAudioStore.SLOT_TIER4.equals(slot) ? 4 : 3;
+        SentryDeterrence.executeProfile(app, slot, profile, lang, pulses,
+                (ok, detail) -> sendWarnAck(spec.reqId, ok, detail, sink));
     }
 
     private static byte[] downloadBoundedAudioWav(String urlStr, int maxBytes) {

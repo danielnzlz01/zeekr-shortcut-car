@@ -42,6 +42,36 @@ public final class CarConfigStore {
         }
     }
 
+    /** Per-tier Sentry deterrence profile (Tier 3 Alert or Tier 4 Alarm). */
+    public static final class DeterProfile {
+        public final boolean enabled;
+        /** `"none"` | `"chime"` | `"chirp"` | `"siren"` | `"custom"`. */
+        public final String sound;
+        /** `"none"` | `"sentry"` | `"step_back"` | `"owner_watching"`. */
+        public final String voice;
+        public final boolean hazard;
+        public final boolean rearFog;
+        public final boolean highBeam;
+
+        public DeterProfile(boolean enabled, String sound, String voice,
+                            boolean hazard, boolean rearFog, boolean highBeam) {
+            this.enabled = enabled;
+            this.sound = sanitizeDeterSound(sound);
+            this.voice = sanitizeDeterVoice(voice);
+            this.hazard = hazard;
+            this.rearFog = rearFog;
+            this.highBeam = highBeam;
+        }
+
+        public boolean hasAudio() {
+            return !"none".equals(sound) || !"none".equals(voice);
+        }
+
+        public boolean hasAnyLight() {
+            return hazard || rearFog || highBeam;
+        }
+    }
+
     private static final String PREFS = "car_bridge_cfg_prefs";
 
     private static final String KEY_CFG_VERSION = "cfg_version";
@@ -54,13 +84,31 @@ public final class CarConfigStore {
     private static final String KEY_HANDOFF_MODE = "rtd_handoff_mode";
     private static final String KEY_HANDOFF_VALID_UNTIL_SEC = "rtd_handoff_valid_until_sec";
 
-    // Sentry Auto-Deterrence (Phase 3 consumes these)
+    // Sentry Auto-Deterrence (legacy flat keys + per-tier profiles)
     private static final String KEY_DETER_ON_ALARM = "deter_on_alarm";
     private static final String KEY_DETER_ON_ALERT = "deter_on_alert";
     private static final String KEY_DETER_VOICE = "deter_voice";
     private static final String KEY_DETER_CHIME = "deter_chime";
     private static final String KEY_DETER_LIGHTS = "deter_lights";
     private static final String KEY_VOICE_LANG = "voice_lang";
+
+    private static final String KEY_T3_CONFIGURED = "deter_t3_cfg";
+    private static final String KEY_T3_ENABLED = "deter_t3_enabled";
+    private static final String KEY_T3_SOUND = "deter_t3_sound";
+    private static final String KEY_T3_VOICE = "deter_t3_voice";
+    private static final String KEY_T3_HAZARD = "deter_t3_hazard";
+    private static final String KEY_T3_REAR_FOG = "deter_t3_rear_fog";
+    private static final String KEY_T3_HIGH_BEAM = "deter_t3_high_beam";
+    private static final String KEY_T3_CUSTOM_LABEL = "deter_t3_custom_label";
+
+    private static final String KEY_T4_CONFIGURED = "deter_t4_cfg";
+    private static final String KEY_T4_ENABLED = "deter_t4_enabled";
+    private static final String KEY_T4_SOUND = "deter_t4_sound";
+    private static final String KEY_T4_VOICE = "deter_t4_voice";
+    private static final String KEY_T4_HAZARD = "deter_t4_hazard";
+    private static final String KEY_T4_REAR_FOG = "deter_t4_rear_fog";
+    private static final String KEY_T4_HIGH_BEAM = "deter_t4_high_beam";
+    private static final String KEY_T4_CUSTOM_LABEL = "deter_t4_custom_label";
 
     // Offline Car-Side Valet Guard (Phase 4 consumes these)
     private static final String KEY_VALET_ACTIVE = "valet_active";
@@ -148,23 +196,100 @@ public final class CarConfigStore {
     }
 
     public boolean autoDeterOnAlarm() {
-        return prefs.getBoolean(KEY_DETER_ON_ALARM, true);
+        return tier4DeterProfile().enabled;
     }
 
     public boolean autoDeterOnAlert() {
-        return prefs.getBoolean(KEY_DETER_ON_ALERT, false);
+        return tier3DeterProfile().enabled;
     }
 
     public boolean deterVoiceEnabled() {
-        return prefs.getBoolean(KEY_DETER_VOICE, true);
+        return !"none".equals(tier4DeterProfile().voice);
     }
 
     public boolean deterChimeEnabled() {
-        return prefs.getBoolean(KEY_DETER_CHIME, true);
+        return !"none".equals(tier4DeterProfile().sound);
     }
 
     public boolean deterLightsEnabled() {
-        return prefs.getBoolean(KEY_DETER_LIGHTS, true);
+        return tier4DeterProfile().hasAnyLight();
+    }
+
+    public DeterProfile tier3DeterProfile() {
+        if (!prefs.getBoolean(KEY_T3_CONFIGURED, false)) {
+            boolean legacyOn = prefs.getBoolean(KEY_DETER_ON_ALERT, false);
+            String legacySound = prefs.getBoolean(KEY_DETER_CHIME, true) ? "chime" : "none";
+            String legacyVoice = prefs.getBoolean(KEY_DETER_VOICE, true) ? "sentry" : "none";
+            boolean legacyLights = prefs.getBoolean(KEY_DETER_LIGHTS, true);
+            return new DeterProfile(legacyOn, legacySound, legacyVoice, legacyLights, legacyLights, false);
+        }
+        return new DeterProfile(
+                prefs.getBoolean(KEY_T3_ENABLED, false),
+                prefs.getString(KEY_T3_SOUND, "chirp"),
+                prefs.getString(KEY_T3_VOICE, "none"),
+                prefs.getBoolean(KEY_T3_HAZARD, true),
+                prefs.getBoolean(KEY_T3_REAR_FOG, false),
+                prefs.getBoolean(KEY_T3_HIGH_BEAM, false)
+        );
+    }
+
+    public DeterProfile tier4DeterProfile() {
+        if (!prefs.getBoolean(KEY_T4_CONFIGURED, false)) {
+            boolean legacyOn = prefs.getBoolean(KEY_DETER_ON_ALARM, true);
+            String legacySound = prefs.getBoolean(KEY_DETER_CHIME, true) ? "chime" : "none";
+            String legacyVoice = prefs.getBoolean(KEY_DETER_VOICE, true) ? "sentry" : "none";
+            boolean legacyLights = prefs.getBoolean(KEY_DETER_LIGHTS, true);
+            return new DeterProfile(legacyOn, legacySound, legacyVoice, legacyLights, legacyLights, false);
+        }
+        return new DeterProfile(
+                prefs.getBoolean(KEY_T4_ENABLED, true),
+                prefs.getString(KEY_T4_SOUND, "chime"),
+                prefs.getString(KEY_T4_VOICE, "sentry"),
+                prefs.getBoolean(KEY_T4_HAZARD, true),
+                prefs.getBoolean(KEY_T4_REAR_FOG, true),
+                prefs.getBoolean(KEY_T4_HIGH_BEAM, false)
+        );
+    }
+
+    public String customAudioLabel(String slot) {
+        String key = "tier3".equalsIgnoreCase(slot) ? KEY_T3_CUSTOM_LABEL
+                : ("tier4".equalsIgnoreCase(slot) ? KEY_T4_CUSTOM_LABEL : null);
+        if (key == null) return "";
+        String raw = prefs.getString(key, "");
+        return raw == null ? "" : raw;
+    }
+
+    public void setCustomAudioLabel(String slot, String label) {
+        String key = "tier3".equalsIgnoreCase(slot) ? KEY_T3_CUSTOM_LABEL
+                : ("tier4".equalsIgnoreCase(slot) ? KEY_T4_CUSTOM_LABEL : null);
+        if (key == null) return;
+        String clean = label == null ? "" : label.trim();
+        if (clean.length() > 48) clean = clean.substring(0, 48);
+        prefs.edit().putString(key, clean).apply();
+    }
+
+    public static String sanitizeDeterSound(String raw) {
+        if (raw == null) return "none";
+        switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "chime": return "chime";
+            case "chirp": return "chirp";
+            case "siren": return "siren";
+            case "custom": return "custom";
+            default: return "none";
+        }
+    }
+
+    public static String sanitizeDeterVoice(String raw) {
+        if (raw == null) return "none";
+        switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "sentry":
+            case "recording": return "sentry";
+            case "step_back":
+            case "stepback": return "step_back";
+            case "owner_watching":
+            case "watching": return "owner_watching";
+            default: return "none";
+        }
     }
 
     public String voiceLang() {
@@ -400,6 +525,38 @@ public final class CarConfigStore {
             String lang = optStr(det, "lang");
             if ("es".equalsIgnoreCase(lang) || "en".equalsIgnoreCase(lang)) {
                 ed.putString(KEY_VOICE_LANG, lang.toLowerCase(Locale.ROOT));
+            }
+            JsonObject t3 = optObj(det, "tier3");
+            if (t3 != null) {
+                ed.putBoolean(KEY_T3_CONFIGURED, true);
+                Boolean en = optBool(t3, "enabled");
+                if (en != null) ed.putBoolean(KEY_T3_ENABLED, en);
+                String snd = optStr(t3, "sound");
+                if (!snd.isEmpty()) ed.putString(KEY_T3_SOUND, sanitizeDeterSound(snd));
+                String vox = optStr(t3, "voice");
+                if (!vox.isEmpty()) ed.putString(KEY_T3_VOICE, sanitizeDeterVoice(vox));
+                Boolean hz = optBool(t3, "hazard");
+                if (hz != null) ed.putBoolean(KEY_T3_HAZARD, hz);
+                Boolean rf = optBool(t3, "rearFog");
+                if (rf != null) ed.putBoolean(KEY_T3_REAR_FOG, rf);
+                Boolean hb = optBool(t3, "highBeam");
+                if (hb != null) ed.putBoolean(KEY_T3_HIGH_BEAM, hb);
+            }
+            JsonObject t4 = optObj(det, "tier4");
+            if (t4 != null) {
+                ed.putBoolean(KEY_T4_CONFIGURED, true);
+                Boolean en = optBool(t4, "enabled");
+                if (en != null) ed.putBoolean(KEY_T4_ENABLED, en);
+                String snd = optStr(t4, "sound");
+                if (!snd.isEmpty()) ed.putString(KEY_T4_SOUND, sanitizeDeterSound(snd));
+                String vox = optStr(t4, "voice");
+                if (!vox.isEmpty()) ed.putString(KEY_T4_VOICE, sanitizeDeterVoice(vox));
+                Boolean hz = optBool(t4, "hazard");
+                if (hz != null) ed.putBoolean(KEY_T4_HAZARD, hz);
+                Boolean rf = optBool(t4, "rearFog");
+                if (rf != null) ed.putBoolean(KEY_T4_REAR_FOG, rf);
+                Boolean hb = optBool(t4, "highBeam");
+                if (hb != null) ed.putBoolean(KEY_T4_HIGH_BEAM, hb);
             }
         }
 
