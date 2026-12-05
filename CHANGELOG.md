@@ -11,6 +11,14 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.8-alpha] - 2026-12-05
+
+- Driving `ntfy` command stream (`SnapshotCommands`): allow listening and local `sunshade` commands whenever the car is actively driving (`ChannelFacts.drivingNow()`) even if `ScreenState.dark()` / `Parked.is()` missed human-entry evidence after a background restart.
+- Instant network-change recovery (`SnapshotCommands`): added `ConnectivityManager.NetworkCallback` (`ACCESS_NETWORK_STATE`) to immediately tear down half-open zombie TCP sockets on Wi-Fi → LTE handoffs, tunnels, or garage exits, lowered stream read timeout from 75 s to 55 s, and tightened awake/driving reconnect backoff to 1–10 s.
+- Driving snapshot diagnostics (`SnapshotCommands`): report clear reasons when a live snapshot cannot capture while driving (background Android 12 camera restriction vs busy 360°/reverse camera vs missing USB drive).
+- Bluetooth wake receiver (`CarBtWakeReceiver`): wake the head-unit process and reconcile `ScreenState` / `SnapshotCommands` immediately on `BluetoothDevice.ACTION_ACL_CONNECTED` instead of waiting up to 15 min for `KeepAliveWorker`.
+- Local Bluetooth RFCOMM bridge (`CarBtBridgeServer` / `SnapshotCommands`): optional local-first encrypted Classic BT SPP listener with topic-derived SHA-256 auth and binary payload framing (snapshots & `warn_audio` WAV), graceful `ntfy`-only fallback if unsupported by the head-unit container, and `btBridge` status reported in live telemetry JSON.
+
 ## [4.25.5.7-alpha] - 2026-12-03
 
 - Remote command stream (`SnapshotCommands`): stay connected while Sentry Mode is active (`SENTRY_MODE >= 1`) and the head unit is awake even if dark camera recording stopped after sleep, fixing unresponsive Telemetry pings, `car_cfg` sync ACKs, and remote commands; disable gzip buffering on NDJSON stream (`Accept-Encoding: identity`) and return an immediate diagnostic error if dark camera recording is unavailable for live snapshots.

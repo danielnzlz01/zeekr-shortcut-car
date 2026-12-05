@@ -1,0 +1,397 @@
+/*
+ * Zeekr Shortcut - https://github.com/dts88/zeekr-shortcut-car
+ * Copyright (C) 2026 dts88
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Additional terms under GPL-3.0 section 7 apply to dts88's code; see NOTICE.md.
+ */
+
+package com.kooo.evcam.alarm;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothServerSocket;
+import android.bluetooth.BluetoothSocket;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
+
+import androidx.core.content.ContextCompat;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.kooo.evcam.alarm.ntfy.NtfyRequest;
+import com.kooo.evcam.blackbox.BlackBox;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Optional local-first Classic Bluetooth RFCOMM/SPP bridge server paired with {@code OpenZeekr}'s
+ * {@code CarBtBridgeClient}.
+ *
+ * <ul>
+ *   <li>Runs only while {@link SnapshotCommands} is eligible to listen (awake/driving/Sentry), and
+ *       closes its {@link BluetoothServerSocket} immediately when parked/asleep (zero idle drain).</li>
+ *   <li>Uses encrypted RFCOMM ({@code listenUsingRfcommWithServiceRecord}) plus a constant-time
+ *       topic-derived SHA-256 auth token so arbitrary paired apps cannot issue commands and the
+ *       raw {@code ntfy} topic is never transmitted or logged.</li>
+ *   <li>Gracefully degrades to {@code ntfy}-only if the head-unit container rejects custom SDP
+ *       RFCOMM registration (logs once to {@link BlackBox}, never spin-loops).</li>
+ * </ul>
+ */
+public final class CarBtBridgeServer {
+
+    public static final UUID BRIDGE_UUID = UUID.fromString("9f4c2a10-7b3e-4d5a-9c81-3e2f1a0b5c7d");
+    public static final String SERVICE_NAME = "OpenZeekrBridge";
+
+    public static final int MAX_JSON_BYTES = 64 * 1024;
+    public static final int MAX_REQ_BIN_BYTES = 512 * 1024;
+    public static final int MAX_RESP_BIN_BYTES = 4 * 1024 * 1024;
+
+    private static final String AUTH_SALT = "oz-bt-v1:";
+    private static final int AUTH_HEX_LEN = 32;
+
+    /** Framed message exchanged over RFCOMM: length-prefixed UTF-8 JSON + optional binary payload. */
+    public static final class Frame {
+        public final String json;
+        public final byte[] binary;
+
+        public Frame(String json, byte[] binary) {
+            this.json = json == null ? "" : json;
+            this.binary = binary == null ? new byte[0] : binary;
+        }
+    }
+
+    // ================================================================= Pure Framing & Auth Helpers
+
+    /** Derives a 32-hex-char (128-bit) shared auth token from the paired {@code ntfy} topic. */
+    public static String computeAuthToken(String topic) {
+        if (!NtfyRequest.looksLikeTopic(topic)) {
+            return "";
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest((AUTH_SALT + topic.trim()).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(AUTH_HEX_LEN);
+            for (int i = 0; i < digest.length && sb.length() < AUTH_HEX_LEN; i++) {
+                int b = digest[i] & 0xFF;
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            return "";
+        }
+    }
+
+    /** Constant-time verification of the phone's BT bridge auth token against the car's topic. */
+    public static boolean verifyAuthToken(String expectedTopic, String providedToken) {
+        if (providedToken == null) {
+            return false;
+        }
+        String expected = computeAuthToken(expectedTopic);
+        String actual = providedToken.trim().toLowerCase(Locale.ROOT);
+        if (expected.isEmpty() || actual.length() != AUTH_HEX_LEN) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.US_ASCII),
+                actual.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    public static void writeFrame(OutputStream out, String json, byte[] binary) throws IOException {
+        byte[] jsonBytes = (json == null ? "{}" : json).getBytes(StandardCharsets.UTF_8);
+        if (jsonBytes.length == 0 || jsonBytes.length > MAX_JSON_BYTES) {
+            throw new IOException("JSON frame out of bounds: " + jsonBytes.length);
+        }
+        byte[] bin = binary == null ? new byte[0] : binary;
+        if (bin.length > MAX_RESP_BIN_BYTES) {
+            throw new IOException("Binary frame out of bounds: " + bin.length);
+        }
+        DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(out));
+        dos.writeInt(jsonBytes.length);
+        dos.write(jsonBytes);
+        dos.writeInt(bin.length);
+        if (bin.length > 0) {
+            dos.write(bin);
+        }
+        dos.flush();
+    }
+
+    public static Frame readFrame(InputStream in, int maxBinaryBytes) throws IOException {
+        DataInputStream dis = new DataInputStream(new BufferedInputStream(in));
+        int jsonLen = dis.readInt();
+        if (jsonLen <= 0 || jsonLen > MAX_JSON_BYTES) {
+            throw new IOException("Invalid JSON frame length: " + jsonLen);
+        }
+        byte[] jsonBytes = new byte[jsonLen];
+        dis.readFully(jsonBytes);
+        int binLen = dis.readInt();
+        if (binLen < 0 || binLen > maxBinaryBytes) {
+            throw new IOException("Invalid binary frame length: " + binLen);
+        }
+        byte[] binBytes = new byte[binLen];
+        if (binLen > 0) {
+            dis.readFully(binBytes);
+        }
+        return new Frame(new String(jsonBytes, StandardCharsets.UTF_8), binBytes);
+    }
+
+    public static String buildReplyJson(boolean ok, String reqId, String tags,
+                                        String title, String message, long cfgVersion) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("ok", ok);
+        obj.addProperty("reqId", reqId == null ? "" : reqId);
+        obj.addProperty("tags", tags == null ? "" : tags);
+        obj.addProperty("title", title == null ? "" : title);
+        obj.addProperty("message", message == null ? "" : message);
+        if (cfgVersion > 0L) {
+            obj.addProperty("cfgVersion", cfgVersion);
+        }
+        obj.addProperty("transport", "bt");
+        return obj.toString();
+    }
+
+    // ================================================================= Runtime Server Lifecycle
+
+    private static final Object LOCK = new Object();
+    private static final ExecutorService CLIENT_POOL = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "CarBtBridgeClient");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private static volatile long generation;
+    private static volatile Thread acceptThread;
+    private static volatile BluetoothServerSocket activeServerSocket;
+    private static volatile String runtimeStatus = "stopped";
+    private static volatile boolean loggedUnsupported;
+    private static volatile boolean loggedListening;
+
+    private CarBtBridgeServer() {
+    }
+
+    /** Short ASCII runtime status for telemetry diagnostics (`listening`, `stopped`, `unsupported:...`). */
+    public static String status() {
+        return runtimeStatus;
+    }
+
+    public static void start(Context context) {
+        if (context == null) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        synchronized (LOCK) {
+            if (acceptThread != null && acceptThread.isAlive()) {
+                return;
+            }
+            if (!hasBluetoothConnectPermission(appCtx)) {
+                runtimeStatus = "no_permission";
+                return;
+            }
+            if (loggedUnsupported) {
+                return;
+            }
+            final long gen = ++generation;
+            Thread t = new Thread(() -> runAcceptLoop(appCtx, gen), "CarBtBridgeAccept");
+            t.setDaemon(true);
+            acceptThread = t;
+            t.start();
+        }
+    }
+
+    public static void stop() {
+        BluetoothServerSocket toClose;
+        Thread toInterrupt;
+        synchronized (LOCK) {
+            generation++;
+            toClose = activeServerSocket;
+            activeServerSocket = null;
+            toInterrupt = acceptThread;
+            acceptThread = null;
+            if (!loggedUnsupported) {
+                runtimeStatus = "stopped";
+            }
+        }
+        if (toClose != null) {
+            try {
+                toClose.close();
+            } catch (IOException | RuntimeException ignored) {
+            }
+        }
+        if (toInterrupt != null) {
+            toInterrupt.interrupt();
+        }
+    }
+
+    private static boolean hasBluetoothConnectPermission(Context ctx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    @SuppressLint("MissingPermission")
+    private static void runAcceptLoop(Context appCtx, long gen) {
+        long backoffMs = 5_000L;
+        while (gen == generation && !Thread.currentThread().isInterrupted()) {
+            BluetoothServerSocket server = null;
+            try {
+                BluetoothManager mgr = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
+                BluetoothAdapter adapter = mgr != null ? mgr.getAdapter() : null;
+                if (adapter == null || !adapter.isEnabled()) {
+                    runtimeStatus = "bt_off";
+                    Thread.sleep(10_000L);
+                    continue;
+                }
+                server = adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, BRIDGE_UUID);
+                synchronized (LOCK) {
+                    if (gen != generation) {
+                        server.close();
+                        return;
+                    }
+                    activeServerSocket = server;
+                }
+                runtimeStatus = "listening";
+                backoffMs = 5_000L;
+                if (!loggedListening) {
+                    loggedListening = true;
+                    BlackBox.note("蓝牙桥接：RFCOMM 本地通道监听已就绪");
+                }
+                while (gen == generation && !Thread.currentThread().isInterrupted()) {
+                    BluetoothSocket client = server.accept();
+                    if (client != null) {
+                        CLIENT_POOL.execute(() -> handleClient(appCtx, client));
+                    }
+                }
+            } catch (SecurityException se) {
+                runtimeStatus = "unsupported:SecurityException";
+                noteUnsupportedOnce("SecurityException");
+                return;
+            } catch (IOException | RuntimeException e) {
+                if (gen != generation || Thread.currentThread().isInterrupted()) {
+                    return;
+                }
+                // If listenUsingRfcommWithServiceRecord itself never succeeded, avoid spinning forever
+                if (!loggedListening) {
+                    String errName = e.getClass().getSimpleName();
+                    runtimeStatus = "unsupported:" + errName;
+                    noteUnsupportedOnce(errName);
+                    return;
+                }
+                try {
+                    Thread.sleep(backoffMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                backoffMs = Math.min(30_000L, backoffMs * 2L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            } finally {
+                synchronized (LOCK) {
+                    if (activeServerSocket == server) {
+                        activeServerSocket = null;
+                    }
+                }
+                if (server != null) {
+                    try {
+                        server.close();
+                    } catch (IOException | RuntimeException ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    private static void noteUnsupportedOnce(String reason) {
+        if (!loggedUnsupported) {
+            loggedUnsupported = true;
+            BlackBox.note("蓝牙桥接：车机不支持 RFCOMM 服务 (" + reason + ")，仅使用 ntfy");
+        }
+    }
+
+    private static void handleClient(Context appCtx, BluetoothSocket socket) {
+        try (BluetoothSocket s = socket) {
+            Frame req = readFrame(s.getInputStream(), MAX_REQ_BIN_BYTES);
+            JsonElement el = JsonParser.parseString(req.json);
+            if (!el.isJsonObject()) {
+                writeFrame(s.getOutputStream(),
+                        buildReplyJson(false, "", "", "Invalid request", "Malformed JSON", 0L), null);
+                return;
+            }
+            JsonObject obj = el.getAsJsonObject();
+            String providedAuth = obj.has("auth") && obj.get("auth").isJsonPrimitive()
+                    ? obj.get("auth").getAsString() : "";
+            String topic = AlertStore.of(appCtx).topic();
+            if (!verifyAuthToken(topic, providedAuth)) {
+                writeFrame(s.getOutputStream(),
+                        buildReplyJson(false, "", "", "Unauthorized", "Auth token mismatch", 0L), null);
+                return;
+            }
+
+            long nowSec = System.currentTimeMillis() / 1000L;
+            boolean hasBin = req.binary != null && req.binary.length > 0;
+            SnapshotCommands.CommandSpec spec =
+                    SnapshotCommands.CommandSpec.parseDirectJson(req.json, nowSec, hasBin);
+            if (spec == null) {
+                writeFrame(s.getOutputStream(),
+                        buildReplyJson(false, "", "", "Invalid command", "Command rejected or expired", 0L), null);
+                return;
+            }
+
+            CountDownLatch latch = new CountDownLatch(1);
+            AtomicReference<Frame> replyRef = new AtomicReference<>();
+            SnapshotCommands.dispatchLocalBridgeCommand(spec, hasBin ? req.binary : null,
+                    (ok, reqId, tags, title, message, cfgVersion, binary) -> {
+                        String replyJson = buildReplyJson(ok, reqId, tags, title, message, cfgVersion);
+                        replyRef.compareAndSet(null, new Frame(replyJson, binary));
+                        latch.countDown();
+                    });
+
+            long waitSec = timeoutSecondsFor(spec.kind);
+            boolean completed = latch.await(waitSec, TimeUnit.SECONDS);
+            Frame reply = completed ? replyRef.get() : null;
+            if (reply == null) {
+                reply = new Frame(
+                        buildReplyJson(false, spec.reqId, "", "Timed out", "Car handler timed out", 0L),
+                        null);
+            }
+            writeFrame(s.getOutputStream(), reply.json, reply.binary);
+        } catch (Throwable ignored) {
+            // Client disconnected or malformed frame; close cleanly without crashing server loop.
+        }
+    }
+
+    static long timeoutSecondsFor(SnapshotCommands.CommandKind kind) {
+        if (kind == SnapshotCommands.CommandKind.SNAP
+                || kind == SnapshotCommands.CommandKind.ENHANCE
+                || kind == SnapshotCommands.CommandKind.EVENT) {
+            return 28L;
+        }
+        if (kind == SnapshotCommands.CommandKind.SECURE_ALL) {
+            return 18L;
+        }
+        return 10L;
+    }
+}

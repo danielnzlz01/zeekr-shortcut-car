@@ -84,7 +84,11 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private static final long PHOTO_WAIT_MS = 20_000L;
     private static final int STREAM_CONNECT_TIMEOUT_MS = 15_000;
-    private static final int STREAM_READ_TIMEOUT_MS = 75_000;
+    private static final int STREAM_READ_TIMEOUT_MS = 55_000;
+    static final long STREAM_BACKOFF_INITIAL_MS = 1_000L;
+    static final long STREAM_BACKOFF_DRIVING_MAX_MS = 10_000L;
+    static final long STREAM_BACKOFF_PARKED_MAX_MS = 30_000L;
+    static final long STREAM_BACKOFF_HTTP_MAX_MS = 60_000L;
 
     private static SnapshotCommands instance;
 
@@ -251,6 +255,11 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
          * 超过时效窗口的陈旧指令、心跳行或非法参数返回 {@code null}。
          */
         public static CommandSpec parseNdjsonLine(String line, long nowEpochSec) {
+            return parseDirectJson(line, nowEpochSec, false);
+        }
+
+        /** Parses either an ntfy NDJSON envelope or a direct Bluetooth RFCOMM command JSON. */
+        public static CommandSpec parseDirectJson(String line, long nowEpochSec, boolean hasDirectBinary) {
             if (line == null || line.trim().isEmpty()) {
                 return null;
             }
@@ -306,7 +315,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 if (effectiveTs <= 0 || Math.abs(nowEpochSec - effectiveTs) > maxAgeSec) {
                     return null;
                 }
-                if (kind == CommandKind.WARN_AUDIO && attUrl.isEmpty()) {
+                if (kind == CommandKind.WARN_AUDIO && attUrl.isEmpty() && !hasDirectBinary) {
                     return null;
                 }
 
@@ -674,6 +683,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public String appVer;
         /** Raw ECARX `BCM_FUNC_FOLD_REAR_MIRROR` state (`0`/`1`) when readable. */
         public Integer mirrorFold;
+        /** Runtime status of the local Bluetooth RFCOMM bridge (`listening`, `stopped`, `unsupported:...`). */
+        public String btBridge;
     }
 
     /**
@@ -809,6 +820,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (extra.mirrorFold != null && (extra.mirrorFold == 0 || extra.mirrorFold == 1)) {
                 o.addProperty("mirrorFold", extra.mirrorFold);
             }
+            if (extra.btBridge != null && !extra.btBridge.trim().isEmpty()) {
+                o.addProperty("btBridge", extra.btBridge.trim());
+            }
         }
         return o.toString();
     }
@@ -893,6 +907,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private Context app;
     private boolean hooksInstalled;
+    private boolean networkCallbackRegistered;
+    private volatile long activeNetworkHandle = -1L;
+    private volatile boolean activeNetworkValidated;
     private volatile long streamGeneration;
     private volatile Thread streamThread;
     private volatile HttpURLConnection activeConnection;
@@ -911,6 +928,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 Telemetry.get().addListener(inst);
                 CameraKeeper.get(appCtx).addListener(inst);
             }
+            inst.registerNetworkCallbackIfNeeded(appCtx);
             inst.refresh();
         });
     }
@@ -920,6 +938,30 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         SnapshotCommands inst = instance();
         inst.main.post(() -> {
             inst.app = appCtx;
+            inst.registerNetworkCallbackIfNeeded(appCtx);
+            inst.refresh();
+        });
+    }
+
+    /**
+     * Called by {@link CarBtWakeReceiver} when a paired phone connects over Bluetooth:
+     * ensures hooks are installed and starts the {@code ntfy} command stream promptly if eligible.
+     */
+    public static void wakeFromBluetooth(Context context) {
+        if (context == null) {
+            return;
+        }
+        Context appCtx = context.getApplicationContext();
+        SnapshotCommands inst = instance();
+        inst.main.post(() -> {
+            inst.app = appCtx;
+            if (!inst.hooksInstalled) {
+                inst.hooksInstalled = true;
+                ScreenState.addListener(inst);
+                Telemetry.get().addListener(inst);
+                CameraKeeper.get(appCtx).addListener(inst);
+            }
+            inst.registerNetworkCallbackIfNeeded(appCtx);
             inst.refresh();
         });
     }
@@ -928,6 +970,128 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     public static void noteCapture(File surroundFile) {
         if (surroundFile != null) {
             instance().captureCache.record(surroundFile, SystemClock.elapsedRealtime());
+        }
+    }
+
+    private void registerNetworkCallbackIfNeeded(Context appCtx) {
+        if (networkCallbackRegistered || appCtx == null) {
+            return;
+        }
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return;
+            }
+            android.net.Network cur = cm.getActiveNetwork();
+            if (cur != null) {
+                activeNetworkHandle = cur.getNetworkHandle();
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cur);
+                activeNetworkValidated = caps != null
+                        && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            }
+            cm.registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(android.net.Network network) {
+                    if (network == null) return;
+                    boolean validated = false;
+                    try {
+                        android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                        validated = caps != null
+                                && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    } catch (RuntimeException ignored) {
+                    }
+                    onNetworkObserved(network.getNetworkHandle(), validated);
+                }
+
+                @Override
+                public void onCapabilitiesChanged(android.net.Network network,
+                                                  android.net.NetworkCapabilities networkCapabilities) {
+                    if (network == null || networkCapabilities == null) return;
+                    boolean validated = networkCapabilities.hasCapability(
+                            android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    onNetworkObserved(network.getNetworkHandle(), validated);
+                }
+
+                @Override
+                public void onLost(android.net.Network network) {
+                    if (network != null && network.getNetworkHandle() == activeNetworkHandle) {
+                        activeNetworkValidated = false;
+                    }
+                }
+            });
+            networkCallbackRegistered = true;
+        } catch (Throwable ignored) {
+            // Gracefully ignored in Robolectric/JVM tests or when ACCESS_NETWORK_STATE is absent.
+        }
+    }
+
+    private void onNetworkObserved(long newHandle, boolean newValidated) {
+        long prevHandle = activeNetworkHandle;
+        boolean prevValidated = activeNetworkValidated;
+        activeNetworkHandle = newHandle;
+        activeNetworkValidated = newValidated;
+        if (!shouldReconnectOnNetworkChange(prevHandle, prevValidated, newHandle, newValidated)) {
+            return;
+        }
+        main.post(this::forceReconnectForNetworkChange);
+    }
+
+    private void forceReconnectForNetworkChange() {
+        if (!canListenNow()) {
+            return;
+        }
+        if (streamThread != null && streamThread.isAlive()) {
+            BlackBox.note("远程抓拍：网络切换，重建指令通道连接");
+            stopStream();
+        }
+        refresh();
+    }
+
+    /**
+     * Pure network-change reconnect trigger:
+     * reconnects immediately on a default-network handoff (e.g. home Wi-Fi -> LTE or new cellular
+     * bearer after a tunnel) or when the current network transitions from unvalidated to validated
+     * (e.g. exiting an underground garage), while ignoring routine RSSI/link-speed updates on an
+     * already-validated network.
+     */
+    static boolean shouldReconnectOnNetworkChange(long prevHandle, boolean prevValidated,
+                                                  long newHandle, boolean newValidated) {
+        if (newHandle < 0L) {
+            return false;
+        }
+        if (prevHandle >= 0L && newHandle != prevHandle) {
+            return true;
+        }
+        return !prevValidated && newValidated;
+    }
+
+    /**
+     * Pure reconnect delay rule for {@link #runStreamLoop}:
+     * <ul>
+     *   <li>Clean server EOF (after HTTP 200): fast 1 s reconnect.</li>
+     *   <li>HTTP non-200 (e.g. 429 / 5xx): exponential backoff up to 60 s.</li>
+     *   <li>Network I/O drop while awake/driving: exponential backoff capped at 10 s (vs 30 s parked).</li>
+     * </ul>
+     */
+    static long nextReconnectDelayMs(long currentBackoffMs, boolean cleanEof,
+                                     boolean httpError, boolean activeDrivingOrAwake) {
+        if (cleanEof) {
+            return STREAM_BACKOFF_INITIAL_MS;
+        }
+        long base = currentBackoffMs <= 0L ? STREAM_BACKOFF_INITIAL_MS : currentBackoffMs;
+        if (httpError) {
+            return Math.min(STREAM_BACKOFF_HTTP_MAX_MS, Math.max(STREAM_BACKOFF_INITIAL_MS * 2L, base * 2L));
+        }
+        long cap = activeDrivingOrAwake ? STREAM_BACKOFF_DRIVING_MAX_MS : STREAM_BACKOFF_PARKED_MAX_MS;
+        return Math.min(cap, Math.max(STREAM_BACKOFF_INITIAL_MS, base * 2L));
+    }
+
+    private boolean isDrivingNow() {
+        try {
+            return com.kooo.evcam.camera.ChannelFacts.drivingNow();
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 
@@ -946,14 +1110,24 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 ScreenState.dark(),
                 ScreenState.androidOff(),
                 recordingInDark(app),
-                sentryCode
+                sentryCode,
+                isDrivingNow()
         );
+    }
+
+    /** Backwards-compatible overload defaulting {@code driving = false}. */
+    static boolean shouldListen(boolean ready, boolean exited, boolean parked, boolean screenDark,
+                                boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode) {
+        return shouldListen(ready, exited, parked, screenDark, androidOff, recordingInDark, sentryDecisionCode, false);
     }
 
     /**
      * Pure command-stream eligibility check:
      * <ul>
      *   <li>Owner awake in car ({@code !parked && !screenDark})</li>
+     *   <li>Actively driving ({@code !androidOff && driving}) — keeps Sync, Telemetry, Sunshade,
+     *       and Snapshots reachable even if {@code ScreenState.dark()}/{@code Parked.is()} missed
+     *       human-entry evidence after a background process restart</li>
      *   <li>Dark Sentry dashcam recording active ({@code recordingInDark})</li>
      *   <li>Sentry Mode active/armed ({@code sentryDecisionCode >= 1}) while head unit is awake
      *       ({@code !androidOff}) — keeps telemetry, config sync, warn, and USB recovery working even
@@ -961,15 +1135,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
      * </ul>
      */
     static boolean shouldListen(boolean ready, boolean exited, boolean parked, boolean screenDark,
-                                boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode) {
+                                boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode,
+                                boolean driving) {
         if (!ready || exited) {
             return false;
         }
         boolean awakeInCar = !parked && !screenDark;
+        boolean drivingAwake = !androidOff && driving;
         boolean sentryAwake = !androidOff
                 && sentryDecisionCode != null
                 && sentryDecisionCode >= com.kooo.evcam.telemetry.Sentry.ON;
-        return awakeInCar || recordingInDark || sentryAwake;
+        return awakeInCar || drivingAwake || recordingInDark || sentryAwake;
     }
 
     private static boolean recordingInDark(Context app) {
@@ -980,17 +1156,41 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
     }
 
+    /** Callback used by {@link CarBtBridgeServer} to receive command replies directly over RFCOMM. */
+    interface ReplySink {
+        void onReply(boolean ok, String reqId, String tags, String title,
+                     String message, long cfgVersion, byte[] binary);
+    }
+
+    /** Dispatches a validated command received over the local Classic Bluetooth RFCOMM bridge. */
+    static void dispatchLocalBridgeCommand(CommandSpec spec, byte[] directBinary, ReplySink sink) {
+        if (spec == null || sink == null) {
+            return;
+        }
+        SnapshotCommands inst = instance();
+        inst.main.post(() -> {
+            if (inst.app == null || !inst.canListenNow()) {
+                sink.onReply(false, spec.reqId, "", "Car not ready", "Car command channel inactive", 0L, null);
+                return;
+            }
+            inst.handleCommandOnMain(spec, directBinary, sink);
+        });
+    }
+
     private void refresh() {
         if (!canListenNow()) {
             stopStream();
+            CarBtBridgeServer.stop();
             return;
         }
         AlertStore store = AlertStore.of(app);
         String streamUrl = NtfyRequest.commandStreamUrl(store.server(), store.topic());
         if (streamUrl.isEmpty()) {
             stopStream();
+            CarBtBridgeServer.stop();
             return;
         }
+        CarBtBridgeServer.start(app);
         if (streamThread != null && streamThread.isAlive()) {
             return;
         }
@@ -1022,7 +1222,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private void runStreamLoop(long gen) {
-        long backoffMs = 3_000L;
+        long backoffMs = STREAM_BACKOFF_INITIAL_MS;
         while (gen == streamGeneration && !Thread.currentThread().isInterrupted()) {
             AlertStore store = AlertStore.of(app);
             String url = NtfyRequest.commandStreamUrl(store.server(), store.topic());
@@ -1030,6 +1230,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 break;
             }
             HttpURLConnection conn = null;
+            boolean cleanEof = false;
+            boolean httpError = false;
             try {
                 conn = (HttpURLConnection) new URL(url).openConnection();
                 conn.setRequestMethod("GET");
@@ -1042,7 +1244,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 activeConnection = conn;
                 int code = conn.getResponseCode();
                 if (code == 200) {
-                    backoffMs = 3_000L;
+                    backoffMs = STREAM_BACKOFF_INITIAL_MS;
                     try (BufferedReader reader = new BufferedReader(
                             new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                         String line;
@@ -1053,14 +1255,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                             }
                         }
                     }
+                    cleanEof = true;
                 } else {
-                    backoffMs = Math.min(60_000L, backoffMs * 2);
+                    httpError = true;
                 }
             } catch (IOException | RuntimeException e) {
                 if (gen != streamGeneration) {
                     break;
                 }
-                backoffMs = Math.min(30_000L, backoffMs * 2);
             } finally {
                 if (activeConnection == conn) {
                     activeConnection = null;
@@ -1073,6 +1275,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
             }
             if (gen != streamGeneration) break;
+            boolean activeDrivingOrAwake = (!Parked.is() && !ScreenState.dark()) || isDrivingNow();
+            backoffMs = nextReconnectDelayMs(backoffMs, cleanEof, httpError, activeDrivingOrAwake);
             try {
                 Thread.sleep(backoffMs);
             } catch (InterruptedException ie) {
@@ -1083,11 +1287,22 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private void handleCommandOnMain(CommandSpec spec) {
+        handleCommandOnMain(spec, null, null);
+    }
+
+    private void handleCommandOnMain(CommandSpec spec, byte[] directBinary, ReplySink sink) {
         if (!canListenNow()) {
+            if (sink != null) {
+                sink.onReply(false, spec.reqId, "", "Car not ready", "Car command channel inactive", 0L, null);
+            }
             return;
         }
         if (spec.kind == CommandKind.SUNSHADE_CFG) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, cfgAckTags(spec.reqId, spec.cfgVersion, false),
+                            "Duplicate request", "Command already processed", spec.cfgVersion, null);
+                }
                 return;
             }
             com.kooo.evcam.automation.AutoSunshadeStore.of(app)
@@ -1096,24 +1311,32 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             BlackBox.note("自动遮阳帘：同步手机偏移 rise=" + spec.sunriseOffsetMin
                     + "m set=" + spec.sunsetOffsetMin + "m");
             sendCfgAck(spec.reqId, spec.cfgVersion, true,
-                    "rise=" + spec.sunriseOffsetMin + "m set=" + spec.sunsetOffsetMin + "m");
+                    "rise=" + spec.sunriseOffsetMin + "m set=" + spec.sunsetOffsetMin + "m", sink);
             return;
         }
         if (spec.kind == CommandKind.CAR_CFG) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, cfgAckTags(spec.reqId, spec.cfgVersion, false),
+                            "Duplicate request", "Command already processed", spec.cfgVersion, null);
+                }
                 return;
             }
             long appliedVer = CarConfigStore.of(app).applyRemoteConfig(
                     app, spec.rawPayload, System.currentTimeMillis());
-            BlackBox.note("车机配置：已同步手机配置 v=" + appliedVer);
+            BlackBox.note("车机配置：已同步手机配置 v=" + appliedVer + (sink != null ? " (BT)" : ""));
             com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
             com.kooo.evcam.automation.ValetGuard.configUpdated(app);
             com.kooo.evcam.automation.OfflineAutoSentry.configUpdated(app);
-            sendCfgAck(spec.reqId, appliedVer, true, "v=" + appliedVer);
+            sendCfgAck(spec.reqId, appliedVer, true, "v=" + appliedVer, sink);
             return;
         }
         if (spec.kind == CommandKind.CLIMATE_HANDOFF) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, cfgAckTags(spec.reqId, 0L, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
                 return;
             }
             float tempC = 22.0f;
@@ -1142,25 +1365,33 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (explicitClear) {
                 CarConfigStore.of(app).clearClimateHandoff();
                 BlackBox.note("远程空调接力：收到取消指令，已清除");
-                sendCfgAck(spec.reqId, CarConfigStore.of(app).cfgVersion(), true, "handoff cleared");
+                sendCfgAck(spec.reqId, CarConfigStore.of(app).cfgVersion(), true, "handoff cleared", sink);
             } else {
                 CarConfigStore.of(app).setClimateHandoff(tempC, mode, validUntilSec);
                 BlackBox.note("远程空调接力：收到 " + mode + " " + tempC + "°C，有效至 " + validUntilSec);
                 com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
                 sendCfgAck(spec.reqId, CarConfigStore.of(app).cfgVersion(), true,
-                        String.format(Locale.US, "handoff %.1fC", tempC));
+                        String.format(Locale.US, "handoff %.1fC", tempC), sink);
             }
             return;
         }
         if (spec.kind == CommandKind.STATUS) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, statusReplyTags(spec.reqId),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
                 return;
             }
-            sendLiveStatusReply(spec.reqId);
+            sendLiveStatusReply(spec.reqId, sink);
             return;
         }
         if (spec.kind == CommandKind.SECURE_ALL) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, secureAckTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
                 return;
             }
             boolean armSentry = false;
@@ -1173,65 +1404,85 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
             }
             CarMoves.runRemote(app, "secure_all", CarMoves.secureAll(armSentry),
-                    (res, detail) -> sendSecureAck(spec.reqId, res, detail));
+                    (res, detail) -> sendSecureAck(spec.reqId, res, detail, sink));
             return;
         }
         if (spec.kind == CommandKind.FIND_LIGHTS) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, findAckTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
                 return;
             }
             CarMoves.runRemote(app, "find_lights", CarMoves.findLights(),
-                    (res, detail) -> sendFindAck(spec.reqId, res, detail));
+                    (res, detail) -> sendFindAck(spec.reqId, res, detail, sink));
             return;
         }
         if (spec.kind == CommandKind.WARN) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, warnAckTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
                 return;
             }
-            handleWarnCommand(spec);
+            handleWarnCommand(spec, sink);
             return;
         }
         if (spec.kind == CommandKind.WARN_AUDIO) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, warnAckTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
                 return;
             }
-            handleWarnAudioCommand(spec);
+            handleWarnAudioCommand(spec, directBinary, sink);
             return;
         }
         if (spec.kind == CommandKind.SUNSHADE) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, sunshadeReplyTags(spec, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
                 return;
             }
-            if (Parked.is() || ScreenState.dark()) {
-                sendSunshadeAck(spec, CarMoves.Result.UNAVAILABLE, "car parked/asleep");
+            if ((Parked.is() || ScreenState.dark()) && !isDrivingNow()) {
+                sendSunshadeAck(spec, CarMoves.Result.UNAVAILABLE, "car parked/asleep", sink);
                 return;
             }
             boolean open = "open".equals(spec.sunshadeAction);
             CarMoves.runRemote(app, "sunshade_" + spec.sunshadeAction, CarMoves.sunshade(open),
-                    (res, detail) -> sendSunshadeAck(spec, res, detail));
+                    (res, detail) -> sendSunshadeAck(spec, res, detail, sink));
             return;
         }
         long nowElapsed = SystemClock.elapsedRealtime();
         RateLimiter.Decision decision = rateLimiter.evaluateAndAcquire(spec.reqId, spec.quality, nowElapsed);
         if (decision == RateLimiter.Decision.DUPLICATE) {
+            if (sink != null) {
+                sink.onReply(false, spec.reqId, replyTags(spec, true),
+                        "Duplicate request", "Command already processed", 0L, null);
+            }
             return;
         }
         if (decision != RateLimiter.Decision.ALLOW) {
             BlackBox.note("远程抓拍：拒绝指令 " + spec.kind.wire + "（" + decision + "）");
-            sendErrorReply(spec, reasonTextForRateLimit(decision));
+            sendErrorReply(spec, reasonTextForRateLimit(decision), sink);
             return;
         }
 
         switch (spec.kind) {
             case SNAP:
-                new LiveSnapJob(spec).start();
+                new LiveSnapJob(spec, sink).start();
                 break;
             case ENHANCE: {
                 File cached = captureCache.getIfFresh(nowElapsed);
                 if (cached == null) {
-                    sendErrorReply(spec, "Recent snapshot expired (15 min limit) — take a new snapshot");
+                    sendErrorReply(spec, "Recent snapshot expired (15 min limit) — take a new snapshot", sink);
                 } else {
-                    dispatchEncodeAndSend(spec, cached, "Enhanced snapshot");
+                    dispatchEncodeAndSend(spec, cached, "Enhanced snapshot", sink);
                 }
                 break;
             }
@@ -1240,10 +1491,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 worker.execute(() -> {
                     File found = findEventPhotoOnUsb(photoDir, spec.eventTimeSec);
                     if (found == null) {
-                        sendErrorReplySync(spec, "Original event photo not found on car USB");
+                        sendErrorReplySync(spec, "Original event photo not found on car USB", sink);
                     } else {
                         captureCache.record(found, SystemClock.elapsedRealtime());
-                        encodeAndSendSync(spec, found, "Recovered USB event photo");
+                        encodeAndSendSync(spec, found, "Recovered USB event photo", sink);
                     }
                 });
                 break;
@@ -1263,18 +1514,60 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
     }
 
+    /** Pure diagnostic message explaining why a live snapshot could not capture a surround frame. */
+    static String diagnosePhotoUnavailable(boolean screenDark, boolean recordingInDark, boolean driving,
+                                           boolean isRecording, boolean foregroundServiceRunning,
+                                           boolean hasStorage) {
+        if (!hasStorage) {
+            return "No USB drive available on head unit";
+        }
+        if (screenDark && !recordingInDark && !driving) {
+            return "Camera unavailable — Sentry was armed after sleep; open a door once to resume dark recording";
+        }
+        if (driving && !isRecording && !foregroundServiceRunning) {
+            return "Camera unavailable in background while driving — enable Auto-start recording or open Zeekr Shortcut";
+        }
+        if (driving) {
+            return "Surround camera busy (360° view or reverse cam active) — try again when clear";
+        }
+        return "Surround camera did not produce a photo";
+    }
+
+    private String currentPhotoUnavailableReason() {
+        boolean recording = false;
+        try {
+            recording = CameraKeeper.get(app).isRecording();
+        } catch (RuntimeException ignored) {
+        }
+        boolean fgs = false;
+        try {
+            fgs = com.kooo.evcam.CameraForegroundService.isRunning();
+        } catch (RuntimeException ignored) {
+        }
+        return diagnosePhotoUnavailable(
+                ScreenState.dark(),
+                recordingInDark(app),
+                isDrivingNow(),
+                recording,
+                fgs,
+                true
+        );
+    }
+
     private final class LiveSnapJob implements MultiCameraManager.PhotoCallback {
         private final CommandSpec spec;
+        private final ReplySink sink;
         private final Runnable timeout;
         private File surround;
         private boolean done;
 
-        LiveSnapJob(CommandSpec spec) {
+        LiveSnapJob(CommandSpec spec, ReplySink sink) {
             this.spec = spec;
+            this.sink = sink;
             this.timeout = () -> {
                 if (!done) {
                     done = true;
-                    sendErrorReply(this.spec, "Camera timed out waiting for surround frame");
+                    sendErrorReply(this.spec, "Camera timed out waiting for surround frame", this.sink);
                 }
             };
         }
@@ -1292,10 +1585,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
             } else if (!done) {
                 done = true;
-                String reason = (ScreenState.dark() && !recordingInDark(app))
-                        ? "Camera unavailable — Sentry was armed after sleep; open a door once to resume dark recording"
-                        : "Camera busy or unavailable right now";
-                sendErrorReply(spec, reason);
+                sendErrorReply(spec, currentPhotoUnavailableReason(), sink);
             }
         }
 
@@ -1314,7 +1604,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (done) return;
             done = true;
             main.removeCallbacks(timeout);
-            sendErrorReply(spec, "No USB drive available on head unit");
+            sendErrorReply(spec, diagnosePhotoUnavailable(false, false, false, false, false, false), sink);
         }
 
         private void finish() {
@@ -1322,19 +1612,19 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             done = true;
             main.removeCallbacks(timeout);
             if (surround == null || !surround.exists()) {
-                sendErrorReply(spec, "Surround camera did not produce a photo");
+                sendErrorReply(spec, currentPhotoUnavailableReason(), sink);
                 return;
             }
             captureCache.record(surround, SystemClock.elapsedRealtime());
-            dispatchEncodeAndSend(spec, surround, "Live snapshot");
+            dispatchEncodeAndSend(spec, surround, "Live snapshot", sink);
         }
     }
 
-    private void dispatchEncodeAndSend(CommandSpec spec, File file, String titlePrefix) {
-        worker.execute(() -> encodeAndSendSync(spec, file, titlePrefix));
+    private void dispatchEncodeAndSend(CommandSpec spec, File file, String titlePrefix, ReplySink sink) {
+        worker.execute(() -> encodeAndSendSync(spec, file, titlePrefix, sink));
     }
 
-    private void encodeAndSendSync(CommandSpec spec, File file, String titlePrefix) {
+    private void encodeAndSendSync(CommandSpec spec, File file, String titlePrefix, ReplySink sink) {
         AppConfig cfg = new AppConfig(app);
         byte[] jpeg = encodeSnapshot(
                 file,
@@ -1345,13 +1635,19 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 cfg.getFisheyeProjection()
         );
         if (jpeg == null) {
-            sendErrorReplySync(spec, "Could not encode snapshot within budget");
+            sendErrorReplySync(spec, "Could not encode snapshot within budget", sink);
             return;
         }
-        AlertChannel channel = AlertStore.of(app).channel();
         String title = titlePrefix + " · " + spec.view.wire.toUpperCase(Locale.ROOT);
         String caption = SentryAlerts.shotAt(file) + " · " + PictureBudget.size(jpeg.length)
                 + " [" + spec.quality.wire + "]";
+        if (sink != null) {
+            sink.onReply(true, spec.reqId, replyTags(spec, false), title, caption, 0L, jpeg);
+            BlackBox.note("远程抓拍：" + spec.kind.wire + " (" + spec.view.wire + "/" + spec.quality.wire
+                    + ") -> BT已回传 " + PictureBudget.size(jpeg.length));
+            return;
+        }
+        AlertChannel channel = AlertStore.of(app).channel();
         String fileName = "snap_" + spec.view.wire + "_" + (System.currentTimeMillis() / 1000L) + ".jpg";
         AlertChannel.Result res = channel.sendPhoto(
                 title,
@@ -1365,34 +1661,46 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 + (res.ok ? "已回传 " + PictureBudget.size(jpeg.length) : "失败 " + res.kind));
     }
 
-    private void sendErrorReply(CommandSpec spec, String message) {
-        worker.execute(() -> sendErrorReplySync(spec, message));
+    private void sendErrorReply(CommandSpec spec, String message, ReplySink sink) {
+        worker.execute(() -> sendErrorReplySync(spec, message, sink));
     }
 
-    private void sendErrorReplySync(CommandSpec spec, String message) {
+    private void sendErrorReplySync(CommandSpec spec, String message, ReplySink sink) {
+        if (sink != null) {
+            sink.onReply(false, spec.reqId, replyTags(spec, true), "Snapshot unavailable", message, 0L, null);
+            return;
+        }
         AlertChannel channel = AlertStore.of(app).channel();
         channel.sendText("Snapshot unavailable", message, replyTags(spec, true), NtfyRequest.PRIORITY_DEFAULT);
     }
 
-    private void sendSunshadeAck(CommandSpec spec, CarMoves.Result res, String detail) {
+    private void sendSunshadeAck(CommandSpec spec, CarMoves.Result res, String detail, ReplySink sink) {
         worker.execute(() -> {
             boolean ok = res == CarMoves.Result.DONE;
-            AlertChannel channel = AlertStore.of(app).channel();
             String title = "Sunshade " + spec.sunshadeAction + (ok ? " OK" : " failed");
             String body = res + (detail == null || detail.isEmpty() ? "" : " · " + detail);
+            if (sink != null) {
+                sink.onReply(ok, spec.reqId, sunshadeReplyTags(spec, ok), title, body, 0L, null);
+                return;
+            }
+            AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, sunshadeReplyTags(spec, ok), NtfyRequest.PRIORITY_LOW);
         });
     }
 
-    private void sendCfgAck(String reqId, long cfgVersion, boolean ok, String detail) {
+    private void sendCfgAck(String reqId, long cfgVersion, boolean ok, String detail, ReplySink sink) {
         worker.execute(() -> {
-            AlertChannel channel = AlertStore.of(app).channel();
             String body = detail == null ? "ok" : detail;
+            if (sink != null) {
+                sink.onReply(ok, reqId, cfgAckTags(reqId, cfgVersion, ok), "Car config synced", body, cfgVersion, null);
+                return;
+            }
+            AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText("Car config synced", body, cfgAckTags(reqId, cfgVersion, ok), NtfyRequest.PRIORITY_LOW);
         });
     }
 
-    private void sendLiveStatusReply(String reqId) {
+    private void sendLiveStatusReply(String reqId, ReplySink sink) {
         worker.execute(() -> {
             Readings readings = Telemetry.get().readings();
             CarAccess access = Telemetry.get().carAccess();
@@ -1435,6 +1743,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     nowSec,
                     extra
             );
+            if (sink != null) {
+                sink.onReply(true, reqId, statusReplyTags(reqId), "Live car status", json, cfgStore.cfgVersion(), null);
+                return;
+            }
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText("Live car status", json, statusReplyTags(reqId), NtfyRequest.PRIORITY_LOW);
         });
@@ -1508,6 +1820,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         } catch (Throwable ignored) {
             // ignore
         }
+        extra.btBridge = CarBtBridgeServer.status();
         return extra;
     }
 
@@ -1523,31 +1836,39 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return null;
     }
 
-    private void sendSecureAck(String reqId, CarMoves.Result res, String detail) {
+    private void sendSecureAck(String reqId, CarMoves.Result res, String detail, ReplySink sink) {
         worker.execute(() -> {
             boolean ok = res == CarMoves.Result.DONE;
             String title = ok ? "Car closed & locked" : "Close & secure incomplete";
             String body = detail == null || detail.trim().isEmpty()
                     ? String.valueOf(res)
                     : res + ": " + detail.trim();
+            if (sink != null) {
+                sink.onReply(ok, reqId, secureAckTags(reqId, ok), title, body, 0L, null);
+                return;
+            }
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, secureAckTags(reqId, ok), NtfyRequest.PRIORITY_DEFAULT);
         });
     }
 
-    private void sendFindAck(String reqId, CarMoves.Result res, String detail) {
+    private void sendFindAck(String reqId, CarMoves.Result res, String detail, ReplySink sink) {
         worker.execute(() -> {
             boolean ok = res == CarMoves.Result.DONE;
             String title = ok ? "Lights flashed" : "Light flash unavailable";
             String body = detail == null || detail.trim().isEmpty()
                     ? String.valueOf(res)
                     : res + ": " + detail.trim();
+            if (sink != null) {
+                sink.onReply(ok, reqId, findAckTags(reqId, ok), title, body, 0L, null);
+                return;
+            }
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, findAckTags(reqId, ok), NtfyRequest.PRIORITY_LOW);
         });
     }
 
-    private void handleWarnCommand(CommandSpec spec) {
+    private void handleWarnCommand(CommandSpec spec, ReplySink sink) {
         CarConfigStore cfg = CarConfigStore.of(app);
         String preset = "";
         String lang = cfg.voiceLang();
@@ -1576,10 +1897,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             CarMoves.runRemote(app, "warn_lights", CarMoves.sentryLightDeterrence(), (r, d) -> {});
         }
         com.kooo.evcam.sound.CarVoicePlayer.playPreset(app, target, lang, chime, clip,
-                (ok, detail) -> sendWarnAck(spec.reqId, ok, detail));
+                (ok, detail) -> sendWarnAck(spec.reqId, ok, detail, sink));
     }
 
-    private void handleWarnAudioCommand(CommandSpec spec) {
+    private void handleWarnAudioCommand(CommandSpec spec, byte[] directBinary, ReplySink sink) {
         boolean chime = true;
         boolean lights = false;
         String targetWire = "exterior";
@@ -1596,9 +1917,11 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         final com.kooo.evcam.sound.CarVoicePlayer.Target target =
                 com.kooo.evcam.sound.CarVoicePlayer.Target.fromWire(targetWire);
         worker.execute(() -> {
-            byte[] wav = downloadBoundedAudioWav(spec.attachmentUrl, 512 * 1024);
+            byte[] wav = (directBinary != null && directBinary.length >= 44)
+                    ? directBinary
+                    : downloadBoundedAudioWav(spec.attachmentUrl, 512 * 1024);
             if (wav == null || wav.length < 44) {
-                sendWarnAck(spec.reqId, false, "Could not download valid WAV audio");
+                sendWarnAck(spec.reqId, false, "Could not download valid WAV audio", sink);
                 return;
             }
             if (finalLights) {
@@ -1606,7 +1929,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         CarMoves.sentryLightDeterrence(), (r, d) -> {}));
             }
             com.kooo.evcam.sound.CarVoicePlayer.playCustomWav(app, target, finalChime, wav,
-                    (ok, detail) -> sendWarnAck(spec.reqId, ok, detail));
+                    (ok, detail) -> sendWarnAck(spec.reqId, ok, detail, sink));
         });
     }
 
@@ -1646,10 +1969,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
     }
 
-    private void sendWarnAck(String reqId, boolean ok, String detail) {
+    private void sendWarnAck(String reqId, boolean ok, String detail, ReplySink sink) {
         worker.execute(() -> {
             String title = ok ? "Exterior warning played" : "Warning playback failed";
             String body = detail == null ? "" : detail;
+            if (sink != null) {
+                sink.onReply(ok, reqId, warnAckTags(reqId, ok), title, body, 0L, null);
+                return;
+            }
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, warnAckTags(reqId, ok), NtfyRequest.PRIORITY_LOW);
         });

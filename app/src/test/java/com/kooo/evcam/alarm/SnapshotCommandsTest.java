@@ -345,4 +345,132 @@ public class SnapshotCommandsTest {
         org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(false, false, false, false, false, true, 2));
         org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, true, false, false, false, true, 2));
     }
+
+    @Test
+    public void shouldListenWhileDrivingEvenWhenScreenDarkAndParkedStuckTrue() {
+        // Driving in D after background restart where ScreenState.dark()/Parked.is() missed entry evidence -> MUST listen!
+        assertTrue(SnapshotCommands.shouldListen(true, false, true, true, false, false, 0, true));
+        // Still never listens when Android is sleeping, user exited, or ntfy not ready
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, false, true, true, true, false, 0, true));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, true, false, false, false, false, 0, true));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(false, false, false, false, false, false, 0, true));
+    }
+
+    @Test
+    public void networkChangeReconnectsOnHandoffOrValidationWithoutChurn() {
+        // Wi-Fi (handle 10) -> LTE (handle 20) handoff -> reconnect immediately
+        assertTrue(SnapshotCommands.shouldReconnectOnNetworkChange(10L, true, 20L, true));
+        // Exiting underground garage (same handle 20 becomes validated) -> reconnect immediately
+        assertTrue(SnapshotCommands.shouldReconnectOnNetworkChange(20L, false, 20L, true));
+        // First validated network observed after offline start (-1 -> 20 validated) -> reconnect
+        assertTrue(SnapshotCommands.shouldReconnectOnNetworkChange(-1L, false, 20L, true));
+        // Routine RSSI/link-speed update on same validated network -> NO churn!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReconnectOnNetworkChange(20L, true, 20L, true));
+        // Unvalidated network drop -> don't churn
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReconnectOnNetworkChange(20L, true, 20L, false));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReconnectOnNetworkChange(20L, true, -1L, true));
+    }
+
+    @Test
+    public void reconnectDelayUsesFastDrivingCapAndRespectsHttpBackoff() {
+        // Clean server EOF -> fast 1 s reconnect
+        assertEquals(SnapshotCommands.STREAM_BACKOFF_INITIAL_MS,
+                SnapshotCommands.nextReconnectDelayMs(8_000L, true, false, true));
+        // Driving I/O drop caps at 10 s (1s -> 2s -> 4s -> 8s -> 10s)
+        assertEquals(2_000L, SnapshotCommands.nextReconnectDelayMs(1_000L, false, false, true));
+        assertEquals(10_000L, SnapshotCommands.nextReconnectDelayMs(8_000L, false, false, true));
+        // Parked I/O drop caps at 30 s
+        assertEquals(16_000L, SnapshotCommands.nextReconnectDelayMs(8_000L, false, false, false));
+        assertEquals(30_000L, SnapshotCommands.nextReconnectDelayMs(24_000L, false, false, false));
+        // HTTP 429/5xx backs off up to 60 s even while driving
+        assertEquals(60_000L, SnapshotCommands.nextReconnectDelayMs(40_000L, false, true, true));
+    }
+
+    @Test
+    public void photoUnavailableDiagnosticsDistinguishDrivingAndPostSleepCauses() {
+        assertTrue(SnapshotCommands.diagnosePhotoUnavailable(false, false, true, false, false, false)
+                .contains("No USB drive"));
+        assertTrue(SnapshotCommands.diagnosePhotoUnavailable(true, false, false, false, false, true)
+                .contains("Sentry was armed after sleep"));
+        assertTrue(SnapshotCommands.diagnosePhotoUnavailable(false, false, true, false, false, true)
+                .contains("background while driving"));
+        assertTrue(SnapshotCommands.diagnosePhotoUnavailable(false, false, true, true, true, true)
+                .contains("360°"));
+    }
+
+    @Test
+    public void btWakeReceiverOnlyWakesOnAclConnectedWhenReadyAndNotExited() {
+        assertTrue(CarBtWakeReceiver.shouldWakeOnBluetoothConnect(
+                android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED, false, true));
+        org.junit.Assert.assertFalse(CarBtWakeReceiver.shouldWakeOnBluetoothConnect(
+                android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED, false, true));
+        org.junit.Assert.assertFalse(CarBtWakeReceiver.shouldWakeOnBluetoothConnect(
+                android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED, true, true));
+        org.junit.Assert.assertFalse(CarBtWakeReceiver.shouldWakeOnBluetoothConnect(
+                android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED, false, false));
+    }
+
+    @Test
+    public void btBridgeAuthTokenAndVerificationMatchContract() {
+        String token = CarBtBridgeServer.computeAuthToken(TOPIC);
+        assertEquals(32, token.length());
+        assertTrue(CarBtBridgeServer.verifyAuthToken(TOPIC, token));
+        assertTrue(CarBtBridgeServer.verifyAuthToken(TOPIC, token.toUpperCase(Locale.ROOT)));
+        org.junit.Assert.assertFalse(CarBtBridgeServer.verifyAuthToken(TOPIC, "deadbeef"));
+        org.junit.Assert.assertFalse(CarBtBridgeServer.verifyAuthToken(TOPIC + "x", token));
+        org.junit.Assert.assertFalse(CarBtBridgeServer.verifyAuthToken("short", token));
+        org.junit.Assert.assertFalse(CarBtBridgeServer.verifyAuthToken(TOPIC, null));
+    }
+
+    @Test
+    public void btBridgeFramingRoundTripsJsonAndBinaryAndRejectsOversize() throws Exception {
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        byte[] jpegLike = new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x01, 0x02, 0x03};
+        String payload = "{\"ok\":true,\"reqId\":\"bt_1\",\"transport\":\"bt\"}";
+        CarBtBridgeServer.writeFrame(baos, payload, jpegLike);
+
+        CarBtBridgeServer.Frame decoded = CarBtBridgeServer.readFrame(
+                new java.io.ByteArrayInputStream(baos.toByteArray()),
+                CarBtBridgeServer.MAX_RESP_BIN_BYTES
+        );
+        assertEquals(payload, decoded.json);
+        org.junit.Assert.assertArrayEquals(jpegLike, decoded.binary);
+
+        // Text-only frame (null binary)
+        java.io.ByteArrayOutputStream textOnly = new java.io.ByteArrayOutputStream();
+        CarBtBridgeServer.writeFrame(textOnly, "{\"cmd\":\"status\"}", null);
+        CarBtBridgeServer.Frame decodedText = CarBtBridgeServer.readFrame(
+                new java.io.ByteArrayInputStream(textOnly.toByteArray()),
+                CarBtBridgeServer.MAX_REQ_BIN_BYTES
+        );
+        assertEquals("{\"cmd\":\"status\"}", decodedText.json);
+        assertEquals(0, decodedText.binary.length);
+
+        // Oversize binary rejected
+        boolean threw = false;
+        try {
+            CarBtBridgeServer.readFrame(new java.io.ByteArrayInputStream(baos.toByteArray()), 2);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+        assertTrue(threw);
+    }
+
+    @Test
+    public void directBtJsonAllowsWarnAudioWithBinaryAndSerializesBtBridgeStatus() {
+        long now = 1_733_000_100L;
+        String warnJson = "{\"cmd\":\"warn_audio\",\"reqId\":\"wa_1\",\"ts\":1733000095,\"chime\":true}";
+        // Without attachment URL and without direct binary -> rejected
+        assertNull(SnapshotCommands.CommandSpec.parseDirectJson(warnJson, now, false));
+        // With direct binary over BT RFCOMM -> accepted
+        SnapshotCommands.CommandSpec spec = SnapshotCommands.CommandSpec.parseDirectJson(warnJson, now, true);
+        assertNotNull(spec);
+        assertEquals(SnapshotCommands.CommandKind.WARN_AUDIO, spec.kind);
+        assertEquals("wa_1", spec.reqId);
+
+        SnapshotCommands.ExtraTelemetry extra = new SnapshotCommands.ExtraTelemetry();
+        extra.btBridge = "listening";
+        String statusJson = SnapshotCommands.buildLiveStatusJson(null, null, null, null, false, 7L, now, extra);
+        assertTrue(statusJson.contains("\"btBridge\":\"listening\""));
+    }
 }

@@ -21,6 +21,7 @@
         tools:ignore="ScopedStorage" />
     <!-- 网络权限：检查更新访问 GitHub；「发送到手机」在局域网里临时提供一个文件 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- 检查更新：下载回来的 APK 要交给系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -185,6 +186,15 @@
         <receiver
             android:name=".button.ScanReceiver"
             android:exported="false" />
+
+        <!-- Fork: wake ntfy command stream immediately when phone connects over Bluetooth after deep sleep -->
+        <receiver
+            android:name=".alarm.CarBtWakeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>
