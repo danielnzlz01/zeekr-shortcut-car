@@ -17,6 +17,7 @@ Nothing yet.
 - Instant network-change recovery (`SnapshotCommands`): added `ConnectivityManager.NetworkCallback` (`ACCESS_NETWORK_STATE`) to immediately tear down half-open zombie TCP sockets on Wi-Fi → LTE handoffs, tunnels, or garage exits, lowered stream read timeout from 75 s to 55 s, and tightened awake/driving reconnect backoff to 1–10 s.
 - Driving snapshot diagnostics (`SnapshotCommands`): report clear reasons when a live snapshot cannot capture while driving (background Android 12 camera restriction vs busy 360°/reverse camera vs missing USB drive).
 - Bluetooth wake receiver (`CarBtWakeReceiver`): wake the head-unit process and reconcile `ScreenState` / `SnapshotCommands` immediately on `BluetoothDevice.ACTION_ACL_CONNECTED` instead of waiting up to 15 min for `KeepAliveWorker`.
+- Local Bluetooth RFCOMM bridge (`CarBtBridgeServer` / `SnapshotCommands`): optional local-first encrypted Classic BT SPP listener with topic-derived SHA-256 auth and binary payload framing (snapshots & `warn_audio` WAV), graceful `ntfy`-only fallback if unsupported by the head-unit container, and `btBridge` status reported in live telemetry JSON.
 
 ## [4.25.5.7-alpha] - 2026-12-03
 

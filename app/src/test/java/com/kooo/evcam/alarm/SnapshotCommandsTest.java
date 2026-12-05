@@ -409,4 +409,68 @@ public class SnapshotCommandsTest {
         org.junit.Assert.assertFalse(CarBtWakeReceiver.shouldWakeOnBluetoothConnect(
                 android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED, false, false));
     }
+
+    @Test
+    public void btBridgeAuthTokenAndVerificationMatchContract() {
+        String token = CarBtBridgeServer.computeAuthToken(TOPIC);
+        assertEquals(32, token.length());
+        assertTrue(CarBtBridgeServer.verifyAuthToken(TOPIC, token));
+        assertTrue(CarBtBridgeServer.verifyAuthToken(TOPIC, token.toUpperCase(Locale.ROOT)));
+        org.junit.Assert.assertFalse(CarBtBridgeServer.verifyAuthToken(TOPIC, "deadbeef"));
+        org.junit.Assert.assertFalse(CarBtBridgeServer.verifyAuthToken(TOPIC + "x", token));
+        org.junit.Assert.assertFalse(CarBtBridgeServer.verifyAuthToken("short", token));
+        org.junit.Assert.assertFalse(CarBtBridgeServer.verifyAuthToken(TOPIC, null));
+    }
+
+    @Test
+    public void btBridgeFramingRoundTripsJsonAndBinaryAndRejectsOversize() throws Exception {
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        byte[] jpegLike = new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x01, 0x02, 0x03};
+        String payload = "{\"ok\":true,\"reqId\":\"bt_1\",\"transport\":\"bt\"}";
+        CarBtBridgeServer.writeFrame(baos, payload, jpegLike);
+
+        CarBtBridgeServer.Frame decoded = CarBtBridgeServer.readFrame(
+                new java.io.ByteArrayInputStream(baos.toByteArray()),
+                CarBtBridgeServer.MAX_RESP_BIN_BYTES
+        );
+        assertEquals(payload, decoded.json);
+        org.junit.Assert.assertArrayEquals(jpegLike, decoded.binary);
+
+        // Text-only frame (null binary)
+        java.io.ByteArrayOutputStream textOnly = new java.io.ByteArrayOutputStream();
+        CarBtBridgeServer.writeFrame(textOnly, "{\"cmd\":\"status\"}", null);
+        CarBtBridgeServer.Frame decodedText = CarBtBridgeServer.readFrame(
+                new java.io.ByteArrayInputStream(textOnly.toByteArray()),
+                CarBtBridgeServer.MAX_REQ_BIN_BYTES
+        );
+        assertEquals("{\"cmd\":\"status\"}", decodedText.json);
+        assertEquals(0, decodedText.binary.length);
+
+        // Oversize binary rejected
+        boolean threw = false;
+        try {
+            CarBtBridgeServer.readFrame(new java.io.ByteArrayInputStream(baos.toByteArray()), 2);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+        assertTrue(threw);
+    }
+
+    @Test
+    public void directBtJsonAllowsWarnAudioWithBinaryAndSerializesBtBridgeStatus() {
+        long now = 1_733_000_100L;
+        String warnJson = "{\"cmd\":\"warn_audio\",\"reqId\":\"wa_1\",\"ts\":1733000095,\"chime\":true}";
+        // Without attachment URL and without direct binary -> rejected
+        assertNull(SnapshotCommands.CommandSpec.parseDirectJson(warnJson, now, false));
+        // With direct binary over BT RFCOMM -> accepted
+        SnapshotCommands.CommandSpec spec = SnapshotCommands.CommandSpec.parseDirectJson(warnJson, now, true);
+        assertNotNull(spec);
+        assertEquals(SnapshotCommands.CommandKind.WARN_AUDIO, spec.kind);
+        assertEquals("wa_1", spec.reqId);
+
+        SnapshotCommands.ExtraTelemetry extra = new SnapshotCommands.ExtraTelemetry();
+        extra.btBridge = "listening";
+        String statusJson = SnapshotCommands.buildLiveStatusJson(null, null, null, null, false, 7L, now, extra);
+        assertTrue(statusJson.contains("\"btBridge\":\"listening\""));
+    }
 }
