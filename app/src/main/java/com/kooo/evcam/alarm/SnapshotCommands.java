@@ -187,7 +187,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         TEST_DETER("test_deter"),
         CAR_ACTION("car_action"),
         USB_LIST("usb_list"),
-        USB_PHOTO("usb_photo");
+        USB_PHOTO("usb_photo"),
+        SYNC_LOGS("sync_logs");
 
         public final String wire;
 
@@ -215,6 +216,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "car_action": return CAR_ACTION;
                 case "usb_list": return USB_LIST;
                 case "usb_photo": return USB_PHOTO;
+                case "sync_logs": return SYNC_LOGS;
                 default: return null;
             }
         }
@@ -317,7 +319,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 } else if (kind == CommandKind.SUNSHADE || kind == CommandKind.SECURE_ALL
                         || kind == CommandKind.FIND_LIGHTS || kind == CommandKind.WARN
                         || kind == CommandKind.WARN_AUDIO || kind == CommandKind.TEST_DETER
-                        || kind == CommandKind.CAR_ACTION) {
+                        || kind == CommandKind.CAR_ACTION || kind == CommandKind.SYNC_LOGS) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
                 } else if (kind == CommandKind.STATUS || kind == CommandKind.USB_LIST
                         || kind == CommandKind.USB_PHOTO) {
@@ -715,6 +717,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     public static String usbPhotoReplyTags(String reqId, boolean ok) {
         return NtfyRequest.TAGS_USB_PHOTO + ",req_" + reqId + (ok ? ",ok" : ",error");
+    }
+
+    public static String logsSyncReplyTags(String reqId, boolean ok) {
+        return NtfyRequest.TAGS_LOGS_SYNC + ",req_" + reqId + (ok ? ",ok" : ",error");
     }
 
     /**
@@ -1673,6 +1679,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             handleUsbPhotoCommand(spec, sink);
             return;
         }
+        if (spec.kind == CommandKind.SYNC_LOGS) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, logsSyncReplyTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            handleSyncLogsCommand(spec, sink);
+            return;
+        }
         if (spec.kind == CommandKind.SUNSHADE) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
                 if (sink != null) {
@@ -2428,6 +2445,42 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             AlertChannel.Result res = AlertStore.of(app).channel().sendPhoto(
                     title, caption, jpeg, safeName, tags, NtfyRequest.PRIORITY_LOW);
             BlackBox.note("U盘照片浏览：" + safeName + " -> ntfy=" + res.ok);
+        });
+    }
+
+    private void handleSyncLogsCommand(CommandSpec spec, ReplySink sink) {
+        long sinceTripId = 0L;
+        long sinceChargeId = 0L;
+        int limit = 25;
+        if (spec.rawPayload != null) {
+            try {
+                if (spec.rawPayload.has("sinceTripId") && spec.rawPayload.get("sinceTripId").isJsonPrimitive()) {
+                    sinceTripId = Math.max(0L, spec.rawPayload.get("sinceTripId").getAsLong());
+                }
+                if (spec.rawPayload.has("sinceChargeId") && spec.rawPayload.get("sinceChargeId").isJsonPrimitive()) {
+                    sinceChargeId = Math.max(0L, spec.rawPayload.get("sinceChargeId").getAsLong());
+                }
+                if (spec.rawPayload.has("limit") && spec.rawPayload.get("limit").isJsonPrimitive()) {
+                    limit = spec.rawPayload.get("limit").getAsInt();
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        final long fTrip = sinceTripId;
+        final long fCharge = sinceChargeId;
+        final int fLimit = Math.max(1, Math.min(40, limit));
+        worker.execute(() -> {
+            String json = com.kooo.evcam.automation.TripChargeRecorder.buildSyncJson(
+                    app, fTrip, fCharge, fLimit);
+            String tags = logsSyncReplyTags(spec.reqId, true);
+            if (sink != null) {
+                sink.onReply(true, spec.reqId, tags, "Trip & Charge logs", json, 0L, null);
+                BlackBox.note("行程充电同步：BT回传 sinceT=" + fTrip + " sinceC=" + fCharge);
+                return;
+            }
+            AlertChannel channel = AlertStore.of(app).channel();
+            AlertChannel.Result res = channel.sendText("Trip & Charge logs", json, tags, NtfyRequest.PRIORITY_LOW);
+            BlackBox.note("行程充电同步：ntfy=" + res.ok + " sinceT=" + fTrip + " sinceC=" + fCharge);
         });
     }
 

@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.13-alpha] - 2026-12-06
+
+- Offline Trip & Charging Recorder (`TripChargeRecorder`): locally records trips (odometer distance, ΔSoC, range, avg/max speed, regen ratio from `POWER_FLOW`, ambient temp, start/end Trusted Area) and charging sessions (start/end SoC, duration, peak HV battery temp, Home/Public Trusted Area label) with zero cellular dependency in a 100-entry ring buffer.
+- Incremental Logs Sync (`SnapshotCommands`): added `cmd: "sync_logs"` supporting both fast Classic BT RFCOMM and `ntfy` fallback (`car,logs,sync` silent reply) with cursor-based incremental sync (`sinceTripId`, `sinceChargeId`).
+
 ## [4.25.5.12-alpha] - 2026-12-06
 
 - Quick Car Actions (`SnapshotCommands` / `CarMoves`): added `cmd: "car_action"` over BT RFCOMM and `ntfy` for instant local ECARX controls (`camp_toggle`, `theater_toggle`, `mirror_fold`, `charge_port`, `close_doors`, `defrost_front`, `defrost_rear`, `massage_driver`, `massage_passenger`, `smart_comfort`, `recirc_toggle`) with silent `car,action,ack` confirmations.

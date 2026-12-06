@@ -70,6 +70,7 @@ public class ZeekrShortcutApp extends Application {
         com.kooo.evcam.automation.AirRecircKeeper.install(this);
         com.kooo.evcam.automation.ValetGuard.install(this);
         com.kooo.evcam.automation.OfflineAutoSentry.install(this);
+        com.kooo.evcam.automation.TripChargeRecorder.install(this);
         // 相机管家（要相机做什么都向它请求）在这里起来：「这一趟」的录像选择从盘上读回来（规格 §2.5：进程被杀又拉回来时还在）；
         // 车机真正开机是新的一趟
         com.kooo.evcam.camera.CameraKeeper keeper = com.kooo.evcam.camera.CameraKeeper.get(this);

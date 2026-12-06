@@ -90,6 +90,9 @@ public final class NtfyRequest {
     /** 车机 U 盘历史哨兵原图（usb_photo）回复标签。 */
     public static final String TAGS_USB_PHOTO = "car,usb,photo";
 
+    /** 车机离线行程与充电日志（sync_logs）增量同步回复标签。 */
+    public static final String TAGS_LOGS_SYNC = "car,logs,sync";
+
     /** 命令副通道后缀（{@code TOPIC-cmd}）。 */
     public static final String COMMAND_SUFFIX = "-cmd";
 

@@ -614,6 +614,12 @@ public class SnapshotCommandsTest {
         assertNotNull(SnapshotCommands.resolveUsbPhotoFile(dir, "newer.jpg"));
         assertNull(SnapshotCommands.resolveUsbPhotoFile(dir, "../newer.jpg"));
         assertNull(SnapshotCommands.resolveUsbPhotoFile(dir, "ignore.txt"));
+
+        String syncLogsJson = "{\"cmd\":\"sync_logs\",\"reqId\":\"sl_1\",\"sinceTripId\":5,\"sinceChargeId\":2,\"ts\":1733000095}";
+        SnapshotCommands.CommandSpec syncSpec = SnapshotCommands.CommandSpec.parseDirectJson(syncLogsJson, now, false);
+        assertNotNull(syncSpec);
+        assertEquals(SnapshotCommands.CommandKind.SYNC_LOGS, syncSpec.kind);
+        assertEquals("car,logs,sync,req_sl_1,ok", SnapshotCommands.logsSyncReplyTags("sl_1", true));
     }
 
     private static byte[] buildMinimalValidWav(int samples) {
