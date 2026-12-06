@@ -533,6 +533,33 @@ public class SnapshotCommandsTest {
         org.junit.Assert.assertFalse(SnapshotCommands.canRunSunshadeCommand(true, true, true, false, false, 2));
     }
 
+    @Test
+    public void liveStatusDecodesIgnitionCodeAndCirculationMode() {
+        com.kooo.evcam.telemetry.CarAccess fakeAccess = new com.kooo.evcam.telemetry.CarAccess() {
+            @Override public Integer read(int id) {
+                return id == com.kooo.evcam.telemetry.Signal.IGNITION.id
+                        ? com.kooo.evcam.telemetry.Signal.IGNITION_DRIVING
+                        : null;
+            }
+            @Override public Integer read(int id, int zone) { return null; }
+            @Override public Float sensor(int type) { return null; }
+            @Override public Integer sensorEvent(int type) { return null; }
+            @Override public boolean write(int id, int value) { return false; }
+            @Override public boolean write(int id, int zone, int value) { return false; }
+            @Override public Float readFloat(int id, int zone) { return null; }
+            @Override public boolean writeFloat(int id, int zone, float value) { return false; }
+            @Override public String status(int id, int zone) { return null; }
+            @Override public Integer config(int id) { return null; }
+        };
+        SnapshotCommands.ExtraTelemetry extra = new SnapshotCommands.ExtraTelemetry();
+        extra.circ = com.kooo.evcam.button.CarMoves.CIRCULATION_INNER;
+        String json = SnapshotCommands.buildLiveStatusJson(
+                null, fakeAccess, null, null, false, 7L, 1_733_000_000L, extra);
+        com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+        assertEquals("DRIVING", obj.get("ign").getAsString());
+        assertEquals(1, obj.get("circ").getAsInt());
+    }
+
     private static byte[] buildMinimalValidWav(int samples) {
         int dataBytes = samples * 2;
         java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);

@@ -171,6 +171,8 @@ public final class ButtonAction {
                 CarMoves.saving(CarMoves.massage(CarNames.PASSENGER))));
         all.add(car("seat_restore", Group.SEATS, R.string.smart_button_action_seat_restore,
                 CarMoves.standstill(CarMoves.saving(CarMoves.write("ISeat", "SETTING_FUNC_SEAT_RESTORE_DFTAG", CarNames.ALL, 1)))));
+        all.add(car("smart_comfort_now", Group.SEATS, R.string.smart_button_action_smart_comfort_now,
+                CarMoves.saving(CarMoves.smartComfortNow())));
 
         // 空调
         all.add(car("climate_power", Group.CLIMATE, R.string.smart_button_action_ac,
