@@ -83,12 +83,24 @@ public final class CarConfigStore {
     private static final String KEY_CFG_VERSION = "cfg_version";
     private static final String KEY_SYNCED_AT_MS = "synced_at_ms";
 
-    // Smart Ready-to-Drive
+    // Smart Ready-to-Drive & Cabin Comfort
     private static final String KEY_COMFORT_DEFAULT = "rtd_comfort_default";
     private static final String KEY_CLIMATE_HANDOFF_ENABLED = "rtd_climate_handoff_enabled";
     private static final String KEY_HANDOFF_TEMP_C = "rtd_handoff_temp_c";
     private static final String KEY_HANDOFF_MODE = "rtd_handoff_mode";
     private static final String KEY_HANDOFF_VALID_UNTIL_SEC = "rtd_handoff_valid_until_sec";
+    private static final String KEY_KEEP_RECIRC_AC_OFF = "rtd_keep_recirc_ac_off";
+    private static final String KEY_AUTO_SEAT_VENT = "rtd_auto_seat_vent";
+    private static final String KEY_AUTO_SEAT_VENT_MIN_C = "rtd_auto_seat_vent_min_c";
+    private static final String KEY_AUTO_SEAT_HEAT = "rtd_auto_seat_heat";
+    private static final String KEY_AUTO_SEAT_HEAT_MAX_C = "rtd_auto_seat_heat_max_c";
+    private static final String KEY_AUTO_STEER_HEAT = "rtd_auto_steer_heat";
+    private static final String KEY_AUTO_DRIVER_MASSAGE = "rtd_auto_driver_massage";
+    private static final String KEY_AUTO_MASSAGE_DELAY_MIN = "rtd_auto_massage_delay_min";
+
+    public static final int DEFAULT_SEAT_VENT_MIN_C = 25;
+    public static final int DEFAULT_SEAT_HEAT_MAX_C = 14;
+    public static final int DEFAULT_MASSAGE_DELAY_MIN = 20;
 
     // Sentry Auto-Deterrence (legacy flat keys + per-tier profiles)
     private static final String KEY_DETER_ON_ALARM = "deter_on_alarm";
@@ -165,6 +177,38 @@ public final class CarConfigStore {
 
     public boolean preserveSmartClimateHandoff() {
         return prefs.getBoolean(KEY_CLIMATE_HANDOFF_ENABLED, true);
+    }
+
+    public boolean keepRecircOnAcOff() {
+        return prefs.getBoolean(KEY_KEEP_RECIRC_AC_OFF, false);
+    }
+
+    public boolean autoSeatVentEnabled() {
+        return prefs.getBoolean(KEY_AUTO_SEAT_VENT, false);
+    }
+
+    public int autoSeatVentMinC() {
+        return clampInt(prefs.getInt(KEY_AUTO_SEAT_VENT_MIN_C, DEFAULT_SEAT_VENT_MIN_C), 18, 35);
+    }
+
+    public boolean autoSeatHeatEnabled() {
+        return prefs.getBoolean(KEY_AUTO_SEAT_HEAT, false);
+    }
+
+    public int autoSeatHeatMaxC() {
+        return clampInt(prefs.getInt(KEY_AUTO_SEAT_HEAT_MAX_C, DEFAULT_SEAT_HEAT_MAX_C), 0, 22);
+    }
+
+    public boolean autoSteerHeatEnabled() {
+        return prefs.getBoolean(KEY_AUTO_STEER_HEAT, false);
+    }
+
+    public boolean autoDriverMassageEnabled() {
+        return prefs.getBoolean(KEY_AUTO_DRIVER_MASSAGE, false);
+    }
+
+    public int autoMassageDelayMin() {
+        return clampInt(prefs.getInt(KEY_AUTO_MASSAGE_DELAY_MIN, DEFAULT_MASSAGE_DELAY_MIN), 0, 60);
     }
 
     public float handoffTempC() {
@@ -549,13 +593,29 @@ public final class CarConfigStore {
             AutoSunshade.settingsChanged(context);
         }
 
-        // Smart Ready-to-Drive
+        // Smart Ready-to-Drive & Cabin Comfort
         JsonObject rtd = optObj(payload, "readyToDrive");
         if (rtd != null) {
             Boolean comfort = optBool(rtd, "defaultComfortOnConnect");
             if (comfort != null) ed.putBoolean(KEY_COMFORT_DEFAULT, comfort);
             Boolean preserve = optBool(rtd, "preserveSmartClimateHandoff");
             if (preserve != null) ed.putBoolean(KEY_CLIMATE_HANDOFF_ENABLED, preserve);
+            Boolean keepRecirc = optBool(rtd, "keepRecircOnAcOff");
+            if (keepRecirc != null) ed.putBoolean(KEY_KEEP_RECIRC_AC_OFF, keepRecirc);
+            Boolean seatVent = optBool(rtd, "autoSeatVentEnabled");
+            if (seatVent != null) ed.putBoolean(KEY_AUTO_SEAT_VENT, seatVent);
+            Integer seatVentMin = optIntObj(rtd, "autoSeatVentMinC");
+            if (seatVentMin != null) ed.putInt(KEY_AUTO_SEAT_VENT_MIN_C, clampInt(seatVentMin, 18, 35));
+            Boolean seatHeat = optBool(rtd, "autoSeatHeatEnabled");
+            if (seatHeat != null) ed.putBoolean(KEY_AUTO_SEAT_HEAT, seatHeat);
+            Integer seatHeatMax = optIntObj(rtd, "autoSeatHeatMaxC");
+            if (seatHeatMax != null) ed.putInt(KEY_AUTO_SEAT_HEAT_MAX_C, clampInt(seatHeatMax, 0, 22));
+            Boolean steerHeat = optBool(rtd, "autoSteerHeatEnabled");
+            if (steerHeat != null) ed.putBoolean(KEY_AUTO_STEER_HEAT, steerHeat);
+            Boolean drvMassage = optBool(rtd, "autoDriverMassageEnabled");
+            if (drvMassage != null) ed.putBoolean(KEY_AUTO_DRIVER_MASSAGE, drvMassage);
+            Integer massageDelay = optIntObj(rtd, "autoMassageDelayMin");
+            if (massageDelay != null) ed.putInt(KEY_AUTO_MASSAGE_DELAY_MIN, clampInt(massageDelay, 0, 60));
         }
 
         // Sentry Auto-Deterrence

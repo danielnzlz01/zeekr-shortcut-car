@@ -1653,6 +1653,197 @@ public final class CarMoves {
     }
 
     /**
+     * Reads front HVAC power ({@link Target#FRONT_CLIMATE}) and air circulation mode
+     * ({@link Target#CIRCULATION}) in a single {@code SmartButtonCar} worker hop for
+     * {@code AirRecircKeeper}.
+     */
+    public static void readHvacRecircState(Context app,
+                                           java.util.function.BiConsumer<Boolean, Integer> seen) {
+        Handler h = handler();
+        Handler back = main;
+        h.post(() -> {
+            CarAccess access = Telemetry.get().carAccess();
+            Boolean acOn = null;
+            Integer circ = null;
+            if (access != null && !UserExit.isExited(app)) {
+                try {
+                    Car car = new Car(access, SYSTEM_NAMES, SystemClock::sleep, null, null);
+                    Integer pwr = value(car, Target.FRONT_CLIMATE);
+                    if (pwr != null) {
+                        acOn = (pwr == 1);
+                    }
+                    circ = value(car, Target.CIRCULATION);
+                } catch (RuntimeException ignored) {
+                    acOn = null;
+                    circ = null;
+                }
+            }
+            Boolean outAc = acOn;
+            Integer outCirc = circ;
+            back.post(() -> seen.accept(outAc, outCirc));
+        });
+    }
+
+    /**
+     * Restores inner air recirculation ({@link #CIRCULATION_INNER}) once after front A/C turns off,
+     * preserving the Front Defrost safety guard built into {@link #set(Car, Target, int, Integer)}.
+     */
+    public static Job setCirculationInner() {
+        return c -> {
+            Integer cur = value(c, Target.CIRCULATION);
+            if (cur != null && cur == CIRCULATION_INNER) {
+                c.note("already inner");
+                return Result.DONE;
+            }
+            return set(c, Target.CIRCULATION, CIRCULATION_INNER, cur);
+        };
+    }
+
+    /**
+     * Applies Smart Seat & Cabin Comfort levels (1..3) without fighting seats that are already active.
+     * Respects Super Power Saving mode via {@link #saving(Job)}.
+     */
+    public static Job smartComfortSeats(int driverVent, int passVent,
+                                        int driverHeat, int passHeat,
+                                        int rearLeftHeat, int rearRightHeat,
+                                        int steerHeat) {
+        return saving(c -> {
+            boolean anyAttempt = false;
+            boolean anySuccess = false;
+            if (driverVent > 0 || passVent > 0) {
+                Integer ventId = c.function("HVAC_FUNC_SEAT_VENTILATION", "IHvac");
+                if (ventId != null) {
+                    if (driverVent > 0) {
+                        anyAttempt = true;
+                        anySuccess |= setLevelIfOff(c, ventId, c.zone(CarNames.DRIVER), driverVent);
+                    }
+                    if (passVent > 0) {
+                        anyAttempt = true;
+                        anySuccess |= setLevelIfOff(c, ventId, c.zone(CarNames.PASSENGER), passVent);
+                    }
+                }
+            }
+            if (driverHeat > 0 || passHeat > 0 || rearLeftHeat > 0 || rearRightHeat > 0) {
+                Integer heatId = c.function("HVAC_FUNC_SEAT_HEATING", "IHvac");
+                if (heatId != null) {
+                    if (driverHeat > 0) {
+                        anyAttempt = true;
+                        anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.DRIVER), driverHeat);
+                    }
+                    if (passHeat > 0) {
+                        anyAttempt = true;
+                        anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.PASSENGER), passHeat);
+                    }
+                    if (rearLeftHeat > 0) {
+                        anyAttempt = true;
+                        anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.ROW_2_LEFT), rearLeftHeat);
+                    }
+                    if (rearRightHeat > 0) {
+                        anyAttempt = true;
+                        anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.ROW_2_RIGHT), rearRightHeat);
+                    }
+                }
+            }
+            if (steerHeat > 0) {
+                Integer steerId = c.function("HVAC_FUNC_STEERING_WHEEL_HEAT", "IHvac");
+                if (steerId != null) {
+                    anyAttempt = true;
+                    anySuccess |= setLevelIfOff(c, steerId, c.zone(CarNames.ALL), steerHeat);
+                }
+            }
+            if (!anyAttempt) {
+                return Result.NO_CHANGE;
+            }
+            return anySuccess ? Result.DONE : Result.UNAVAILABLE;
+        });
+    }
+
+    private static boolean setLevelIfOff(Car c, int funcId, int zone, int level) {
+        int clamped = Math.max(1, Math.min(3, level));
+        Integer cur = c.read(funcId, zone);
+        if (cur != null && cur != 0 && cur >= funcId + 1 && cur <= funcId + 3) {
+            c.note("already level " + (cur - funcId));
+            return true;
+        }
+        Result res = c.set(funcId, zone, funcId + clamped);
+        return res == Result.DONE;
+    }
+
+    /**
+     * Starts driver seat massage at the requested level (1..3) if currently off,
+     * never overriding an active massage session.
+     */
+    public static Job driverMassageOn(int level) {
+        int clamped = Math.max(1, Math.min(3, level));
+        return saving(c -> {
+            Integer sw = c.function("HVAC_FUNC_SEAT_MASSAGE_SWITCH", "IHvac");
+            Integer lvlId = c.function("HVAC_FUNC_SEAT_MASSAGE", "IHvac");
+            if (sw == null || lvlId == null) {
+                return Result.UNAVAILABLE;
+            }
+            int zone = c.zone(CarNames.DRIVER);
+            Integer on = c.read(sw, zone);
+            if (on != null && on == 1) {
+                c.note("driver massage already on");
+                return Result.DONE;
+            }
+            c.write(sw, zone, 1);
+            return c.set(lvlId, zone, lvlId + clamped);
+        });
+    }
+
+    /**
+     * One-tap Smart Comfort action for Bluetooth Smart Buttons and remote Quick Car Actions:
+     * cools seats when hot, warms occupied seats + steering wheel when cold, or toggles
+     * driver seat massage in mild weather.
+     */
+    public static Job smartComfortNow() {
+        return saving(c -> {
+            int ventMinC = com.kooo.evcam.automation.CarConfigStore.DEFAULT_SEAT_VENT_MIN_C;
+            int heatMaxC = com.kooo.evcam.automation.CarConfigStore.DEFAULT_SEAT_HEAT_MAX_C;
+            if (c.app != null) {
+                com.kooo.evcam.automation.CarConfigStore cfg =
+                        com.kooo.evcam.automation.CarConfigStore.of(c.app);
+                ventMinC = cfg.autoSeatVentMinC();
+                heatMaxC = cfg.autoSeatHeatMaxC();
+            }
+            Float cabinC = c.access.sensor(Signal.TEMP_INSIDE.id);
+            Float outC = c.access.sensor(Signal.TEMP_OUTSIDE.id);
+            Float temp = (cabinC != null && !Float.isNaN(cabinC) && cabinC > -30f && cabinC < 70f)
+                    ? cabinC
+                    : ((outC != null && !Float.isNaN(outC) && outC > -30f && outC < 70f) ? outC : null);
+            boolean passOcc = Boolean.TRUE.equals(
+                    Signal.SEAT_PASSENGER.decode(c.access.sensorEvent(Signal.SEAT_PASSENGER.id)));
+            boolean rlOcc = Boolean.TRUE.equals(
+                    Signal.SEAT_REAR_LEFT.decode(c.access.read(Signal.SEAT_REAR_LEFT.id, Signal.SEAT_REAR_LEFT.zone)));
+            boolean rrOcc = Boolean.TRUE.equals(
+                    Signal.SEAT_REAR_RIGHT.decode(c.access.read(Signal.SEAT_REAR_RIGHT.id, Signal.SEAT_REAR_RIGHT.zone)));
+
+            com.kooo.evcam.automation.ReadyToDrive.ComfortPlan plan =
+                    com.kooo.evcam.automation.ReadyToDrive.evaluateComfort(
+                            true, false, temp, temp,
+                            true, ventMinC, true, heatMaxC, true,
+                            passOcc, rlOcc, rrOcc);
+            if (plan.hasAnyAction()) {
+                c.note(String.format(Locale.US, "smartComfort temp=%s vent=%d/%d heat=%d/%d/%d/%d steer=%d",
+                        temp == null ? "?" : String.format(Locale.US, "%.1fC", temp),
+                        plan.driverVentLevel, plan.passengerVentLevel,
+                        plan.driverHeatLevel, plan.passengerHeatLevel,
+                        plan.rearLeftHeatLevel, plan.rearRightHeatLevel,
+                        plan.steerHeatLevel));
+                return smartComfortSeats(
+                        plan.driverVentLevel, plan.passengerVentLevel,
+                        plan.driverHeatLevel, plan.passengerHeatLevel,
+                        plan.rearLeftHeatLevel, plan.rearRightHeatLevel,
+                        plan.steerHeatLevel
+                ).run(c);
+            }
+            c.note("smartComfort mild -> driver massage toggle");
+            return massage(CarNames.DRIVER).run(c);
+        });
+    }
+
+    /**
      * 一键关窗、关四门与尾门、落中控锁（可选顺带开哨兵）并读回确认。
      * 仅在车停稳（{@link #STANDSTILL_KMH} 以内）执行，绝不在行进中关门或落锁。
      */

@@ -699,6 +699,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public String appVer;
         /** Raw ECARX `BCM_FUNC_FOLD_REAR_MIRROR` state (`0`/`1`) when readable. */
         public Integer mirrorFold;
+        /** Air circulation mode (`1` = inner, `2` = outer, `3` = auto) when readable. */
+        public Integer circ;
         /** Runtime status of the local Bluetooth RFCOMM bridge (`listening`, `stopped`, `unsupported:...`). */
         public String btBridge;
     }
@@ -753,10 +755,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (sentry != null) o.addProperty("sentry", sentry);
             Integer driveMode = r.code(Signal.DRIVE_MODE);
             if (driveMode != null) o.addProperty("driveMode", driveMode);
-            String ign = r.text(Signal.IGNITION);
-            if (ign != null && !ign.isEmpty()) o.addProperty("ign", ign);
             Integer pwrFlow = r.code(Signal.POWER_FLOW);
             if (pwrFlow != null) o.addProperty("pwrFlow", pwrFlow);
+        }
+        String ign = ignitionLabel(r, access);
+        if (ign != null && !ign.isEmpty()) {
+            o.addProperty("ign", ign);
         }
 
         int doorsMask = 0;
@@ -836,11 +840,35 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (extra.mirrorFold != null && (extra.mirrorFold == 0 || extra.mirrorFold == 1)) {
                 o.addProperty("mirrorFold", extra.mirrorFold);
             }
+            if (extra.circ != null
+                    && extra.circ >= CarMoves.CIRCULATION_INNER
+                    && extra.circ <= CarMoves.CIRCULATION_AUTO) {
+                o.addProperty("circ", extra.circ);
+            }
             if (extra.btBridge != null && !extra.btBridge.trim().isEmpty()) {
                 o.addProperty("btBridge", extra.btBridge.trim());
             }
         }
         return o.toString();
+    }
+
+    /** Decodes {@link Signal#IGNITION} integer code into a short label for OpenZeekr Telemetry. */
+    static String ignitionLabel(Readings r, CarAccess access) {
+        Integer code = r == null ? null : r.code(Signal.IGNITION);
+        if (code == null && access != null) {
+            Object decoded = Signal.IGNITION.decode(access.read(Signal.IGNITION.id));
+            if (decoded instanceof Integer) {
+                code = (Integer) decoded;
+            }
+        }
+        if (code == null) {
+            return null;
+        }
+        if (code == Signal.IGNITION_DRIVING) return "DRIVING";
+        if (code == Signal.IGNITION_ON) return "ON";
+        if (code == Signal.IGNITION_ACC) return "ACC";
+        if (code == 0) return "OFF";
+        return String.format(Locale.US, "0x%X", code);
     }
 
     private static boolean isValidPct(Integer v) {
@@ -1359,6 +1387,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     app, spec.rawPayload, System.currentTimeMillis());
             BlackBox.note("车机配置：已同步手机配置 v=" + appliedVer + (sink != null ? " (BT)" : ""));
             com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
+            com.kooo.evcam.automation.AirRecircKeeper.configUpdated(app);
             com.kooo.evcam.automation.ValetGuard.configUpdated(app);
             com.kooo.evcam.automation.OfflineAutoSentry.configUpdated(app);
             sendCfgAck(spec.reqId, appliedVer, true, "v=" + appliedVer, sink);
@@ -1845,6 +1874,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 if (mRaw == null) mRaw = access.read(mirrorId);
                 if (mRaw != null && (mRaw == 0 || mRaw == 1)) {
                     extra.mirrorFold = mRaw;
+                }
+            }
+            Integer circId = CarNames.function("IHvac", "HVAC_FUNC_CIRCULATION");
+            if (circId != null) {
+                Integer cRaw = access.read(circId, CarNames.zone(CarNames.ALL));
+                if (cRaw == null) cRaw = access.read(circId);
+                if (cRaw != null) {
+                    int offset = cRaw - circId;
+                    if (offset >= CarMoves.CIRCULATION_INNER && offset <= CarMoves.CIRCULATION_AUTO) {
+                        extra.circ = offset;
+                    }
                 }
             }
         }

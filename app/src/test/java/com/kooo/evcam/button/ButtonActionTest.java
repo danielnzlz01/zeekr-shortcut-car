@@ -42,7 +42,7 @@ public class ButtonActionTest {
             assertSame(floating, action.floating);
             assertEquals(0, action.driveMode);
         }
-        assertEquals(1 + FloatingAction.values().length + 3 + 4 + 46, all.size());
+        assertEquals(1 + FloatingAction.values().length + 3 + 4 + 47, all.size());
     }
 
     @Test
@@ -91,6 +91,7 @@ public class ButtonActionTest {
         String[] car = {"sport_one_touch", "steering_wheel_heat", "seat_vent_driver",
                 "seat_vent_passenger", "seat_heat_driver", "seat_heat_passenger", "seat_heat_rear_left",
                 "seat_heat_rear_right", "seat_heat_rear", "seat_massage_driver", "seat_massage_passenger", "seat_restore",
+                "smart_comfort_now",
                 "climate_power", "climate_circulation", "defrost_front", "defrost_rear", "central_lock", "mirror_fold",
                 "charging_cap", "view_360", "sunshade_open", "sunshade_close",
                 "welcome_light", "charging_light", "driving_light", "fragrance",
@@ -117,7 +118,7 @@ public class ButtonActionTest {
             assertNull(key, action.car);
             assertSame(key, ButtonAction.Group.MEDIA, action.group);
         }
-        assertEquals(45, car.length + stepCar.length + media.length);
+        assertEquals(46, car.length + stepCar.length + media.length);
         for (String key : new String[] {"close_all_doors", "close_driver_door", "close_passenger_door",
                 "close_rear_left_door", "close_rear_right_door", "close_tailgate"}) {
             assertSame(key, ButtonAction.Group.BODY, ButtonAction.fromKey(key).group);

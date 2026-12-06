@@ -67,6 +67,7 @@ public class ZeekrShortcutApp extends Application {
         com.kooo.evcam.automation.Automations.install(this);
         com.kooo.evcam.automation.AutoSunshade.install(this);
         com.kooo.evcam.automation.ReadyToDrive.install(this);
+        com.kooo.evcam.automation.AirRecircKeeper.install(this);
         com.kooo.evcam.automation.ValetGuard.install(this);
         com.kooo.evcam.automation.OfflineAutoSentry.install(this);
         // 相机管家（要相机做什么都向它请求）在这里起来：「这一趟」的录像选择从盘上读回来（规格 §2.5：进程被杀又拉回来时还在）；

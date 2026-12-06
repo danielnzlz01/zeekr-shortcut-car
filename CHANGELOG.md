@@ -11,6 +11,12 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.11-alpha] - 2026-12-06
+
+- Live Telemetry (`SnapshotCommands`): fixed `ign` decoding using `Signal.IGNITION` integer codes (`ACC`/`ON`/`DRIVING`/`OFF` with direct `CarAccess` fallback) and added `circ` air recirculation mode (`1`=Inner, `2`=Outside, `3`=Auto).
+- A/C-Off Recirculation Keeper (`AirRecircKeeper` / `CarConfigStore` / `CarMoves`): optional non-fighting watcher (`readyToDrive.keepRecircOnAcOff`) that restores Inner Recirculation once after turning front A/C off (respecting Front Defrost safety) without ever overriding manual Outside Air switches.
+- Smart Seat & Cabin Comfort (`ReadyToDrive` / `CarMoves` / `ButtonAction`): added individual per-feature toggles (`autoSeatVentEnabled`/`autoSeatVentMinC`, `autoSeatHeatEnabled`/`autoSeatHeatMaxC`, `autoSteerHeatEnabled`, `autoDriverMassageEnabled`/`autoMassageDelayMin`, all OFF by default) respecting seat occupancy, plus one-tap `smart_comfort_now` Smart Button action.
+
 ## [4.25.5.10-alpha] - 2026-12-06
 
 - Offline parked-awake sunrise sunshade close (`AutoSunshade` / `CarConfigStore`): keeps a sunrise-close schedule armed while the head unit stays awake in Sentry Mode so a sunshade opened during a night trip closes locally at exact sunrise even with zero phone Wi-Fi/data or car cellular, while skipping synced Covered Trusted Areas (`sunshade.skipCoveredZones` + `trustedZones[].covered` in `car_cfg`).
