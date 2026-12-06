@@ -560,6 +560,62 @@ public class SnapshotCommandsTest {
         assertEquals(1, obj.get("circ").getAsInt());
     }
 
+    @Test
+    public void carActionAndUsbPhotoBrowserParseAndGuardPathTraversal() throws Exception {
+        long now = 1_733_000_100L;
+        // Valid & invalid car_action
+        String validAct = "{\"cmd\":\"car_action\",\"reqId\":\"act_1\",\"action\":\"camp_toggle\",\"ts\":1733000095}";
+        SnapshotCommands.CommandSpec actSpec = SnapshotCommands.CommandSpec.parseDirectJson(validAct, now, false);
+        assertNotNull(actSpec);
+        assertEquals(SnapshotCommands.CommandKind.CAR_ACTION, actSpec.kind);
+        assertTrue(com.kooo.evcam.button.CarMoves.isKnownQuickAction("smart_comfort"));
+        assertTrue(com.kooo.evcam.button.CarMoves.isKnownQuickAction("recirc_toggle"));
+        org.junit.Assert.assertFalse(com.kooo.evcam.button.CarMoves.isKnownQuickAction("nonexistent_action"));
+
+        String badAct = "{\"cmd\":\"car_action\",\"reqId\":\"act_2\",\"action\":\"drop_table\",\"ts\":1733000095}";
+        assertNull(SnapshotCommands.CommandSpec.parseDirectJson(badAct, now, false));
+
+        // USB list & USB photo parsing + path traversal rejection
+        String listJson = "{\"cmd\":\"usb_list\",\"reqId\":\"ul_1\",\"limit\":10,\"ts\":1733000095}";
+        SnapshotCommands.CommandSpec listSpec = SnapshotCommands.CommandSpec.parseDirectJson(listJson, now, false);
+        assertNotNull(listSpec);
+        assertEquals(SnapshotCommands.CommandKind.USB_LIST, listSpec.kind);
+
+        assertEquals("IMG_20261206_120000.jpg", SnapshotCommands.sanitizeUsbPhotoName("IMG_20261206_120000.jpg"));
+        assertEquals("", SnapshotCommands.sanitizeUsbPhotoName("../secret.jpg"));
+        assertEquals("", SnapshotCommands.sanitizeUsbPhotoName("sub/photo.jpg"));
+        assertEquals("", SnapshotCommands.sanitizeUsbPhotoName("notes.txt"));
+
+        String badPhoto = "{\"cmd\":\"usb_photo\",\"reqId\":\"up_1\",\"file\":\"../evil.jpg\",\"ts\":1733000095}";
+        assertNull(SnapshotCommands.CommandSpec.parseDirectJson(badPhoto, now, false));
+
+        String okPhoto = "{\"cmd\":\"usb_photo\",\"reqId\":\"up_2\",\"file\":\"shot_1.jpg\",\"quality\":\"standard\",\"ts\":1733000095}";
+        SnapshotCommands.CommandSpec photoSpec = SnapshotCommands.CommandSpec.parseDirectJson(okPhoto, now, false);
+        assertNotNull(photoSpec);
+        assertEquals(SnapshotCommands.CommandKind.USB_PHOTO, photoSpec.kind);
+
+        File dir = tmp.newFolder("usb_photos");
+        File f1 = new File(dir, "older.jpg");
+        File f2 = new File(dir, "newer.jpg");
+        File txt = new File(dir, "ignore.txt");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f1)) { out.write(new byte[]{1, 2, 3}); }
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f2)) { out.write(new byte[]{1, 2, 3, 4}); }
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(txt)) { out.write(new byte[]{9}); }
+        f1.setLastModified(1_700_000_000_000L);
+        f2.setLastModified(1_700_000_060_000L);
+
+        String listPayload = SnapshotCommands.buildUsbPhotoListJson(dir, 24);
+        com.google.gson.JsonArray files = com.google.gson.JsonParser.parseString(listPayload)
+                .getAsJsonObject().getAsJsonArray("files");
+        assertEquals(2, files.size());
+        assertEquals("newer.jpg", files.get(0).getAsJsonObject().get("name").getAsString());
+        assertEquals("older.jpg", files.get(1).getAsJsonObject().get("name").getAsString());
+
+        assertNotNull(SnapshotCommands.resolveUsbPhotoFile(dir, "newer.jpg"));
+        assertNull(SnapshotCommands.resolveUsbPhotoFile(dir, "../newer.jpg"));
+        assertNull(SnapshotCommands.resolveUsbPhotoFile(dir, "ignore.txt"));
+    }
+
     private static byte[] buildMinimalValidWav(int samples) {
         int dataBytes = samples * 2;
         java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);

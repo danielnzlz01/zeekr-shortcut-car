@@ -184,7 +184,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         WARN("warn"),
         WARN_AUDIO("warn_audio"),
         SAVE_DETER_AUDIO("save_deter_audio"),
-        TEST_DETER("test_deter");
+        TEST_DETER("test_deter"),
+        CAR_ACTION("car_action"),
+        USB_LIST("usb_list"),
+        USB_PHOTO("usb_photo");
 
         public final String wire;
 
@@ -209,6 +212,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "warn_audio": return WARN_AUDIO;
                 case "save_deter_audio": return SAVE_DETER_AUDIO;
                 case "test_deter": return TEST_DETER;
+                case "car_action": return CAR_ACTION;
+                case "usb_list": return USB_LIST;
+                case "usb_photo": return USB_PHOTO;
                 default: return null;
             }
         }
@@ -310,9 +316,11 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     maxAgeSec = 3600L;
                 } else if (kind == CommandKind.SUNSHADE || kind == CommandKind.SECURE_ALL
                         || kind == CommandKind.FIND_LIGHTS || kind == CommandKind.WARN
-                        || kind == CommandKind.WARN_AUDIO || kind == CommandKind.TEST_DETER) {
+                        || kind == CommandKind.WARN_AUDIO || kind == CommandKind.TEST_DETER
+                        || kind == CommandKind.CAR_ACTION) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
-                } else if (kind == CommandKind.STATUS) {
+                } else if (kind == CommandKind.STATUS || kind == CommandKind.USB_LIST
+                        || kind == CommandKind.USB_PHOTO) {
                     maxAgeSec = 60L;
                 } else {
                     maxAgeSec = MAX_COMMAND_AGE_SEC;
@@ -331,6 +339,18 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     boolean clear = payload.has("clear") && payload.get("clear").isJsonPrimitive()
                             && payload.get("clear").getAsBoolean();
                     if (!clear && attUrl.isEmpty() && !hasDirectBinary) {
+                        return null;
+                    }
+                }
+                if (kind == CommandKind.CAR_ACTION) {
+                    String act = getString(payload, "action").toLowerCase(Locale.ROOT);
+                    if (!CarMoves.isKnownQuickAction(act)) {
+                        return null;
+                    }
+                }
+                if (kind == CommandKind.USB_PHOTO) {
+                    String safeFile = sanitizeUsbPhotoName(getString(payload, "file"));
+                    if (safeFile.isEmpty()) {
                         return null;
                     }
                 }
@@ -679,6 +699,101 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     public static String warnAckTags(String reqId, boolean ok) {
         return NtfyRequest.TAGS_WARN_ACK + ",req_" + reqId + (ok ? ",ok" : ",error");
+    }
+
+    public static String actionAckTags(String reqId, String action, boolean ok) {
+        String safeAct = CommandSpec.sanitizeToken(action, 32);
+        return NtfyRequest.TAGS_ACTION_ACK
+                + ",req_" + reqId
+                + (safeAct.isEmpty() ? "" : ",act_" + safeAct)
+                + (ok ? ",ok" : ",error");
+    }
+
+    public static String usbListReplyTags(String reqId, boolean ok) {
+        return NtfyRequest.TAGS_USB_LIST + ",req_" + reqId + (ok ? ",ok" : ",error");
+    }
+
+    public static String usbPhotoReplyTags(String reqId, boolean ok) {
+        return NtfyRequest.TAGS_USB_PHOTO + ",req_" + reqId + (ok ? ",ok" : ",error");
+    }
+
+    /**
+     * Validates a single-segment USB photo filename against path traversal and unexpected extensions.
+     * Returns empty string when unsafe.
+     */
+    public static String sanitizeUsbPhotoName(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 128) return "";
+        if (trimmed.contains("/") || trimmed.contains("\\") || trimmed.contains("..")
+                || trimmed.indexOf('\0') >= 0 || trimmed.startsWith(".")) {
+            return "";
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".jpg") && !lower.endsWith(".jpeg") && !lower.endsWith(".png")) {
+            return "";
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            boolean allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == ' ';
+            if (!allowed) return "";
+        }
+        return trimmed;
+    }
+
+    /** Resolves a sanitized basename strictly inside {@code photoDir} using canonical path containment. */
+    public static File resolveUsbPhotoFile(File photoDir, String rawName) {
+        String safe = sanitizeUsbPhotoName(rawName);
+        if (photoDir == null || safe.isEmpty() || !photoDir.isDirectory()) {
+            return null;
+        }
+        try {
+            File canonicalDir = photoDir.getCanonicalFile();
+            File candidate = new File(canonicalDir, safe).getCanonicalFile();
+            if (!candidate.isFile()) return null;
+            File parent = candidate.getParentFile();
+            if (parent == null || !parent.equals(canonicalDir)) {
+                return null;
+            }
+            return candidate;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** Builds a compact JSON listing of the newest image files in {@code photoDir} (up to {@code limit}). */
+    public static String buildUsbPhotoListJson(File photoDir, int limit) {
+        int maxItems = Math.max(1, Math.min(48, limit));
+        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+        if (photoDir != null && photoDir.isDirectory()) {
+            File[] listed = photoDir.listFiles();
+            if (listed != null && listed.length > 0) {
+                java.util.List<File> images = new java.util.ArrayList<>();
+                for (File f : listed) {
+                    if (f != null && f.isFile() && f.length() > 0L
+                            && !sanitizeUsbPhotoName(f.getName()).isEmpty()) {
+                        images.add(f);
+                    }
+                }
+                images.sort((a, b) -> {
+                    int cmp = Long.compare(b.lastModified(), a.lastModified());
+                    return cmp != 0 ? cmp : b.getName().compareTo(a.getName());
+                });
+                int n = Math.min(images.size(), maxItems);
+                for (int i = 0; i < n; i++) {
+                    File f = images.get(i);
+                    JsonObject item = new JsonObject();
+                    item.addProperty("name", f.getName());
+                    item.addProperty("tsSec", f.lastModified() / 1000L);
+                    item.addProperty("bytes", f.length());
+                    arr.add(item);
+                }
+            }
+        }
+        JsonObject root = new JsonObject();
+        root.add("files", arr);
+        return root.toString();
     }
 
     /** Optional extra telemetry collected alongside core ECARX signals for OpenZeekr's Telemetry tab. */
@@ -1525,6 +1640,39 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             handleTestDeterCommand(spec, sink);
             return;
         }
+        if (spec.kind == CommandKind.CAR_ACTION) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, actionAckTags(spec.reqId, "", false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            handleCarActionCommand(spec, sink);
+            return;
+        }
+        if (spec.kind == CommandKind.USB_LIST) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, usbListReplyTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            handleUsbListCommand(spec, sink);
+            return;
+        }
+        if (spec.kind == CommandKind.USB_PHOTO) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, usbPhotoReplyTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            handleUsbPhotoCommand(spec, sink);
+            return;
+        }
         if (spec.kind == CommandKind.SUNSHADE) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
                 if (sink != null) {
@@ -2170,6 +2318,116 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, warnAckTags(reqId, ok), NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    private void handleCarActionCommand(CommandSpec spec, ReplySink sink) {
+        String action = "";
+        if (spec.rawPayload != null && spec.rawPayload.has("action")
+                && spec.rawPayload.get("action").isJsonPrimitive()) {
+            action = spec.rawPayload.get("action").getAsString().trim().toLowerCase(Locale.ROOT);
+        }
+        if (!CarMoves.isKnownQuickAction(action)) {
+            sendActionAck(spec.reqId, action, CarMoves.Result.UNAVAILABLE, "unknown action", sink);
+            return;
+        }
+        final String act = action;
+        BlackBox.note("远程车控：执行 car_action=" + act + (sink != null ? " (BT)" : ""));
+        CarMoves.runQuickAction(app, act,
+                (res, detail) -> sendActionAck(spec.reqId, act, res, detail, sink));
+    }
+
+    private void sendActionAck(String reqId, String action, CarMoves.Result res, String detail, ReplySink sink) {
+        worker.execute(() -> {
+            boolean ok = res == CarMoves.Result.DONE;
+            String title = ok ? ("Car action done: " + action) : ("Car action failed: " + action);
+            String body = detail == null || detail.trim().isEmpty()
+                    ? String.valueOf(res)
+                    : res + ": " + detail.trim();
+            String tags = actionAckTags(reqId, action, ok);
+            if (sink != null) {
+                sink.onReply(ok, reqId, tags, title, body, 0L, null);
+                return;
+            }
+            AlertChannel channel = AlertStore.of(app).channel();
+            channel.sendText(title, body, tags, NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    private void handleUsbListCommand(CommandSpec spec, ReplySink sink) {
+        int limit = 24;
+        if (spec.rawPayload != null && spec.rawPayload.has("limit")
+                && spec.rawPayload.get("limit").isJsonPrimitive()) {
+            try {
+                limit = spec.rawPayload.get("limit").getAsInt();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        final int finalLimit = Math.max(1, Math.min(48, limit));
+        File photoDir = StorageHelper.getPhotoDir(app);
+        worker.execute(() -> {
+            String json = buildUsbPhotoListJson(photoDir, finalLimit);
+            String tags = usbListReplyTags(spec.reqId, true);
+            if (sink != null) {
+                sink.onReply(true, spec.reqId, tags, "USB photo list", json, 0L, null);
+                return;
+            }
+            AlertChannel channel = AlertStore.of(app).channel();
+            channel.sendText("USB photo list", json, tags, NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    private void handleUsbPhotoCommand(CommandSpec spec, ReplySink sink) {
+        String rawName = "";
+        if (spec.rawPayload != null && spec.rawPayload.has("file")
+                && spec.rawPayload.get("file").isJsonPrimitive()) {
+            rawName = spec.rawPayload.get("file").getAsString();
+        }
+        final String safeName = sanitizeUsbPhotoName(rawName);
+        File photoDir = StorageHelper.getPhotoDir(app);
+        worker.execute(() -> {
+            File target = resolveUsbPhotoFile(photoDir, safeName);
+            if (target == null) {
+                String tags = usbPhotoReplyTags(spec.reqId, false);
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, tags, "USB photo not found", "File not found on car USB", 0L, null);
+                } else {
+                    AlertStore.of(app).channel().sendText(
+                            "USB photo not found", "File not found on car USB", tags, NtfyRequest.PRIORITY_LOW);
+                }
+                return;
+            }
+            AppConfig cfg = new AppConfig(app);
+            byte[] jpeg = encodeSnapshot(
+                    target,
+                    spec.view,
+                    spec.quality,
+                    cfg.isFisheyeCorrection(),
+                    cfg.getFisheyeFov(),
+                    cfg.getFisheyeProjection()
+            );
+            if (jpeg == null) {
+                String tags = usbPhotoReplyTags(spec.reqId, false);
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, tags, "USB photo encode failed", "Could not encode USB photo", 0L, null);
+                } else {
+                    AlertStore.of(app).channel().sendText(
+                            "USB photo encode failed", "Could not encode USB photo", tags, NtfyRequest.PRIORITY_LOW);
+                }
+                return;
+            }
+            String title = "USB Photo · " + safeName;
+            String caption = SentryAlerts.shotAt(target) + " · " + PictureBudget.size(jpeg.length)
+                    + " [" + spec.quality.wire + "]";
+            String tags = usbPhotoReplyTags(spec.reqId, true);
+            if (sink != null) {
+                sink.onReply(true, spec.reqId, tags, title, caption, 0L, jpeg);
+                BlackBox.note("U盘照片浏览：" + safeName + " -> BT已回传 " + PictureBudget.size(jpeg.length));
+                return;
+            }
+            AlertChannel.Result res = AlertStore.of(app).channel().sendPhoto(
+                    title, caption, jpeg, safeName, tags, NtfyRequest.PRIORITY_LOW);
+            BlackBox.note("U盘照片浏览：" + safeName + " -> ntfy=" + res.ok);
         });
     }
 
