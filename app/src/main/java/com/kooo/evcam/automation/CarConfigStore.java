@@ -27,18 +27,24 @@ import java.util.Locale;
  */
 public final class CarConfigStore {
 
-    /** Circular exclusion area synced from OpenZeekr where Offline Auto-Sentry stays disarmed. */
+    /** Circular exclusion area synced from OpenZeekr where Offline Auto-Sentry stays disarmed (and optionally covered parking for Auto Sunshade). */
     public static final class TrustedZone {
         public final String name;
         public final double lat;
         public final double lon;
         public final int radiusM;
+        public final boolean covered;
 
         public TrustedZone(String name, double lat, double lon, int radiusM) {
+            this(name, lat, lon, radiusM, false);
+        }
+
+        public TrustedZone(String name, double lat, double lon, int radiusM, boolean covered) {
             this.name = name == null ? "" : name.trim();
             this.lat = lat;
             this.lon = lon;
             this.radiusM = clampInt(radiusM, 50, 5000);
+            this.covered = covered;
         }
     }
 
@@ -124,6 +130,7 @@ public final class CarConfigStore {
     // Offline Car-Side Auto-Sentry (works in zero-signal underground garages)
     private static final String KEY_AUTO_SENTRY_ENABLED = "auto_sentry_enabled";
     private static final String KEY_AUTO_SENTRY_ZONES_JSON = "auto_sentry_zones_json";
+    private static final String KEY_SUNSHADE_SKIP_COVERED = "sunshade_skip_covered";
     private static final String KEY_LAST_GPS_LAT = "last_valid_gps_lat";
     private static final String KEY_LAST_GPS_LON = "last_valid_gps_lon";
     private static final String KEY_LAST_GPS_AT_MS = "last_valid_gps_at_ms";
@@ -374,9 +381,43 @@ public final class CarConfigStore {
         return prefs.getBoolean(KEY_AUTO_SENTRY_ENABLED, false);
     }
 
+    public boolean sunshadeSkipCoveredZones() {
+        return prefs.getBoolean(KEY_SUNSHADE_SKIP_COVERED, false);
+    }
+
     public List<TrustedZone> trustedZones() {
         String raw = prefs.getString(KEY_AUTO_SENTRY_ZONES_JSON, "");
         return parseTrustedZonesJson(raw);
+    }
+
+    /**
+     * Returns the matching Covered Trusted Area's label if {@code (lat, lon)} lies inside any synced
+     * zone marked {@code covered = true}, or {@code null} otherwise.
+     */
+    public static String matchCoveredZone(double lat, double lon, List<TrustedZone> zones) {
+        if (!SolarTimes.isValidCoordinate(lat, lon) || zones == null || zones.isEmpty()) {
+            return null;
+        }
+        for (TrustedZone z : zones) {
+            if (z == null || !z.covered || !SolarTimes.isValidCoordinate(z.lat, z.lon)) {
+                continue;
+            }
+            if (distanceMeters(lat, lon, z.lat, z.lon) <= z.radiusM) {
+                return z.name.isEmpty() ? "Covered Trusted Area" : z.name;
+            }
+        }
+        return null;
+    }
+
+    static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
+        double r = 6_371_008.8;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2.0) * Math.sin(dLat / 2.0)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                * Math.sin(dLon / 2.0) * Math.sin(dLon / 2.0);
+        double c = 2.0 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0.0, 1.0 - a)));
+        return r * c;
     }
 
     public void recordLastValidGps(double lat, double lon, long nowWallMs) {
@@ -433,7 +474,8 @@ public final class CarConfigStore {
             Integer rad = optIntObj(o, "radiusM");
             int radiusM = rad != null ? rad : 150;
             String name = optStr(o, "name");
-            out.add(new TrustedZone(name, lat, lon, radiusM));
+            Boolean cov = optBool(o, "covered");
+            out.add(new TrustedZone(name, lat, lon, radiusM, Boolean.TRUE.equals(cov)));
         }
         return out;
     }
@@ -451,6 +493,9 @@ public final class CarConfigStore {
             o.addProperty("lat", z.lat);
             o.addProperty("lon", z.lon);
             o.addProperty("radiusM", z.radiusM);
+            if (z.covered) {
+                o.addProperty("covered", true);
+            }
             arr.add(o);
         }
         return arr.toString();
@@ -483,6 +528,10 @@ public final class CarConfigStore {
         Integer set = optIntObj(sunSrc, "setOffsetMin");
         Double sunLat = optDoubleObj(sunSrc, "lat");
         Double sunLon = optDoubleObj(sunSrc, "lon");
+        Boolean skipCovered = optBool(sunSrc, "skipCoveredZones");
+        if (skipCovered != null) {
+            ed.putBoolean(KEY_SUNSHADE_SKIP_COVERED, skipCovered);
+        }
         if (sunEnabled != null || rise != null || set != null || (sunLat != null && sunLon != null)) {
             AutoSunshadeStore sunStore = AutoSunshadeStore.of(context);
             if (sunEnabled != null) {

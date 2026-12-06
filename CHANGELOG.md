@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.10-alpha] - 2026-12-06
+
+- Offline parked-awake sunrise sunshade close (`AutoSunshade` / `CarConfigStore`): keeps a sunrise-close schedule armed while the head unit stays awake in Sentry Mode so a sunshade opened during a night trip closes locally at exact sunrise even with zero phone Wi-Fi/data or car cellular, while skipping synced Covered Trusted Areas (`sunshade.skipCoveredZones` + `trustedZones[].covered` in `car_cfg`).
+- Remote parked-awake sunshade bridge (`SnapshotCommands`): allows `sunshade` commands over `ntfy` / BT RFCOMM whenever the head unit is awake in Sentry Mode (not only while driving/lit) and syncs local solar cycle state on completion so OpenZeekr can confirm/close locally before falling back to Zeekr Cloud.
+
 ## [4.25.5.9-alpha] - 2026-12-05
 
 - Per-tier Sentry deterrence (`CarConfigStore` / `SentryDeterrence`): independent Tier 3 (Alert) and Tier 4 (Alarm) profiles with separate sound effects (`none`/`chime`/`chirp`/`siren`/`custom`), localized voice clips (`none`/`sentry`/`step_back`/`owner_watching`), independent light checkboxes (hazard, rear fog, experimental high-beam flash), and separate 60 s cooldowns so Tier 4 break-ins always escalate immediately after Tier 3 motion alerts.

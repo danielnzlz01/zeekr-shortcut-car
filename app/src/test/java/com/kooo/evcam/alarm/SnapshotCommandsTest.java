@@ -517,6 +517,22 @@ public class SnapshotCommandsTest {
         assertEquals(SnapshotCommands.CommandKind.TEST_DETER, testSpec.kind);
     }
 
+    @Test
+    public void sunshadeCommandAllowedWhenParkedInSentryOrDrivingButRejectedWhenAsleep() {
+        // Awake in car
+        assertTrue(SnapshotCommands.canRunSunshadeCommand(false, false, false, false, false, 0));
+        // Actively driving
+        assertTrue(SnapshotCommands.canRunSunshadeCommand(true, true, false, true, false, 0));
+        // Parked & dark, head unit awake in Sentry Mode (Standby/Armed)
+        assertTrue(SnapshotCommands.canRunSunshadeCommand(true, true, false, false, false, 2));
+        // Parked & dark, dark recording active
+        assertTrue(SnapshotCommands.canRunSunshadeCommand(true, true, false, false, true, 0));
+        // Parked & dark, Sentry off (no recording) -> rejected
+        org.junit.Assert.assertFalse(SnapshotCommands.canRunSunshadeCommand(true, true, false, false, false, 0));
+        // Head unit asleep (androidOff=true) -> always rejected
+        org.junit.Assert.assertFalse(SnapshotCommands.canRunSunshadeCommand(true, true, true, false, false, 2));
+    }
+
     private static byte[] buildMinimalValidWav(int samples) {
         int dataBytes = samples * 2;
         java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
