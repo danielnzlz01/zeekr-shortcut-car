@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.14-alpha] - 2026-12-06
+
+- Granular Smart Seat Comfort (`CarConfigStore` / `ReadyToDrive` / `CarMoves`): added per-seat target masks (`autoSeatVentSeats`, `autoSeatHeatSeats`, `autoMassageSeats`) and configurable intensity levels (`autoSeatVentLevel`, `autoSeatHeatLevel`, `autoSteerHeatLevel` supporting `Auto` or fixed `L1–L3`, plus `autoMassageLevel` `L1–L3`) with multi-seat massage support (`CarMoves.seatsMassageOn`) while respecting passenger and rear seat occupancy sensors.
+
 ## [4.25.5.13-alpha] - 2026-12-06
 
 - Offline Trip & Charging Recorder (`TripChargeRecorder`): locally records trips (odometer distance, ΔSoC, range, avg/max speed, regen ratio from `POWER_FLOW`, ambient temp, start/end Trusted Area) and charging sessions (start/end SoC, duration, peak HV battery temp, Home/Public Trusted Area label) with zero cellular dependency in a 100-entry ring buffer.

@@ -125,4 +125,57 @@ public class ReadyToDriveTest {
         assertTrue(ReadyToDrive.evaluateMassageDue(true, true, false, 20, 10_000L, 10_000L + 20 * 60_000L));
         assertFalse(ReadyToDrive.evaluateMassageDue(true, true, true, 20, 10_000L, 10_000L + 30 * 60_000L));
     }
+
+    @Test
+    public void granularSeatMasksAndFixedLevelsAreRespected() {
+        // Driver-only vent at fixed Level 1 even when cabin is 32°C and passenger is occupied
+        ReadyToDrive.ComfortPlan drvOnlyL1 = ReadyToDrive.evaluateComfort(
+                true, false, 32f, 30f,
+                true, 25, CarConfigStore.SEAT_DRIVER, 1,
+                false, 14, CarConfigStore.DEFAULT_SEAT_HEAT_SEATS, 0,
+                false, 0,
+                true, true, true);
+        assertEquals(1, drvOnlyL1.driverVentLevel);
+        assertEquals(0, drvOnlyL1.passengerVentLevel);
+
+        // Passenger-only vent at fixed Level 3: skips when empty, activates when occupied
+        ReadyToDrive.ComfortPlan pasEmpty = ReadyToDrive.evaluateComfort(
+                true, false, 26f, 26f,
+                true, 25, CarConfigStore.SEAT_PASSENGER, 3,
+                false, 14, CarConfigStore.DEFAULT_SEAT_HEAT_SEATS, 0,
+                false, 0,
+                false, false, false);
+        assertFalse(pasEmpty.hasAnyAction());
+
+        ReadyToDrive.ComfortPlan pasOcc = ReadyToDrive.evaluateComfort(
+                true, false, 26f, 26f,
+                true, 25, CarConfigStore.SEAT_PASSENGER, 3,
+                false, 14, CarConfigStore.DEFAULT_SEAT_HEAT_SEATS, 0,
+                false, 0,
+                true, false, false);
+        assertEquals(0, pasOcc.driverVentLevel);
+        assertEquals(3, pasOcc.passengerVentLevel);
+
+        // Heat: Driver + Rear only at fixed L1, Steer at fixed L3 when cold (12°C)
+        ReadyToDrive.ComfortPlan mixedCold = ReadyToDrive.evaluateComfort(
+                true, false, 12f, 12f,
+                false, 25, CarConfigStore.DEFAULT_SEAT_VENT_SEATS, 0,
+                true, 14, CarConfigStore.SEAT_DRIVER | CarConfigStore.SEAT_REAR, 1,
+                true, 3,
+                true, true, false);
+        assertEquals(1, mixedCold.driverHeatLevel);
+        assertEquals(0, mixedCold.passengerHeatLevel);
+        assertEquals(1, mixedCold.rearLeftHeatLevel);
+        assertEquals(0, mixedCold.rearRightHeatLevel);
+        assertEquals(3, mixedCold.steerHeatLevel);
+
+        // Sanitize seat mask never drops to 0
+        assertEquals(CarConfigStore.DEFAULT_SEAT_VENT_SEATS,
+                CarConfigStore.sanitizeSeatMask(0, CarConfigStore.SEAT_DRIVER | CarConfigStore.SEAT_PASSENGER,
+                        CarConfigStore.DEFAULT_SEAT_VENT_SEATS));
+        assertEquals(CarConfigStore.SEAT_PASSENGER,
+                CarConfigStore.sanitizeSeatMask(CarConfigStore.SEAT_PASSENGER | CarConfigStore.SEAT_REAR,
+                        CarConfigStore.SEAT_DRIVER | CarConfigStore.SEAT_PASSENGER,
+                        CarConfigStore.DEFAULT_SEAT_VENT_SEATS));
+    }
 }
