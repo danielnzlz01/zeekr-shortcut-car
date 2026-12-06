@@ -111,4 +111,57 @@ public class AutoSunshadeTest {
         assertEquals(-90, spec.sunriseOffsetMin);
         assertEquals(120, spec.sunsetOffsetMin); // clamped to +120
     }
+
+    @Test
+    public void parkedAwakeClosesAtSunriseOnlyWhenSentryAwakeOpenedAtNightAndNotCovered() {
+        SolarTimes.Evaluation morning = SolarTimes.evaluate(at(2026, 12, 2, 7, 30), LAT, LON, CDMX, 0, 0);
+        SolarTimes.Evaluation night = SolarTimes.evaluate(at(2026, 12, 1, 22, 0), LAT, LON, CDMX, 0, 0);
+
+        // Parked awake in Sentry after sunrise + night trip opened -> CLOSE once!
+        AutoSunshade.Decision ok = AutoSunshade.evaluateParkedAwake(
+                morning, false, true, "2026-12-01", "", true, null);
+        assertEquals(AutoSunshade.Action.CLOSE, ok.action);
+        assertEquals("2026-12-02", ok.cycleKey);
+
+        // Already closed today -> NONE
+        assertEquals(AutoSunshade.Action.NONE,
+                AutoSunshade.evaluateParkedAwake(morning, false, true, "2026-12-01", "2026-12-02", true, null).action);
+
+        // Never opens at night while parked
+        assertEquals(AutoSunshade.Action.NONE,
+                AutoSunshade.evaluateParkedAwake(night, false, true, "", "", false, null).action);
+
+        // Head unit asleep or Sentry off -> NONE
+        assertEquals(AutoSunshade.Action.NONE,
+                AutoSunshade.evaluateParkedAwake(morning, true, true, "2026-12-01", "", false, null).action);
+        assertEquals(AutoSunshade.Action.NONE,
+                AutoSunshade.evaluateParkedAwake(morning, false, false, "2026-12-01", "", false, null).action);
+
+        // No night trip opened shade -> NONE
+        assertEquals(AutoSunshade.Action.NONE,
+                AutoSunshade.evaluateParkedAwake(morning, false, true, "2026-11-30", "", false, null).action);
+
+        // Inside Covered Trusted Area with skipCoveredZones=true -> NONE
+        assertEquals(AutoSunshade.Action.NONE,
+                AutoSunshade.evaluateParkedAwake(morning, false, true, "2026-12-01", "", true, "Home Garage").action);
+
+        // Inside Covered Trusted Area when skipCoveredZones=false -> still closes!
+        assertEquals(AutoSunshade.Action.CLOSE,
+                AutoSunshade.evaluateParkedAwake(morning, false, true, "2026-12-01", "", false, "Home Garage").action);
+    }
+
+    @Test
+    public void coveredTrustedZonesRoundTripAndMatch() {
+        CarConfigStore.TrustedZone homeCovered = new CarConfigStore.TrustedZone("Home", 19.4326, -99.1332, 150, true);
+        CarConfigStore.TrustedZone workUncovered = new CarConfigStore.TrustedZone("Work", 19.4500, -99.1500, 150, false);
+        String json = CarConfigStore.serializeTrustedZonesJson(Arrays.asList(homeCovered, workUncovered));
+        java.util.List<CarConfigStore.TrustedZone> parsed = CarConfigStore.parseTrustedZonesJson(json);
+        assertEquals(2, parsed.size());
+        assertTrue(parsed.get(0).covered);
+        assertFalse(parsed.get(1).covered);
+
+        assertEquals("Home", CarConfigStore.matchCoveredZone(19.4327, -99.1332, parsed));
+        assertEquals(null, CarConfigStore.matchCoveredZone(19.4500, -99.1500, parsed)); // uncovered zone must NOT skip!
+        assertEquals(null, CarConfigStore.matchCoveredZone(19.3000, -99.2000, parsed)); // outside all zones
+    }
 }

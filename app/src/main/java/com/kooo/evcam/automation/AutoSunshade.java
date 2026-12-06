@@ -22,17 +22,22 @@ import android.os.SystemClock;
 
 import androidx.core.content.ContextCompat;
 
+import com.kooo.evcam.AppConfig;
 import com.kooo.evcam.UserExit;
 import com.kooo.evcam.blackbox.BlackBox;
 import com.kooo.evcam.button.CarMoves;
+import com.kooo.evcam.camera.CameraKeeper;
 import com.kooo.evcam.screen.Parked;
 import com.kooo.evcam.screen.ScreenState;
 import com.kooo.evcam.telemetry.Readings;
+import com.kooo.evcam.telemetry.Sentry;
+import com.kooo.evcam.telemetry.Signal;
 import com.kooo.evcam.telemetry.Telemetry;
 import com.kooo.evcam.telemetry.VehicleState;
 
 import java.lang.reflect.Method;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
@@ -46,10 +51,12 @@ import java.util.TreeSet;
  *   <li>Subsequent trips during the same night do nothing (0 extra motor cycles when car is set
  *       to keep sunshade state on key-fob lock).</li>
  *   <li>If the phone never connects between sunset and sunrise, the shade never opens.</li>
- *   <li>Closes <b>once</b> after sunrise (while driving across sunrise or on the first daytime
- *       trip) ONLY if a night trip opened it during the ending night cycle.</li>
+ *   <li>Closes <b>once</b> after sunrise — while driving across sunrise, on the first daytime
+ *       trip, <b>or autonomously while parked if the head unit is awake in Sentry Mode</b>
+ *       (skipping synced Covered Trusted Areas) — ONLY if a night trip opened it during the ending
+ *       night cycle.</li>
  *   <li>Works 100% offline (zero mobile data; NOAA solar math + cached car GPS), even in
- *       underground parking garages and in Drive (D).</li>
+ *       underground parking garages, in Drive (D), or when the phone has no Wi-Fi/data.</li>
  * </ul>
  */
 public final class AutoSunshade implements ScreenState.Listener, Telemetry.Listener {
@@ -58,6 +65,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private static final long POLL_MS = 3_000L;
     /** Minimum gap between sunshade actuation attempts (avoids motor chatter on retries). */
     private static final long RETRY_COOLDOWN_MS = 30_000L;
+    /** Minimum gap between parked-awake telemetry catch-up evaluations. */
+    private static final long PARKED_EVAL_THROTTLE_MS = 30_000L;
     /** Minimum gap between Android LocationManager fallback refreshes when Telemetry GPS is unavailable. */
     private static final long ANDROID_LOC_REFRESH_MS = 60_000L;
     private static final int MAX_RETRIES_PER_CYCLE = 2;
@@ -87,6 +96,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable pollTask = this::pollTick;
     private final Runnable transitionTask = this::onSolarTransition;
+    private final Runnable parkedSunriseTask = this::onParkedSunriseDue;
 
     private Context app;
     private boolean installed;
@@ -94,6 +104,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private boolean inFlight;
     private long lastAttemptElapsedMs;
     private long lastAndroidLocElapsedMs;
+    private long lastParkedCheckElapsedMs;
+    private long parkedSunriseTargetWallMs;
     private String retryCycleKey = "";
     private int retryCount;
 
@@ -123,6 +135,33 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     }
 
     /**
+     * Records a successful remote (BT RFCOMM / ntfy) sunshade command so local solar automation
+     * stays in sync and doesn't double-actuate later in the same cycle.
+     */
+    public static void recordRemoteResult(Context context, boolean open) {
+        if (context == null) {
+            return;
+        }
+        Context appCtx = context.getApplicationContext();
+        INSTANCE.main.post(() -> {
+            AutoSunshadeStore store = AutoSunshadeStore.of(appCtx);
+            long nowMs = System.currentTimeMillis();
+            SolarTimes.Evaluation solar = SolarTimes.evaluate(
+                    nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
+                    store.sunriseOffsetMin(), store.sunsetOffsetMin());
+            String nowClock = SolarTimes.formatTime(nowMs, TimeZone.getDefault());
+            if (!open && !solar.isNight) {
+                store.markDayClosed(solar.dayKey);
+                store.setLastStatus("Closed (remote) " + nowClock);
+                INSTANCE.cancelParkedSunrise();
+            } else if (open && solar.isNight) {
+                store.markNightOpened(solar.nightKey);
+                store.setLastStatus("Opened (remote) " + nowClock);
+            }
+        });
+    }
+
+    /**
      * Pure decision rule (unit-tested in {@code AutoSunshadeTest}):
      * <ul>
      *   <li>Night + phone connected + not yet opened this night -&gt; {@link Action#OPEN}</li>
@@ -147,6 +186,39 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return new Decision(Action.CLOSE, solar.dayKey);
         }
         return new Decision(Action.NONE, "");
+    }
+
+    /**
+     * Pure decision rule for autonomous parked-awake sunrise close while Sentry Mode keeps the
+     * head unit awake (unit-tested in {@code AutoSunshadeTest}):
+     * <ul>
+     *   <li>Never opens while parked (only closes after sunrise).</li>
+     *   <li>Requires head unit awake ({@code !androidOff}) and Sentry/dark-recording active.</li>
+     *   <li>Requires a night trip to have opened the shade during {@code endingNightKey} and no
+     *       close recorded yet for {@code dayKey}.</li>
+     *   <li>Skips when {@code skipCoveredZones} is enabled and the car is inside a synced Covered
+     *       Trusted Area.</li>
+     * </ul>
+     */
+    public static Decision evaluateParkedAwake(SolarTimes.Evaluation solar,
+                                               boolean androidOff,
+                                               boolean sentryAwake,
+                                               String lastOpenedNightKey,
+                                               String lastClosedDayKey,
+                                               boolean skipCoveredZones,
+                                               String insideCoveredZoneName) {
+        if (solar == null || androidOff || !sentryAwake || solar.isNight) {
+            return new Decision(Action.NONE, "");
+        }
+        String opened = lastOpenedNightKey == null ? "" : lastOpenedNightKey;
+        String closed = lastClosedDayKey == null ? "" : lastClosedDayKey;
+        if (!solar.endingNightKey.equals(opened) || solar.dayKey.equals(closed)) {
+            return new Decision(Action.NONE, "");
+        }
+        if (skipCoveredZones && insideCoveredZoneName != null && !insideCoveredZoneName.trim().isEmpty()) {
+            return new Decision(Action.NONE, "");
+        }
+        return new Decision(Action.CLOSE, solar.dayKey);
     }
 
     /** Pure phone-matching rule: empty targetMac matches any connected non-LE phone. */
@@ -178,19 +250,28 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         boolean want = store.enabled() && !UserExit.isExited(app);
         if (want == watching) {
             if (want) {
-                scheduleCheck();
+                if (ScreenState.dark() || Parked.is()) {
+                    scheduleParkedSunriseIfNeeded();
+                } else {
+                    scheduleCheck();
+                }
             }
             return;
         }
         watching = want;
         if (want) {
             Telemetry.get().addListener(this);
-            BlackBox.note("自动遮阳帘：已开启（本地蓝牙 + 日落日出）");
-            scheduleCheck();
+            BlackBox.note("自动遮阳帘：已开启（本地蓝牙 + 哨兵日出兜底）");
+            if (ScreenState.dark() || Parked.is()) {
+                scheduleParkedSunriseIfNeeded();
+            } else {
+                scheduleCheck();
+            }
         } else {
             Telemetry.get().removeListener(this);
             main.removeCallbacks(pollTask);
             main.removeCallbacks(transitionTask);
+            cancelParkedSunrise();
             BlackBox.note("自动遮阳帘：已停止");
         }
     }
@@ -198,6 +279,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     @Override
     public void onScreenOn() {
         main.post(() -> {
+            cancelParkedSunrise();
             if (watching) {
                 scheduleCheck();
             }
@@ -209,6 +291,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         main.post(() -> {
             main.removeCallbacks(pollTask);
             main.removeCallbacks(transitionTask);
+            if (watching) {
+                scheduleParkedSunriseIfNeeded();
+            }
         });
     }
 
@@ -217,12 +302,196 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (!watching || app == null) {
             return;
         }
-        cacheLatestGpsIfAvailable();
+        if (!ScreenState.dark() && !Parked.is()) {
+            cacheLatestGpsIfAvailable();
+            return;
+        }
+        if (ScreenState.androidOff()) {
+            return;
+        }
+        long nowWall = System.currentTimeMillis();
+        if (parkedSunriseTargetWallMs > 0L && nowWall >= parkedSunriseTargetWallMs) {
+            main.post(this::onParkedSunriseDue);
+            return;
+        }
+        long elapsed = SystemClock.elapsedRealtime();
+        if (elapsed - lastParkedCheckElapsedMs >= PARKED_EVAL_THROTTLE_MS) {
+            lastParkedCheckElapsedMs = elapsed;
+            main.post(this::scheduleParkedSunriseIfNeeded);
+        }
+    }
+
+    private void cancelParkedSunrise() {
+        main.removeCallbacks(parkedSunriseTask);
+        parkedSunriseTargetWallMs = 0L;
+    }
+
+    private boolean isSentryAwakeForParkedClose() {
+        if (app == null || ScreenState.androidOff()) {
+            return false;
+        }
+        Readings r = Telemetry.get().readings();
+        Integer sentryCode = r != null ? Sentry.forDecisions(r.code(Signal.SENTRY_MODE)) : null;
+        if (sentryCode != null && sentryCode >= Sentry.ON) {
+            return true;
+        }
+        try {
+            return new AppConfig(app).isScreenOffKeepRecording() && CameraKeeper.get(app).isRecording();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private void scheduleParkedSunriseIfNeeded() {
+        cancelParkedSunrise();
+        if (!watching || app == null || ScreenState.androidOff()) {
+            return;
+        }
+        if (!ScreenState.dark() && !Parked.is()) {
+            return;
+        }
+        AutoSunshadeStore store = AutoSunshadeStore.of(app);
+        if (!store.enabled()) {
+            return;
+        }
+        String opened = store.lastOpenedNightKey();
+        if (opened.isEmpty()) {
+            return;
+        }
+        long nowMs = System.currentTimeMillis();
+        SolarTimes.Evaluation solar = SolarTimes.evaluate(
+                nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
+                store.sunriseOffsetMin(), store.sunsetOffsetMin());
+        if (!solar.isNight) {
+            if (solar.endingNightKey.equals(opened) && !solar.dayKey.equals(store.lastClosedDayKey())
+                    && isSentryAwakeForParkedClose()) {
+                onParkedSunriseDue();
+            }
+            return;
+        }
+        if (!solar.nightKey.equals(opened)) {
+            return;
+        }
+        long targetWallMs = solar.nextTransitionMs + 1_500L;
+        long delayMs = targetWallMs - nowMs;
+        if (delayMs > 0L && delayMs <= 18L * 3600_000L) {
+            parkedSunriseTargetWallMs = targetWallMs;
+            main.postDelayed(parkedSunriseTask, delayMs);
+            BlackBox.note("自动遮阳帘：已预约停车日出关闭（"
+                    + SolarTimes.formatTime(targetWallMs, TimeZone.getDefault()) + "，车机醒着时离线执行）");
+        }
+    }
+
+    private void onParkedSunriseDue() {
+        cancelParkedSunrise();
+        if (!watching || app == null || inFlight || ScreenState.androidOff()) {
+            return;
+        }
+        if (!ScreenState.dark() && !Parked.is()) {
+            return;
+        }
+        AutoSunshadeStore store = AutoSunshadeStore.of(app);
+        if (!store.enabled()) {
+            return;
+        }
+        long nowMs = System.currentTimeMillis();
+        SolarTimes.Evaluation solar = SolarTimes.evaluate(
+                nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
+                store.sunriseOffsetMin(), store.sunsetOffsetMin());
+        if (solar.isNight) {
+            scheduleParkedSunriseIfNeeded();
+            return;
+        }
+        boolean sentryAwake = isSentryAwakeForParkedClose();
+        CarConfigStore carCfg = CarConfigStore.of(app);
+        boolean skipCovered = carCfg.sunshadeSkipCoveredZones();
+        String coveredZone = skipCovered ? resolveInsideCoveredZone(carCfg, store) : null;
+
+        if (sentryAwake && skipCovered && coveredZone != null
+                && solar.endingNightKey.equals(store.lastOpenedNightKey())
+                && !solar.dayKey.equals(store.lastClosedDayKey())) {
+            store.markDayClosed(solar.dayKey);
+            store.setLastStatus("Skipped in " + coveredZone);
+            BlackBox.note("自动遮阳帘：停车日出跳过（位于有顶棚信任区域 " + coveredZone + "）");
+            return;
+        }
+
+        Decision decision = evaluateParkedAwake(
+                solar,
+                ScreenState.androidOff(),
+                sentryAwake,
+                store.lastOpenedNightKey(),
+                store.lastClosedDayKey(),
+                skipCovered,
+                coveredZone);
+        if (decision.action != Action.CLOSE) {
+            return;
+        }
+
+        long elapsed = SystemClock.elapsedRealtime();
+        if (decision.cycleKey.equals(retryCycleKey)) {
+            if (retryCount >= MAX_RETRIES_PER_CYCLE) {
+                return;
+            }
+            if (elapsed - lastAttemptElapsedMs < RETRY_COOLDOWN_MS) {
+                main.postDelayed(parkedSunriseTask, RETRY_COOLDOWN_MS - (elapsed - lastAttemptElapsedMs) + 500L);
+                return;
+            }
+        } else {
+            retryCycleKey = decision.cycleKey;
+            retryCount = 0;
+        }
+
+        inFlight = true;
+        lastAttemptElapsedMs = elapsed;
+        BlackBox.note("自动遮阳帘：停车哨兵日出到达，离线关闭昨夜打开的遮阳帘 (" + decision.cycleKey + ")");
+        CarMoves.runRemote(app, "auto_sunshade_parked_close", CarMoves.sunshade(false), (res, detail) -> main.post(() -> {
+            inFlight = false;
+            String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
+            if (res == CarMoves.Result.DONE) {
+                retryCount = 0;
+                store.markDayClosed(decision.cycleKey);
+                store.setLastStatus("Closed (parked) " + nowClock);
+                BlackBox.noteImportant("自动遮阳帘：停车离线已关闭 (" + decision.cycleKey + ") "
+                        + (detail == null ? "" : detail));
+            } else {
+                retryCount++;
+                store.setLastStatus("Parked close failed " + nowClock + " (" + res + ")");
+                BlackBox.noteImportant("自动遮阳帘：停车离线关闭失败 " + res
+                        + (detail == null ? "" : " " + detail));
+                if (retryCount < MAX_RETRIES_PER_CYCLE && watching && !ScreenState.androidOff()
+                        && (ScreenState.dark() || Parked.is())) {
+                    main.postDelayed(parkedSunriseTask, RETRY_COOLDOWN_MS + 1_000L);
+                }
+            }
+        }));
+    }
+
+    private String resolveInsideCoveredZone(CarConfigStore carCfg, AutoSunshadeStore sunStore) {
+        List<CarConfigStore.TrustedZone> zones = carCfg.trustedZones();
+        if (zones.isEmpty()) {
+            return null;
+        }
+        VehicleState st = Telemetry.get().latest();
+        if (st != null && st.latitude != null && st.longitude != null
+                && SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
+            return CarConfigStore.matchCoveredZone(st.latitude, st.longitude, zones);
+        }
+        double lastLat = carCfg.lastValidGpsLat();
+        double lastLon = carCfg.lastValidGpsLon();
+        if (SolarTimes.isValidCoordinate(lastLat, lastLon)) {
+            return CarConfigStore.matchCoveredZone(lastLat, lastLon, zones);
+        }
+        if (sunStore.hasCoords()) {
+            return CarConfigStore.matchCoveredZone(sunStore.lat(), sunStore.lon(), zones);
+        }
+        return null;
     }
 
     private void scheduleCheck() {
         main.removeCallbacks(pollTask);
         main.removeCallbacks(transitionTask);
+        cancelParkedSunrise();
         if (!watching || ScreenState.dark() || Parked.is()) {
             return;
         }

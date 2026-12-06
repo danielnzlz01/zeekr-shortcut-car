@@ -1164,6 +1164,23 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return awakeInCar || drivingAwake || recordingInDark || sentryAwake;
     }
 
+    /**
+     * Pure eligibility check for remote {@link CommandKind#SUNSHADE} commands (BT RFCOMM / ntfy):
+     * allowed whenever the head unit is awake in car, driving, or awake parked in Sentry Mode so
+     * OpenZeekr can confirm/close the shade via {@code ntfy} before falling back to Zeekr Cloud.
+     */
+    static boolean canRunSunshadeCommand(boolean parked, boolean screenDark, boolean androidOff,
+                                         boolean driving, boolean recordingInDark,
+                                         Integer sentryDecisionCode) {
+        if (androidOff) {
+            return false;
+        }
+        boolean awakeInCar = !parked && !screenDark;
+        boolean sentryAwake = sentryDecisionCode != null
+                && sentryDecisionCode >= com.kooo.evcam.telemetry.Sentry.ON;
+        return awakeInCar || driving || recordingInDark || sentryAwake;
+    }
+
     private static boolean recordingInDark(Context app) {
         try {
             return new AppConfig(app).isScreenOffKeepRecording() && CameraKeeper.get(app).isRecording();
@@ -1487,13 +1504,23 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
                 return;
             }
-            if ((Parked.is() || ScreenState.dark()) && !isDrivingNow()) {
+            Readings r = Telemetry.get().readings();
+            Integer sentryCode = r != null
+                    ? com.kooo.evcam.telemetry.Sentry.forDecisions(r.code(Signal.SENTRY_MODE))
+                    : null;
+            if (!canRunSunshadeCommand(Parked.is(), ScreenState.dark(), ScreenState.androidOff(),
+                    isDrivingNow(), recordingInDark(app), sentryCode)) {
                 sendSunshadeAck(spec, CarMoves.Result.UNAVAILABLE, "car parked/asleep", sink);
                 return;
             }
             boolean open = "open".equals(spec.sunshadeAction);
             CarMoves.runRemote(app, "sunshade_" + spec.sunshadeAction, CarMoves.sunshade(open),
-                    (res, detail) -> sendSunshadeAck(spec, res, detail, sink));
+                    (res, detail) -> {
+                        if (res == CarMoves.Result.DONE) {
+                            com.kooo.evcam.automation.AutoSunshade.recordRemoteResult(app, open);
+                        }
+                        sendSunshadeAck(spec, res, detail, sink);
+                    });
             return;
         }
         long nowElapsed = SystemClock.elapsedRealtime();
