@@ -148,7 +148,7 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         return new Plan(wantComfort, climateTemp);
     }
 
-    /** Pure decision function for Smart Seat & Cabin Comfort on entry (unit-tested in {@code ReadyToDriveTest}). */
+    /** Pure decision function for Smart Seat & Cabin Comfort on entry (backwards-compatible defaults). */
     public static ComfortPlan evaluateComfort(
             boolean awakeInCar,
             boolean alreadyAppliedThisTrip,
@@ -163,6 +163,47 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             boolean rearLeftOccupied,
             boolean rearRightOccupied
     ) {
+        return evaluateComfort(
+                awakeInCar,
+                alreadyAppliedThisTrip,
+                cabinTempC,
+                outsideTempC,
+                autoSeatVentEnabled,
+                autoSeatVentMinC,
+                CarConfigStore.DEFAULT_SEAT_VENT_SEATS,
+                CarConfigStore.DEFAULT_SEAT_VENT_LEVEL,
+                autoSeatHeatEnabled,
+                autoSeatHeatMaxC,
+                CarConfigStore.DEFAULT_SEAT_HEAT_SEATS,
+                CarConfigStore.DEFAULT_SEAT_HEAT_LEVEL,
+                autoSteerHeatEnabled,
+                CarConfigStore.DEFAULT_STEER_HEAT_LEVEL,
+                passengerOccupied,
+                rearLeftOccupied,
+                rearRightOccupied
+        );
+    }
+
+    /** Full granular decision function for Smart Seat & Cabin Comfort (unit-tested in {@code ReadyToDriveTest}). */
+    public static ComfortPlan evaluateComfort(
+            boolean awakeInCar,
+            boolean alreadyAppliedThisTrip,
+            Float cabinTempC,
+            Float outsideTempC,
+            boolean autoSeatVentEnabled,
+            int autoSeatVentMinC,
+            int ventSeatsMask,
+            int ventLevelPref,
+            boolean autoSeatHeatEnabled,
+            int autoSeatHeatMaxC,
+            int heatSeatsMask,
+            int heatLevelPref,
+            boolean autoSteerHeatEnabled,
+            int steerLevelPref,
+            boolean passengerOccupied,
+            boolean rearLeftOccupied,
+            boolean rearRightOccupied
+    ) {
         if (!awakeInCar || alreadyAppliedThisTrip) {
             return ComfortPlan.empty();
         }
@@ -171,22 +212,28 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             return ComfortPlan.empty();
         }
         if (autoSeatVentEnabled && temp >= autoSeatVentMinC) {
-            int lvl = temp >= (autoSeatVentMinC + 4f) ? 3 : 2;
-            return new ComfortPlan(lvl, passengerOccupied ? lvl : 0, 0, 0, 0, 0, 0);
+            int lvl = ventLevelPref > 0
+                    ? Math.max(1, Math.min(3, ventLevelPref))
+                    : (temp >= (autoSeatVentMinC + 4f) ? 3 : 2);
+            int dVent = (ventSeatsMask & CarConfigStore.SEAT_DRIVER) != 0 ? lvl : 0;
+            int pVent = ((ventSeatsMask & CarConfigStore.SEAT_PASSENGER) != 0 && passengerOccupied) ? lvl : 0;
+            return new ComfortPlan(dVent, pVent, 0, 0, 0, 0, 0);
         }
         if ((autoSeatHeatEnabled || autoSteerHeatEnabled) && temp <= autoSeatHeatMaxC) {
-            int lvl = temp <= (autoSeatHeatMaxC - 4f) ? 3 : 2;
-            int dHeat = autoSeatHeatEnabled ? lvl : 0;
-            int pHeat = (autoSeatHeatEnabled && passengerOccupied) ? lvl : 0;
-            int rlHeat = (autoSeatHeatEnabled && rearLeftOccupied) ? lvl : 0;
-            int rrHeat = (autoSeatHeatEnabled && rearRightOccupied) ? lvl : 0;
-            int sHeat = autoSteerHeatEnabled ? lvl : 0;
+            int autoColdLvl = temp <= (autoSeatHeatMaxC - 4f) ? 3 : 2;
+            int hLvl = heatLevelPref > 0 ? Math.max(1, Math.min(3, heatLevelPref)) : autoColdLvl;
+            int sLvl = steerLevelPref > 0 ? Math.max(1, Math.min(3, steerLevelPref)) : autoColdLvl;
+            int dHeat = (autoSeatHeatEnabled && (heatSeatsMask & CarConfigStore.SEAT_DRIVER) != 0) ? hLvl : 0;
+            int pHeat = (autoSeatHeatEnabled && (heatSeatsMask & CarConfigStore.SEAT_PASSENGER) != 0 && passengerOccupied) ? hLvl : 0;
+            int rlHeat = (autoSeatHeatEnabled && (heatSeatsMask & CarConfigStore.SEAT_REAR) != 0 && rearLeftOccupied) ? hLvl : 0;
+            int rrHeat = (autoSeatHeatEnabled && (heatSeatsMask & CarConfigStore.SEAT_REAR) != 0 && rearRightOccupied) ? hLvl : 0;
+            int sHeat = autoSteerHeatEnabled ? sLvl : 0;
             return new ComfortPlan(0, 0, dHeat, pHeat, rlHeat, rrHeat, sHeat);
         }
         return ComfortPlan.empty();
     }
 
-    /** Pure decision function for the optional Driver Seat Massage timer. */
+    /** Pure decision function for the optional Seat Massage timer. */
     public static boolean evaluateMassageDue(
             boolean awakeInCar,
             boolean enabled,
@@ -315,10 +362,21 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             return;
         }
         appliedMassageThisTrip = true;
-        BlackBox.note("ReadyToDrive: starting driver seat massage (delay=" + store.autoMassageDelayMin() + "m)");
-        CarMoves.runRemote(app, "rtd_driver_massage", CarMoves.driverMassageOn(2), (res, detail) -> {
+        Readings r = Telemetry.get().readings();
+        boolean passOcc = r != null && Boolean.TRUE.equals(r.bool(Signal.SEAT_PASSENGER));
+        int mask = store.autoMassageSeats();
+        boolean wantDriver = (mask & CarConfigStore.SEAT_DRIVER) != 0;
+        boolean wantPassenger = (mask & CarConfigStore.SEAT_PASSENGER) != 0 && passOcc;
+        int lvl = store.autoMassageLevel();
+        if (!wantDriver && !wantPassenger) {
+            BlackBox.note("ReadyToDrive: massage skipped (target seat empty)");
+            return;
+        }
+        BlackBox.note("ReadyToDrive: starting seat massage (driver=" + wantDriver
+                + " pass=" + wantPassenger + " L" + lvl + " delay=" + store.autoMassageDelayMin() + "m)");
+        CarMoves.runRemote(app, "rtd_seat_massage", CarMoves.seatsMassageOn(wantDriver, wantPassenger, lvl), (res, detail) -> {
             if (res != CarMoves.Result.DONE) {
-                BlackBox.note("ReadyToDrive driver massage result=" + res + " (" + detail + ")");
+                BlackBox.note("ReadyToDrive seat massage result=" + res + " (" + detail + ")");
             }
         });
     }
@@ -398,9 +456,14 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
                     outC,
                     store.autoSeatVentEnabled(),
                     store.autoSeatVentMinC(),
+                    store.autoSeatVentSeats(),
+                    store.autoSeatVentLevel(),
                     store.autoSeatHeatEnabled(),
                     store.autoSeatHeatMaxC(),
+                    store.autoSeatHeatSeats(),
+                    store.autoSeatHeatLevel(),
                     store.autoSteerHeatEnabled(),
+                    store.autoSteerHeatLevel(),
                     passOcc,
                     rlOcc,
                     rrOcc
@@ -432,7 +495,7 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             }
         }
 
-        // Optional Driver Seat Massage Timer
+        // Optional Seat Massage Timer
         if (store.autoDriverMassageEnabled() && !appliedMassageThisTrip) {
             scheduleMassageCheckIfNeeded();
         }

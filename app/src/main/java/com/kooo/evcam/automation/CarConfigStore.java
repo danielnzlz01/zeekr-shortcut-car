@@ -92,15 +92,36 @@ public final class CarConfigStore {
     private static final String KEY_KEEP_RECIRC_AC_OFF = "rtd_keep_recirc_ac_off";
     private static final String KEY_AUTO_SEAT_VENT = "rtd_auto_seat_vent";
     private static final String KEY_AUTO_SEAT_VENT_MIN_C = "rtd_auto_seat_vent_min_c";
+    private static final String KEY_AUTO_SEAT_VENT_SEATS = "rtd_auto_seat_vent_seats";
+    private static final String KEY_AUTO_SEAT_VENT_LEVEL = "rtd_auto_seat_vent_level";
     private static final String KEY_AUTO_SEAT_HEAT = "rtd_auto_seat_heat";
     private static final String KEY_AUTO_SEAT_HEAT_MAX_C = "rtd_auto_seat_heat_max_c";
+    private static final String KEY_AUTO_SEAT_HEAT_SEATS = "rtd_auto_seat_heat_seats";
+    private static final String KEY_AUTO_SEAT_HEAT_LEVEL = "rtd_auto_seat_heat_level";
     private static final String KEY_AUTO_STEER_HEAT = "rtd_auto_steer_heat";
+    private static final String KEY_AUTO_STEER_HEAT_LEVEL = "rtd_auto_steer_heat_level";
     private static final String KEY_AUTO_DRIVER_MASSAGE = "rtd_auto_driver_massage";
     private static final String KEY_AUTO_MASSAGE_DELAY_MIN = "rtd_auto_massage_delay_min";
+    private static final String KEY_AUTO_MASSAGE_SEATS = "rtd_auto_massage_seats";
+    private static final String KEY_AUTO_MASSAGE_LEVEL = "rtd_auto_massage_level";
+
+    /** Bitmask flags for granular seat comfort targets. */
+    public static final int SEAT_DRIVER = 1;
+    public static final int SEAT_PASSENGER = 2;
+    public static final int SEAT_REAR = 4;
 
     public static final int DEFAULT_SEAT_VENT_MIN_C = 25;
+    public static final int DEFAULT_SEAT_VENT_SEATS = SEAT_DRIVER | SEAT_PASSENGER;
+    /** 0 = Auto (L2 at threshold, L3 at threshold + 4°C), 1..3 = fixed intensity level. */
+    public static final int DEFAULT_SEAT_VENT_LEVEL = 0;
     public static final int DEFAULT_SEAT_HEAT_MAX_C = 14;
+    public static final int DEFAULT_SEAT_HEAT_SEATS = SEAT_DRIVER | SEAT_PASSENGER | SEAT_REAR;
+    /** 0 = Auto (L2 at threshold, L3 at threshold - 4°C), 1..3 = fixed intensity level. */
+    public static final int DEFAULT_SEAT_HEAT_LEVEL = 0;
+    public static final int DEFAULT_STEER_HEAT_LEVEL = 0;
     public static final int DEFAULT_MASSAGE_DELAY_MIN = 20;
+    public static final int DEFAULT_MASSAGE_SEATS = SEAT_DRIVER;
+    public static final int DEFAULT_MASSAGE_LEVEL = 2;
 
     // Sentry Auto-Deterrence (legacy flat keys + per-tier profiles)
     private static final String KEY_DETER_ON_ALARM = "deter_on_alarm";
@@ -191,6 +212,15 @@ public final class CarConfigStore {
         return clampInt(prefs.getInt(KEY_AUTO_SEAT_VENT_MIN_C, DEFAULT_SEAT_VENT_MIN_C), 18, 35);
     }
 
+    public int autoSeatVentSeats() {
+        return sanitizeSeatMask(prefs.getInt(KEY_AUTO_SEAT_VENT_SEATS, DEFAULT_SEAT_VENT_SEATS),
+                SEAT_DRIVER | SEAT_PASSENGER, DEFAULT_SEAT_VENT_SEATS);
+    }
+
+    public int autoSeatVentLevel() {
+        return clampInt(prefs.getInt(KEY_AUTO_SEAT_VENT_LEVEL, DEFAULT_SEAT_VENT_LEVEL), 0, 3);
+    }
+
     public boolean autoSeatHeatEnabled() {
         return prefs.getBoolean(KEY_AUTO_SEAT_HEAT, false);
     }
@@ -199,8 +229,21 @@ public final class CarConfigStore {
         return clampInt(prefs.getInt(KEY_AUTO_SEAT_HEAT_MAX_C, DEFAULT_SEAT_HEAT_MAX_C), 0, 22);
     }
 
+    public int autoSeatHeatSeats() {
+        return sanitizeSeatMask(prefs.getInt(KEY_AUTO_SEAT_HEAT_SEATS, DEFAULT_SEAT_HEAT_SEATS),
+                SEAT_DRIVER | SEAT_PASSENGER | SEAT_REAR, DEFAULT_SEAT_HEAT_SEATS);
+    }
+
+    public int autoSeatHeatLevel() {
+        return clampInt(prefs.getInt(KEY_AUTO_SEAT_HEAT_LEVEL, DEFAULT_SEAT_HEAT_LEVEL), 0, 3);
+    }
+
     public boolean autoSteerHeatEnabled() {
         return prefs.getBoolean(KEY_AUTO_STEER_HEAT, false);
+    }
+
+    public int autoSteerHeatLevel() {
+        return clampInt(prefs.getInt(KEY_AUTO_STEER_HEAT_LEVEL, DEFAULT_STEER_HEAT_LEVEL), 0, 3);
     }
 
     public boolean autoDriverMassageEnabled() {
@@ -209,6 +252,20 @@ public final class CarConfigStore {
 
     public int autoMassageDelayMin() {
         return clampInt(prefs.getInt(KEY_AUTO_MASSAGE_DELAY_MIN, DEFAULT_MASSAGE_DELAY_MIN), 0, 60);
+    }
+
+    public int autoMassageSeats() {
+        return sanitizeSeatMask(prefs.getInt(KEY_AUTO_MASSAGE_SEATS, DEFAULT_MASSAGE_SEATS),
+                SEAT_DRIVER | SEAT_PASSENGER, DEFAULT_MASSAGE_SEATS);
+    }
+
+    public int autoMassageLevel() {
+        return clampInt(prefs.getInt(KEY_AUTO_MASSAGE_LEVEL, DEFAULT_MASSAGE_LEVEL), 1, 3);
+    }
+
+    public static int sanitizeSeatMask(int raw, int allowedBits, int fallback) {
+        int masked = raw & allowedBits;
+        return masked != 0 ? masked : fallback;
     }
 
     public float handoffTempC() {
@@ -606,16 +663,39 @@ public final class CarConfigStore {
             if (seatVent != null) ed.putBoolean(KEY_AUTO_SEAT_VENT, seatVent);
             Integer seatVentMin = optIntObj(rtd, "autoSeatVentMinC");
             if (seatVentMin != null) ed.putInt(KEY_AUTO_SEAT_VENT_MIN_C, clampInt(seatVentMin, 18, 35));
+            Integer seatVentSeats = optIntObj(rtd, "autoSeatVentSeats");
+            if (seatVentSeats != null) {
+                ed.putInt(KEY_AUTO_SEAT_VENT_SEATS,
+                        sanitizeSeatMask(seatVentSeats, SEAT_DRIVER | SEAT_PASSENGER, DEFAULT_SEAT_VENT_SEATS));
+            }
+            Integer seatVentLevel = optIntObj(rtd, "autoSeatVentLevel");
+            if (seatVentLevel != null) ed.putInt(KEY_AUTO_SEAT_VENT_LEVEL, clampInt(seatVentLevel, 0, 3));
             Boolean seatHeat = optBool(rtd, "autoSeatHeatEnabled");
             if (seatHeat != null) ed.putBoolean(KEY_AUTO_SEAT_HEAT, seatHeat);
             Integer seatHeatMax = optIntObj(rtd, "autoSeatHeatMaxC");
             if (seatHeatMax != null) ed.putInt(KEY_AUTO_SEAT_HEAT_MAX_C, clampInt(seatHeatMax, 0, 22));
+            Integer seatHeatSeats = optIntObj(rtd, "autoSeatHeatSeats");
+            if (seatHeatSeats != null) {
+                ed.putInt(KEY_AUTO_SEAT_HEAT_SEATS,
+                        sanitizeSeatMask(seatHeatSeats, SEAT_DRIVER | SEAT_PASSENGER | SEAT_REAR, DEFAULT_SEAT_HEAT_SEATS));
+            }
+            Integer seatHeatLevel = optIntObj(rtd, "autoSeatHeatLevel");
+            if (seatHeatLevel != null) ed.putInt(KEY_AUTO_SEAT_HEAT_LEVEL, clampInt(seatHeatLevel, 0, 3));
             Boolean steerHeat = optBool(rtd, "autoSteerHeatEnabled");
             if (steerHeat != null) ed.putBoolean(KEY_AUTO_STEER_HEAT, steerHeat);
+            Integer steerHeatLevel = optIntObj(rtd, "autoSteerHeatLevel");
+            if (steerHeatLevel != null) ed.putInt(KEY_AUTO_STEER_HEAT_LEVEL, clampInt(steerHeatLevel, 0, 3));
             Boolean drvMassage = optBool(rtd, "autoDriverMassageEnabled");
             if (drvMassage != null) ed.putBoolean(KEY_AUTO_DRIVER_MASSAGE, drvMassage);
             Integer massageDelay = optIntObj(rtd, "autoMassageDelayMin");
             if (massageDelay != null) ed.putInt(KEY_AUTO_MASSAGE_DELAY_MIN, clampInt(massageDelay, 0, 60));
+            Integer massageSeats = optIntObj(rtd, "autoMassageSeats");
+            if (massageSeats != null) {
+                ed.putInt(KEY_AUTO_MASSAGE_SEATS,
+                        sanitizeSeatMask(massageSeats, SEAT_DRIVER | SEAT_PASSENGER, DEFAULT_MASSAGE_SEATS));
+            }
+            Integer massageLevel = optIntObj(rtd, "autoMassageLevel");
+            if (massageLevel != null) ed.putInt(KEY_AUTO_MASSAGE_LEVEL, clampInt(massageLevel, 1, 3));
         }
 
         // Sentry Auto-Deterrence

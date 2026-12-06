@@ -1774,22 +1774,43 @@ public final class CarMoves {
      * never overriding an active massage session.
      */
     public static Job driverMassageOn(int level) {
+        return seatsMassageOn(true, false, level);
+    }
+
+    /**
+     * Starts driver and/or passenger seat massage at the requested level (1..3) if currently off,
+     * never overriding an already active massage session.
+     */
+    public static Job seatsMassageOn(boolean driver, boolean passenger, int level) {
         int clamped = Math.max(1, Math.min(3, level));
         return saving(c -> {
+            if (!driver && !passenger) {
+                return Result.NO_CHANGE;
+            }
             Integer sw = c.function("HVAC_FUNC_SEAT_MASSAGE_SWITCH", "IHvac");
             Integer lvlId = c.function("HVAC_FUNC_SEAT_MASSAGE", "IHvac");
             if (sw == null || lvlId == null) {
                 return Result.UNAVAILABLE;
             }
-            int zone = c.zone(CarNames.DRIVER);
-            Integer on = c.read(sw, zone);
-            if (on != null && on == 1) {
-                c.note("driver massage already on");
-                return Result.DONE;
+            boolean anyOk = false;
+            if (driver) {
+                anyOk |= startSeatMassageIfOff(c, sw, lvlId, c.zone(CarNames.DRIVER), clamped);
             }
-            c.write(sw, zone, 1);
-            return c.set(lvlId, zone, lvlId + clamped);
+            if (passenger) {
+                anyOk |= startSeatMassageIfOff(c, sw, lvlId, c.zone(CarNames.PASSENGER), clamped);
+            }
+            return anyOk ? Result.DONE : Result.UNAVAILABLE;
         });
+    }
+
+    private static boolean startSeatMassageIfOff(Car c, int swId, int lvlId, int zone, int level) {
+        Integer on = c.read(swId, zone);
+        if (on != null && on == 1) {
+            c.note("massage already on zone=" + zone);
+            return true;
+        }
+        c.write(swId, zone, 1);
+        return c.set(lvlId, zone, lvlId + level) == Result.DONE;
     }
 
     /**
@@ -1800,12 +1821,22 @@ public final class CarMoves {
     public static Job smartComfortNow() {
         return saving(c -> {
             int ventMinC = com.kooo.evcam.automation.CarConfigStore.DEFAULT_SEAT_VENT_MIN_C;
+            int ventSeats = com.kooo.evcam.automation.CarConfigStore.DEFAULT_SEAT_VENT_SEATS;
+            int ventLevel = com.kooo.evcam.automation.CarConfigStore.DEFAULT_SEAT_VENT_LEVEL;
             int heatMaxC = com.kooo.evcam.automation.CarConfigStore.DEFAULT_SEAT_HEAT_MAX_C;
+            int heatSeats = com.kooo.evcam.automation.CarConfigStore.DEFAULT_SEAT_HEAT_SEATS;
+            int heatLevel = com.kooo.evcam.automation.CarConfigStore.DEFAULT_SEAT_HEAT_LEVEL;
+            int steerLevel = com.kooo.evcam.automation.CarConfigStore.DEFAULT_STEER_HEAT_LEVEL;
             if (c.app != null) {
                 com.kooo.evcam.automation.CarConfigStore cfg =
                         com.kooo.evcam.automation.CarConfigStore.of(c.app);
                 ventMinC = cfg.autoSeatVentMinC();
+                ventSeats = cfg.autoSeatVentSeats();
+                ventLevel = cfg.autoSeatVentLevel();
                 heatMaxC = cfg.autoSeatHeatMaxC();
+                heatSeats = cfg.autoSeatHeatSeats();
+                heatLevel = cfg.autoSeatHeatLevel();
+                steerLevel = cfg.autoSteerHeatLevel();
             }
             Float cabinC = c.access.sensor(Signal.TEMP_INSIDE.id);
             Float outC = c.access.sensor(Signal.TEMP_OUTSIDE.id);
@@ -1822,7 +1853,9 @@ public final class CarMoves {
             com.kooo.evcam.automation.ReadyToDrive.ComfortPlan plan =
                     com.kooo.evcam.automation.ReadyToDrive.evaluateComfort(
                             true, false, temp, temp,
-                            true, ventMinC, true, heatMaxC, true,
+                            true, ventMinC, ventSeats, ventLevel,
+                            true, heatMaxC, heatSeats, heatLevel,
+                            true, steerLevel,
                             passOcc, rlOcc, rrOcc);
             if (plan.hasAnyAction()) {
                 c.note(String.format(Locale.US, "smartComfort temp=%s vent=%d/%d heat=%d/%d/%d/%d steer=%d",
