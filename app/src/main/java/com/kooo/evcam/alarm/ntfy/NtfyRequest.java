@@ -81,6 +81,15 @@ public final class NtfyRequest {
     /** 车机离线代客泊车守护（ValetGuard）告警与自动闭锁通知标签。 */
     public static final String TAGS_VALET = "car,valet,warning";
 
+    /** 远程车控快捷动作（car_action）确认回执标签。 */
+    public static final String TAGS_ACTION_ACK = "car,action,ack";
+
+    /** 车机 U 盘历史哨兵照片列表（usb_list）回复标签。 */
+    public static final String TAGS_USB_LIST = "car,usb,list";
+
+    /** 车机 U 盘历史哨兵原图（usb_photo）回复标签。 */
+    public static final String TAGS_USB_PHOTO = "car,usb,photo";
+
     /** 命令副通道后缀（{@code TOPIC-cmd}）。 */
     public static final String COMMAND_SUFFIX = "-cmd";
 

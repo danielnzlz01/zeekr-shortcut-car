@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.12-alpha] - 2026-12-06
+
+- Quick Car Actions (`SnapshotCommands` / `CarMoves`): added `cmd: "car_action"` over BT RFCOMM and `ntfy` for instant local ECARX controls (`camp_toggle`, `theater_toggle`, `mirror_fold`, `charge_port`, `close_doors`, `defrost_front`, `defrost_rear`, `massage_driver`, `massage_passenger`, `smart_comfort`, `recirc_toggle`) with silent `car,action,ack` confirmations.
+- Car USB Photo Browser (`SnapshotCommands`): added path-traversal-safe `cmd: "usb_list"` (newest 24 dashcam/Sentry USB photos metadata) and `cmd: "usb_photo"` (on-demand JPEG fetch over fast BT RFCOMM binary frame or `ntfy` attachment fallback).
+
 ## [4.25.5.11-alpha] - 2026-12-06
 
 - Live Telemetry (`SnapshotCommands`): fixed `ign` decoding using `Signal.IGNITION` integer codes (`ACC`/`ON`/`DRIVING`/`OFF` with direct `CarAccess` fallback) and added `circ` air recirculation mode (`1`=Inner, `2`=Outside, `3`=Auto).

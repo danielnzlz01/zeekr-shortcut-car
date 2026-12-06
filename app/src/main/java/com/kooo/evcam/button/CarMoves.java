@@ -1844,6 +1844,62 @@ public final class CarMoves {
     }
 
     /**
+     * Resolves a remote Quick Car Action wire key (from OpenZeekr BT RFCOMM or {@code ntfy})
+     * into a verified ECARX {@link Job}, or {@code null} if unknown.
+     */
+    static Job quickAction(String action) {
+        if (action == null) {
+            return null;
+        }
+        switch (action.trim().toLowerCase(Locale.ROOT)) {
+            case "camp_toggle":
+                return toggle("IVehicle", "SETTING_FUNC_CAMPING_MOD_SWITCH", CarNames.ALL);
+            case "theater_toggle":
+                return toggle("ISceneMode", "SCENE_FUNC_THEATER_MODE", CarNames.ALL);
+            case "mirror_fold":
+                return standstill(mirrors());
+            case "charge_port":
+                return standstill(toggle("IBcm", "BCM_FUNC_CHARGING_CAP", CarNames.ROW_2));
+            case "close_doors":
+                return standstill(closeDoors(
+                        Signal.DOOR_DRIVER,
+                        Signal.DOOR_PASSENGER,
+                        Signal.DOOR_REAR_LEFT,
+                        Signal.DOOR_REAR_RIGHT,
+                        Signal.DOOR_TRUNK
+                ));
+            case "defrost_front":
+                return toggle("IHvac", "HVAC_FUNC_DEFROST_FRONT_MAX", CarNames.ALL);
+            case "defrost_rear":
+                return toggle("IHvac", "HVAC_FUNC_DEFROST_REAR", CarNames.ROW_1_CENTER);
+            case "massage_driver":
+                return saving(massage(CarNames.DRIVER));
+            case "massage_passenger":
+                return saving(massage(CarNames.PASSENGER));
+            case "smart_comfort":
+                return saving(smartComfortNow());
+            case "recirc_toggle":
+                return circulation();
+            default:
+                return null;
+        }
+    }
+
+    public static boolean isKnownQuickAction(String action) {
+        return quickAction(action) != null;
+    }
+
+    public static void runQuickAction(Context app, String action,
+                                      java.util.function.BiConsumer<Result, String> done) {
+        Job job = quickAction(action);
+        if (job == null) {
+            done.accept(Result.UNAVAILABLE, "unknown action");
+            return;
+        }
+        runRemote(app, "car_action_" + action, job, done);
+    }
+
+    /**
      * 一键关窗、关四门与尾门、落中控锁（可选顺带开哨兵）并读回确认。
      * 仅在车停稳（{@link #STANDSTILL_KMH} 以内）执行，绝不在行进中关门或落锁。
      */
