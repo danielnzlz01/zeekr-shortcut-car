@@ -87,13 +87,38 @@ public final class SentryDeterrence {
         String slot = isAlarm ? DeterAudioStore.SLOT_TIER4 : DeterAudioStore.SLOT_TIER3;
         BlackBox.noteImportant("哨兵威慑：触发自动威慑 trigger=" + trigger
                 + " sound=" + profile.sound + " voice=" + profile.voice + " (" + cfg.voiceLang() + ")"
-                + " lights=[hzrd=" + profile.hazard + ",fog=" + profile.rearFog + ",hb=" + profile.highBeam + "]");
+                + " lights=[pos=" + profile.positionLights + ",hzrd=" + profile.hazard
+                + ",fog=" + profile.rearFog + ",hb=" + profile.highBeam + "]");
         executeProfile(app, slot, profile, cfg.voiceLang(), isAlarm ? 4 : 3, null);
+    }
+
+    /** Formats a concise combined diagnostic string for audio + per-lamp readback verification. */
+    public static String formatCombinedResult(boolean hasAudio, boolean audioOk, String audioDetail,
+                                              boolean hasLights, CarMoves.Result lightRes, String lightDetail) {
+        StringBuilder sb = new StringBuilder();
+        if (hasAudio) {
+            sb.append(audioOk ? "Audio ✓" : "Audio ✗");
+            if (!audioOk && audioDetail != null && !audioDetail.trim().isEmpty()) {
+                sb.append(" (").append(audioDetail.trim()).append(")");
+            }
+        }
+        if (hasLights) {
+            if (sb.length() > 0) sb.append(" · ");
+            boolean lightOk = lightRes == CarMoves.Result.DONE;
+            sb.append(lightOk ? "Lights ✓" : "Lights ✗");
+            if (lightDetail != null && !lightDetail.trim().isEmpty()) {
+                sb.append(" [").append(lightDetail.trim()).append("]");
+            } else if (lightRes != null) {
+                sb.append(" [").append(lightRes.name()).append("]");
+            }
+        }
+        return sb.toString();
     }
 
     /**
      * Executes a deterrence profile immediately (used both by live Sentry triggers and by OpenZeekr's
-     * on-demand Test Tier 3 / Test Tier 4 command, bypassing cooldown).
+     * on-demand Test Tier 3 / Test Tier 4 command, bypassing cooldown), waiting for BOTH audio and
+     * light readback verification before invoking {@code callback}.
      */
     public static void executeProfile(Context context, String slot, CarConfigStore.DeterProfile profile,
                                       String lang, int lightPulses, CarVoicePlayer.Callback callback) {
@@ -108,16 +133,41 @@ public final class SentryDeterrence {
             if (callback != null) callback.onComplete(true, "no deterrence actions enabled");
             return;
         }
+
+        final int totalTasks = (hasAudio ? 1 : 0) + (hasLights ? 1 : 0);
+        final java.util.concurrent.atomic.AtomicInteger remaining =
+                new java.util.concurrent.atomic.AtomicInteger(totalTasks);
+        final java.util.concurrent.atomic.AtomicBoolean audioOk =
+                new java.util.concurrent.atomic.AtomicBoolean(!hasAudio);
+        final java.util.concurrent.atomic.AtomicReference<String> audioDetail =
+                new java.util.concurrent.atomic.AtomicReference<>("");
+        final java.util.concurrent.atomic.AtomicReference<CarMoves.Result> lightRes =
+                new java.util.concurrent.atomic.AtomicReference<>(null);
+        final java.util.concurrent.atomic.AtomicReference<String> lightDetail =
+                new java.util.concurrent.atomic.AtomicReference<>("");
+
+        Runnable finishIfReady = () -> {
+            if (remaining.decrementAndGet() == 0 && callback != null) {
+                boolean lightsOk = !hasLights || lightRes.get() == CarMoves.Result.DONE;
+                boolean overallOk = (!hasAudio || audioOk.get()) && lightsOk;
+                String msg = formatCombinedResult(
+                        hasAudio, audioOk.get(), audioDetail.get(),
+                        hasLights, lightRes.get(), lightDetail.get());
+                callback.onComplete(overallOk, msg);
+            }
+        };
+
         if (hasLights) {
             CarMoves.runRemote(
                     app,
                     "sentry_deter_lights_" + slot,
-                    CarMoves.sentryLightDeterrence(profile.hazard, profile.rearFog, profile.highBeam, lightPulses),
+                    CarMoves.sentryLightDeterrence(
+                            profile.hazard, profile.rearFog, profile.highBeam, profile.positionLights, lightPulses),
                     (res, detail) -> {
                         BlackBox.note("哨兵威慑灯光(" + slot + ")：" + res + " (" + detail + ")");
-                        if (!hasAudio && callback != null) {
-                            callback.onComplete(res == CarMoves.Result.DONE, res + " · " + detail);
-                        }
+                        lightRes.set(res);
+                        lightDetail.set(detail == null ? "" : detail);
+                        finishIfReady.run();
                     }
             );
         }
@@ -130,7 +180,11 @@ public final class SentryDeterrence {
                     profile.voice,
                     lang,
                     customWav,
-                    callback
+                    (ok, detail) -> {
+                        audioOk.set(ok);
+                        audioDetail.set(detail == null ? "" : detail);
+                        finishIfReady.run();
+                    }
             );
         }
     }

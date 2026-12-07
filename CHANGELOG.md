@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.15-alpha] - 2026-12-07
+
+- Verified Exterior Light Deterrence & Diagnostics (`CarMoves` / `SentryDeterrence` / `CarConfigStore` / `SnapshotCommands`): added Zeekr 7X-verified DRL & Position Lamp flashing (`positionLights` via `BCM_FUNC_AUX_DAY_TI_RUNNG_LI_SWITCH` + `BCM_FUNC_AUX_POSN_LAMP_SWITCH`, restoring exact original lamp state in `finally`), strict per-lamp mid-pulse readback verification across DRL/Position, Hazard, Rear Fog, and High Beam, and combined audio + per-lamp readback diagnostics returned on `test_deter` (and returning `NO_CHANGE` from `findLights()` when no lamp flips so OpenZeekr falls back cleanly to Zeekr Cloud `FLASH`).
+
 ## [4.25.5.14-alpha] - 2026-12-06
 
 - Granular Smart Seat Comfort (`CarConfigStore` / `ReadyToDrive` / `CarMoves`): added per-seat target masks (`autoSeatVentSeats`, `autoSeatHeatSeats`, `autoMassageSeats`) and configurable intensity levels (`autoSeatVentLevel`, `autoSeatHeatLevel`, `autoSteerHeatLevel` supporting `Auto` or fixed `L1–L3`, plus `autoMassageLevel` `L1–L3`) with multi-seat massage support (`CarMoves.seatsMassageOn`) while respecting passenger and rear seat occupancy sensors.

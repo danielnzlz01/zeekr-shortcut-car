@@ -1675,4 +1675,38 @@ public class CarMovesTest {
         assertEquals(Signal.SUNROOF_SHADE.id + "=" + CarMoves.SHADE_POS_OPEN, car.writes.get(2));
         assertEquals(0x21030100 + "@" + shadeZone + "=1", car.writes.get(3));
     }
+
+    @Test
+    public void sentryLightsVerifyPositionReadbackAndRestoreOriginalState() {
+        FakeCar fake = new FakeCar();
+        // Position & DRL start ON (1) -> flash toggles to 0 and restores back to 1
+        fake.set(POSITION_LIGHT, ALL, 1);
+        fake.set(DAY_LIGHT, ALL, 1);
+
+        CarMoves.Car c = car(fake);
+        CarMoves.Result res = CarMoves.sentryLightDeterrence(false, false, false, true, 2).run(c);
+        assertEquals(CarMoves.Result.DONE, res);
+        assertTrue(c.detail().contains("DRL/Pos ✓"));
+        assertEquals(1, (int) fake.get(POSITION_LIGHT, ALL));
+        assertEquals(1, (int) fake.get(DAY_LIGHT, ALL));
+    }
+
+    @Test
+    public void sentryLightsReturnNoChangeWhenWritesDoNotFlipReadback() {
+        FakeCar fake = new FakeCar();
+        fake.applies = false; // accepts writes, but readback stays 0
+        fake.values.put(String.valueOf(Signal.LOW_BEAM.id), 0);
+
+        CarMoves.Car c = car(fake);
+        CarMoves.Result res = CarMoves.sentryLightDeterrence(true, true, false, false, 2).run(c);
+        assertEquals(CarMoves.Result.NO_CHANGE, res);
+        assertTrue(c.detail().contains("Hazard ✗(rb=0)"));
+        assertTrue(c.detail().contains("RearFog ✗(needs low beam)"));
+
+        String combined = com.kooo.evcam.alarm.SentryDeterrence.formatCombinedResult(
+                true, true, "ok", true, res, c.detail());
+        assertTrue(combined.contains("Audio ✓"));
+        assertTrue(combined.contains("Lights ✗"));
+        assertTrue(combined.contains("RearFog ✗(needs low beam)"));
+    }
 }

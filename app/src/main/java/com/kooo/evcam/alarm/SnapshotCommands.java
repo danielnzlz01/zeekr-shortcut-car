@@ -2270,6 +2270,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         boolean hazard = base.hazard;
         boolean rearFog = base.rearFog;
         boolean highBeam = base.highBeam;
+        boolean positionLights = base.positionLights;
         if (spec.rawPayload != null) {
             try {
                 if (spec.rawPayload.has("sound")) sound = spec.rawPayload.get("sound").getAsString();
@@ -2277,13 +2278,15 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 if (spec.rawPayload.has("hazard")) hazard = spec.rawPayload.get("hazard").getAsBoolean();
                 if (spec.rawPayload.has("rearFog")) rearFog = spec.rawPayload.get("rearFog").getAsBoolean();
                 if (spec.rawPayload.has("highBeam")) highBeam = spec.rawPayload.get("highBeam").getAsBoolean();
+                if (spec.rawPayload.has("positionLights")) positionLights = spec.rawPayload.get("positionLights").getAsBoolean();
             } catch (RuntimeException ignored) {
             }
         }
         CarConfigStore.DeterProfile profile = new CarConfigStore.DeterProfile(
-                true, sound, voice, hazard, rearFog, highBeam);
+                true, sound, voice, hazard, rearFog, highBeam, positionLights);
         BlackBox.note("哨兵威慑：远程测试 " + slot + " sound=" + profile.sound + " voice=" + profile.voice
-                + " lights=[hzrd=" + profile.hazard + ",fog=" + profile.rearFog + ",hb=" + profile.highBeam + "]");
+                + " lights=[pos=" + profile.positionLights + ",hzrd=" + profile.hazard
+                + ",fog=" + profile.rearFog + ",hb=" + profile.highBeam + "]");
         int pulses = com.kooo.evcam.sound.DeterAudioStore.SLOT_TIER4.equals(slot) ? 4 : 3;
         SentryDeterrence.executeProfile(app, slot, profile, lang, pulses,
                 (ok, detail) -> sendWarnAck(spec.reqId, ok, detail, sink));
