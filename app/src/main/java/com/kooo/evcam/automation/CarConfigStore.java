@@ -58,15 +58,23 @@ public final class CarConfigStore {
         public final boolean hazard;
         public final boolean rearFog;
         public final boolean highBeam;
+        public final boolean positionLights;
 
         public DeterProfile(boolean enabled, String sound, String voice,
                             boolean hazard, boolean rearFog, boolean highBeam) {
+            this(enabled, sound, voice, hazard, rearFog, highBeam, false);
+        }
+
+        public DeterProfile(boolean enabled, String sound, String voice,
+                            boolean hazard, boolean rearFog, boolean highBeam,
+                            boolean positionLights) {
             this.enabled = enabled;
             this.sound = sanitizeDeterSound(sound);
             this.voice = sanitizeDeterVoice(voice);
             this.hazard = hazard;
             this.rearFog = rearFog;
             this.highBeam = highBeam;
+            this.positionLights = positionLights;
         }
 
         public boolean hasAudio() {
@@ -74,7 +82,7 @@ public final class CarConfigStore {
         }
 
         public boolean hasAnyLight() {
-            return hazard || rearFog || highBeam;
+            return hazard || rearFog || highBeam || positionLights;
         }
     }
 
@@ -138,6 +146,7 @@ public final class CarConfigStore {
     private static final String KEY_T3_HAZARD = "deter_t3_hazard";
     private static final String KEY_T3_REAR_FOG = "deter_t3_rear_fog";
     private static final String KEY_T3_HIGH_BEAM = "deter_t3_high_beam";
+    private static final String KEY_T3_POSITION = "deter_t3_position";
     private static final String KEY_T3_CUSTOM_LABEL = "deter_t3_custom_label";
 
     private static final String KEY_T4_CONFIGURED = "deter_t4_cfg";
@@ -147,6 +156,7 @@ public final class CarConfigStore {
     private static final String KEY_T4_HAZARD = "deter_t4_hazard";
     private static final String KEY_T4_REAR_FOG = "deter_t4_rear_fog";
     private static final String KEY_T4_HIGH_BEAM = "deter_t4_high_beam";
+    private static final String KEY_T4_POSITION = "deter_t4_position";
     private static final String KEY_T4_CUSTOM_LABEL = "deter_t4_custom_label";
 
     // Offline Car-Side Valet Guard (Phase 4 consumes these)
@@ -329,7 +339,7 @@ public final class CarConfigStore {
             String legacySound = prefs.getBoolean(KEY_DETER_CHIME, true) ? "chime" : "none";
             String legacyVoice = prefs.getBoolean(KEY_DETER_VOICE, true) ? "sentry" : "none";
             boolean legacyLights = prefs.getBoolean(KEY_DETER_LIGHTS, true);
-            return new DeterProfile(legacyOn, legacySound, legacyVoice, legacyLights, legacyLights, false);
+            return new DeterProfile(legacyOn, legacySound, legacyVoice, legacyLights, legacyLights, false, legacyLights);
         }
         return new DeterProfile(
                 prefs.getBoolean(KEY_T3_ENABLED, false),
@@ -337,7 +347,8 @@ public final class CarConfigStore {
                 prefs.getString(KEY_T3_VOICE, "none"),
                 prefs.getBoolean(KEY_T3_HAZARD, true),
                 prefs.getBoolean(KEY_T3_REAR_FOG, false),
-                prefs.getBoolean(KEY_T3_HIGH_BEAM, false)
+                prefs.getBoolean(KEY_T3_HIGH_BEAM, false),
+                prefs.getBoolean(KEY_T3_POSITION, true)
         );
     }
 
@@ -347,7 +358,7 @@ public final class CarConfigStore {
             String legacySound = prefs.getBoolean(KEY_DETER_CHIME, true) ? "chime" : "none";
             String legacyVoice = prefs.getBoolean(KEY_DETER_VOICE, true) ? "sentry" : "none";
             boolean legacyLights = prefs.getBoolean(KEY_DETER_LIGHTS, true);
-            return new DeterProfile(legacyOn, legacySound, legacyVoice, legacyLights, legacyLights, false);
+            return new DeterProfile(legacyOn, legacySound, legacyVoice, legacyLights, legacyLights, false, legacyLights);
         }
         return new DeterProfile(
                 prefs.getBoolean(KEY_T4_ENABLED, true),
@@ -355,7 +366,8 @@ public final class CarConfigStore {
                 prefs.getString(KEY_T4_VOICE, "sentry"),
                 prefs.getBoolean(KEY_T4_HAZARD, true),
                 prefs.getBoolean(KEY_T4_REAR_FOG, true),
-                prefs.getBoolean(KEY_T4_HIGH_BEAM, false)
+                prefs.getBoolean(KEY_T4_HIGH_BEAM, false),
+                prefs.getBoolean(KEY_T4_POSITION, true)
         );
     }
 
@@ -730,6 +742,8 @@ public final class CarConfigStore {
                 if (rf != null) ed.putBoolean(KEY_T3_REAR_FOG, rf);
                 Boolean hb = optBool(t3, "highBeam");
                 if (hb != null) ed.putBoolean(KEY_T3_HIGH_BEAM, hb);
+                Boolean pos = optBool(t3, "positionLights");
+                if (pos != null) ed.putBoolean(KEY_T3_POSITION, pos);
             }
             JsonObject t4 = optObj(det, "tier4");
             if (t4 != null) {
@@ -746,6 +760,8 @@ public final class CarConfigStore {
                 if (rf != null) ed.putBoolean(KEY_T4_REAR_FOG, rf);
                 Boolean hb = optBool(t4, "highBeam");
                 if (hb != null) ed.putBoolean(KEY_T4_HIGH_BEAM, hb);
+                Boolean pos = optBool(t4, "positionLights");
+                if (pos != null) ed.putBoolean(KEY_T4_POSITION, pos);
             }
         }
 

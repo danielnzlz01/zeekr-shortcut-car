@@ -2010,49 +2010,150 @@ public final class CarMoves {
     }
 
     /**
-     * 寻车闪灯（仅闪双闪，不鸣笛、不改动迎宾灯开关设置）：暗处找车更安静礼貌，结束后务必全部复位关闭。
+     * 寻车闪灯（优先用经 7X 实测可写的日行灯/位置灯 + 双闪探针，并验证状态回读；
+     * 若所有车灯均未实际翻转则返回 NO_CHANGE，便于手机端自动回退到 Zeekr Cloud FLASH）。
      */
     public static Job findLights() {
-        return c -> flashWarningLights(c, true, false, false, 3, 800L, 450L);
+        return c -> flashWarningLights(c, true, false, false, true, 3, 650L, 400L);
     }
 
     /**
-     * 哨兵高危威慑灯光组合（双闪 + 后雾灯，不动充电口灯与迎宾灯开关设置）：闪约 4 秒后全部复位关闭。
+     * 哨兵高危威慑灯光组合（日行灯/位置灯 + 双闪 + 后雾灯）：闪约 4 秒后全部精准恢复原状。
      */
     public static Job sentryLightDeterrence() {
-        return sentryLightDeterrence(true, true, false, 4);
+        return sentryLightDeterrence(true, true, false, true, 4);
     }
 
     /**
-     * Per-tier configurable light deterrence: independently controls hazard blinkers, rear fog lamp,
-     * and experimental high-beam flash (`Signal.HIGH_BEAM_FLASH`), resetting every written lamp to 0
-     * in `finally` without touching persistent vehicle light switches.
+     * Backwards-compatible 4-arg overload (delegates to 5-arg overload with {@code positionLights = false}).
      */
     public static Job sentryLightDeterrence(boolean hazard, boolean rearFog, boolean highBeam, int pulses) {
+        return sentryLightDeterrence(hazard, rearFog, highBeam, false, pulses);
+    }
+
+    /**
+     * Per-tier configurable light deterrence with strict ECARX readback verification:
+     * independently controls DRL/position lamps (Zeekr 7X field-proven writable via
+     * {@code BCM_FUNC_AUX_DAY_TI_RUNNG_LI_SWITCH} + {@code BCM_FUNC_AUX_POSN_LAMP_SWITCH}),
+     * hazard blinkers, rear fog lamp, and high beam, restoring every lamp's original state in
+     * {@code finally} and returning {@link Result#DONE} ONLY when at least one lamp's readback
+     * actually changed state.
+     */
+    public static Job sentryLightDeterrence(boolean hazard, boolean rearFog, boolean highBeam,
+                                            boolean positionLights, int pulses) {
         int clampedPulses = Math.max(1, Math.min(8, pulses));
-        return c -> flashWarningLights(c, hazard, rearFog, highBeam, clampedPulses, 600L, 400L);
+        return c -> flashWarningLights(c, hazard, rearFog, highBeam, positionLights, clampedPulses, 600L, 400L);
+    }
+
+    private static Integer resolveFirstFunction(Car c, String[][] candidates) {
+        for (String[] pair : candidates) {
+            Integer id = c.names.function(pair[0], pair[1]);
+            if (id != null) {
+                return id;
+            }
+        }
+        return null;
     }
 
     private static Result flashWarningLights(Car c, boolean includeHazard, boolean includeRearFog,
-                                             boolean includeHighBeam, int pulses, long onMs, long offMs) {
-        if (!includeHazard && !includeRearFog && !includeHighBeam) {
+                                             boolean includeHighBeam, boolean includePosition,
+                                             int pulses, long onMs, long offMs) {
+        if (!includeHazard && !includeRearFog && !includeHighBeam && !includePosition) {
             return Result.NO_CHANGE;
         }
-        Integer hzrdObj = c.names.function("ILamp", "BCM_FUNC_SWT_LI_HZRD_WARN");
-        int hzrdId = hzrdObj != null ? hzrdObj : 0x2b030900;
-        int fogId = Signal.REAR_FOG.id;
-        int highBeamId = Signal.HIGH_BEAM_FLASH.id;
         int all = c.all();
 
-        boolean anyAccepted = false;
+        // 1. DRL + Position lamps (field-proven writable on Zeekr 7X in CarMoves.drivingLights)
+        Integer dayId = includePosition ? c.names.function("ILamp", "BCM_FUNC_AUX_DAY_TI_RUNNG_LI_SWITCH") : null;
+        Integer posId = includePosition ? c.names.function("ILamp", "BCM_FUNC_AUX_POSN_LAMP_SWITCH") : null;
+        Integer beforeDay = dayId != null ? c.read(dayId, all) : null;
+        Integer beforePos = posId != null ? c.read(posId, all) : null;
+        int posOrig = (beforePos != null && beforePos == 1) ? 1 : 0;
+        int dayOrig = (beforeDay != null && beforeDay == 1) ? 1 : posOrig;
+        int posPulse = posOrig == 1 ? 0 : 1;
+
+        // 2. Hazard blinkers (probe ILamp & IBcm candidate names, fallback 0x2b030900)
+        Integer hzrdResolved = includeHazard ? resolveFirstFunction(c, new String[][]{
+                {"ILamp", "BCM_FUNC_SWT_LI_HZRD_WARN"},
+                {"IBcm", "BCM_FUNC_SWT_LI_HZRD_WARN"},
+                {"ILamp", "BCM_FUNC_LIGHT_HAZARD"},
+                {"IBcm", "BCM_FUNC_LIGHT_HAZARD"},
+                {"ILamp", "SETTING_FUNC_HAZARD_LIGHT"},
+        }) : null;
+        int hzrdId = hzrdResolved != null ? hzrdResolved : 0x2b030900;
+
+        // 3. Rear fog (0x21050500 — note Lab 0.13.0: Zeekr BCM requires Low Beam ON for rear fog)
+        int fogId = Signal.REAR_FOG.id;
+        Integer lowBeamBefore = includeRearFog ? c.access.read(Signal.LOW_BEAM.id) : null;
+
+        // 4. High beam (try both HIGH_BEAM 0x21050200 and HIGH_BEAM_FLASH 0x2A091300)
+        int highBeamId = Signal.HIGH_BEAM.id;
+        int highBeamFlashId = Signal.HIGH_BEAM_FLASH.id;
+
+        boolean posAccepted = false, posVerified = false;
+        boolean hzrdAccepted = false, hzrdVerified = false;
+        boolean fogAccepted = false, fogVerified = false;
+        boolean hbAccepted = false, hbVerified = false;
+
         try {
             for (int i = 0; i < pulses; i++) {
-                boolean hOn = includeHazard && (c.access.write(hzrdId, 1) || c.write(hzrdId, all, 1));
-                boolean fOn = includeRearFog && (c.access.write(fogId, 1) || c.write(fogId, all, 1));
-                boolean hbOn = includeHighBeam && (c.access.write(highBeamId, 1) || c.write(highBeamId, all, 1));
-                anyAccepted |= (hOn || fOn || hbOn);
+                if (includePosition && (posId != null || dayId != null)) {
+                    if (dayId != null) posAccepted |= c.write(dayId, all, posPulse);
+                    if (posId != null) posAccepted |= c.write(posId, all, posPulse);
+                }
+                if (includeHazard) {
+                    hzrdAccepted |= (c.access.write(hzrdId, 1) || c.write(hzrdId, all, 1));
+                }
+                if (includeRearFog) {
+                    fogAccepted |= (c.access.write(fogId, 1) || c.write(fogId, all, 1));
+                }
+                if (includeHighBeam) {
+                    hbAccepted |= (c.access.write(highBeamId, 1) || c.write(highBeamId, all, 1));
+                    hbAccepted |= (c.access.write(highBeamFlashId, 1) || c.write(highBeamFlashId, all, 1));
+                }
+
                 c.sleeper.sleep(onMs);
 
+                // Mid-pulse readback verification (did each lamp ACTUALLY flip state?)
+                if (includePosition && !posVerified) {
+                    Integer pMid = posId != null ? c.read(posId, all) : null;
+                    Integer dMid = dayId != null ? c.read(dayId, all) : null;
+                    if ((pMid != null && pMid == posPulse) || (dMid != null && dMid == posPulse)) {
+                        posVerified = true;
+                    }
+                }
+                if (includeHazard && !hzrdVerified) {
+                    Integer hMid = c.access.read(hzrdId);
+                    if (hMid == null) hMid = c.read(hzrdId, all);
+                    Integer indMid = c.access.read(Signal.INDICATOR_DISPLAY.id);
+                    Integer tlMid = c.access.read(Signal.TURN_LEFT.id);
+                    Integer trMid = c.access.read(Signal.TURN_RIGHT.id);
+                    if ((hMid != null && hMid == 1)
+                            || (indMid != null && indMid == 3)
+                            || (tlMid != null && tlMid == 1 && trMid != null && trMid == 1)) {
+                        hzrdVerified = true;
+                    }
+                }
+                if (includeRearFog && !fogVerified) {
+                    Integer fMid = c.access.read(fogId);
+                    if (fMid == null) fMid = c.read(fogId, all);
+                    if (fMid != null && fMid == 1) {
+                        fogVerified = true;
+                    }
+                }
+                if (includeHighBeam && !hbVerified) {
+                    Integer hbMid = c.access.read(highBeamId);
+                    Integer hbfMid = c.access.read(highBeamFlashId);
+                    if ((hbMid != null && hbMid == 1) || (hbfMid != null && hbfMid == 1)) {
+                        hbVerified = true;
+                    }
+                }
+
+                // Off phase (restore exact original state)
+                if (includePosition) {
+                    if (dayId != null) c.write(dayId, all, dayOrig);
+                    if (posId != null) c.write(posId, all, posOrig);
+                }
                 if (includeHazard) {
                     c.access.write(hzrdId, 0);
                     c.write(hzrdId, all, 0);
@@ -2064,12 +2165,18 @@ public final class CarMoves {
                 if (includeHighBeam) {
                     c.access.write(highBeamId, 0);
                     c.write(highBeamId, all, 0);
+                    c.access.write(highBeamFlashId, 0);
+                    c.write(highBeamFlashId, all, 0);
                 }
                 if (i + 1 < pulses) {
                     c.sleeper.sleep(offMs);
                 }
             }
         } finally {
+            if (includePosition) {
+                if (dayId != null) c.write(dayId, all, dayOrig);
+                if (posId != null) c.write(posId, all, posOrig);
+            }
             if (includeHazard) {
                 c.access.write(hzrdId, 0);
                 c.write(hzrdId, all, 0);
@@ -2081,11 +2188,39 @@ public final class CarMoves {
             if (includeHighBeam) {
                 c.access.write(highBeamId, 0);
                 c.write(highBeamId, all, 0);
+                c.access.write(highBeamFlashId, 0);
+                c.write(highBeamFlashId, all, 0);
             }
         }
-        c.note("lights pulses=" + pulses + " hazard=" + includeHazard
-                + " fog=" + includeRearFog + " highBeam=" + includeHighBeam + " ok=" + anyAccepted);
-        return anyAccepted ? Result.DONE : Result.UNAVAILABLE;
+
+        List<String> summary = new ArrayList<>();
+        if (includePosition) {
+            summary.add(posVerified ? "DRL/Pos ✓"
+                    : (posId == null && dayId == null ? "DRL/Pos ✗(no API)"
+                    : (posAccepted ? "DRL/Pos ✗(rb=" + posOrig + ")" : "DRL/Pos ✗(refused)")));
+        }
+        if (includeHazard) {
+            summary.add(hzrdVerified ? "Hazard ✓"
+                    : (hzrdAccepted ? "Hazard ✗(rb=0)" : "Hazard ✗(refused)"));
+        }
+        if (includeRearFog) {
+            boolean lowOff = lowBeamBefore == null || lowBeamBefore == 0;
+            summary.add(fogVerified ? "RearFog ✓"
+                    : (lowOff ? "RearFog ✗(needs low beam)"
+                    : (fogAccepted ? "RearFog ✗(rb=0)" : "RearFog ✗(refused)")));
+        }
+        if (includeHighBeam) {
+            summary.add(hbVerified ? "HighBeam ✓"
+                    : (hbAccepted ? "HighBeam ✗(rb=0)" : "HighBeam ✗(refused)"));
+        }
+        c.note(String.join(", ", summary));
+
+        boolean anyVerified = posVerified || hzrdVerified || fogVerified || hbVerified;
+        boolean anyAccepted = posAccepted || hzrdAccepted || fogAccepted || hbAccepted;
+        if (anyVerified) {
+            return Result.DONE;
+        }
+        return anyAccepted ? Result.NO_CHANGE : Result.UNAVAILABLE;
     }
 
     // ================================================================= 纯函数
