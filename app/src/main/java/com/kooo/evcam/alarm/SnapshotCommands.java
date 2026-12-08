@@ -570,10 +570,31 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     /**
+     * Pure helper: whether to draw the bottom-left timestamp overlay on a snapshot/alert.
+     * When the DVR recorder already burns its top-left timestamp watermark ({@code dvrWatermarkEnabled}),
+     * full 4-cam grids ({@link ViewMode#ALL}) and {@link ViewMode#FRONT} (quadrant 0, top-left) already
+     * include it — adding a second bottom-left timestamp creates a double timestamp. Only single-camera
+     * crops that exclude the top-left corner ({@code REAR}/{@code LEFT}/{@code RIGHT}) or captures taken
+     * with DVR watermark disabled need the bottom-left stamp.
+     */
+    public static boolean shouldAddBottomStamp(ViewMode view, boolean dvrWatermarkEnabled) {
+        if (!dvrWatermarkEnabled) {
+            return true;
+        }
+        return view != null && view != ViewMode.ALL && view != ViewMode.FRONT;
+    }
+
+    /**
      * 把环视原图文件按指定视角（全部 4 路或单路象限）与画质档位编码成带时间戳的 JPEG。
      */
     public static byte[] encodeSnapshot(File file, ViewMode view, QualityTier quality,
                                         boolean straighten, float fov, String projection) {
+        return encodeSnapshot(file, view, quality, straighten, fov, projection, false);
+    }
+
+    public static byte[] encodeSnapshot(File file, ViewMode view, QualityTier quality,
+                                        boolean straighten, float fov, String projection,
+                                        boolean dvrWatermarkEnabled) {
         if (file == null || !file.exists()) {
             return null;
         }
@@ -621,8 +642,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 working = scaled;
             }
 
-            String stampText = SentryAlerts.shotAt(file) + " · " + view.wire.toUpperCase(Locale.ROOT);
-            stamped = AlertPicture.stamped(working, stampText);
+            if (shouldAddBottomStamp(view, dvrWatermarkEnabled)) {
+                String stampText = SentryAlerts.shotAt(file) + " · " + view.wire.toUpperCase(Locale.ROOT);
+                stamped = AlertPicture.stamped(working, stampText);
+            }
             Bitmap toEncode = stamped != null ? stamped : working;
             return AlertPicture.jpegUnderWithMaxQuality(
                     toEncode,
@@ -1910,7 +1933,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 spec.quality,
                 cfg.isFisheyeCorrection(),
                 cfg.getFisheyeFov(),
-                cfg.getFisheyeProjection()
+                cfg.getFisheyeProjection(),
+                cfg.isTimestampWatermarkEnabled()
         );
         if (jpeg == null) {
             sendErrorReplySync(spec, "Could not encode snapshot within budget", sink);
@@ -2443,7 +2467,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     spec.quality,
                     cfg.isFisheyeCorrection(),
                     cfg.getFisheyeFov(),
-                    cfg.getFisheyeProjection()
+                    cfg.getFisheyeProjection(),
+                    cfg.isTimestampWatermarkEnabled()
             );
             if (jpeg == null) {
                 String tags = usbPhotoReplyTags(spec.reqId, false);

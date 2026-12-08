@@ -622,6 +622,21 @@ public class SnapshotCommandsTest {
         assertEquals("car,logs,sync,req_sl_1,ok", SnapshotCommands.logsSyncReplyTags("sl_1", true));
     }
 
+    @Test
+    public void shouldAddBottomStampAvoidsDoubleTimestampWhenDvrWatermarkActive() {
+        // When DVR top-left watermark is ON: skip bottom stamp on ALL and FRONT, keep on REAR/LEFT/RIGHT.
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldAddBottomStamp(SnapshotCommands.ViewMode.ALL, true));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldAddBottomStamp(SnapshotCommands.ViewMode.FRONT, true));
+        assertTrue(SnapshotCommands.shouldAddBottomStamp(SnapshotCommands.ViewMode.REAR, true));
+        assertTrue(SnapshotCommands.shouldAddBottomStamp(SnapshotCommands.ViewMode.LEFT, true));
+        assertTrue(SnapshotCommands.shouldAddBottomStamp(SnapshotCommands.ViewMode.RIGHT, true));
+
+        // When DVR watermark is OFF: every view gets the single bottom-left stamp.
+        for (SnapshotCommands.ViewMode mode : SnapshotCommands.ViewMode.values()) {
+            assertTrue(SnapshotCommands.shouldAddBottomStamp(mode, false));
+        }
+    }
+
     private static byte[] buildMinimalValidWav(int samples) {
         int dataBytes = samples * 2;
         java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
