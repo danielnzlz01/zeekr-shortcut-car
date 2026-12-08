@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.17-alpha] - 2026-12-08
+
+- Single Clean Timestamp on Sentry & Snapshot Photos (`SentryAlerts` / `SnapshotCommands`): skips the redundant bottom-left `AlertPicture.stamped` overlay on full 4-camera (`ALL`) and `FRONT` captures whenever the DVR top-left timestamp watermark (`AppConfig.isTimestampWatermarkEnabled()`) is active, keeping a single bottom-left stamp only on `REAR`/`LEFT`/`RIGHT` single-camera crops or when the DVR watermark is disabled.
+
 ## [4.25.5.16-alpha] - 2026-12-07
 
 - Live Telemetry Sentry Readback (`SnapshotCommands`): queries `Signal.SENTRY_MODE` directly from ECARX `CarAccess` first inside `buildLiveStatusJson` (falling back to cached `Readings` only if unavailable) so on-demand refreshes never show stale `Sentry Alert` after Sentry is turned off while parked.

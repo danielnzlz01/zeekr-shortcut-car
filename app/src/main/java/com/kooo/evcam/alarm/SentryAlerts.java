@@ -341,12 +341,13 @@ public final class SentryAlerts implements Telemetry.Listener {
             boolean straighten = config.isFisheyeCorrection();
             float fov = config.getFisheyeFov();
             String projection = config.getFisheyeProjection();
+            boolean dvrWatermark = config.isTimestampWatermarkEnabled();
             sender.execute(() -> {
                 AlertChannel.Result result;
                 int pictureBytes = 0;
                 try {
                     // 做不成图的原因 picture 自己记进黑匣子
-                    byte[] jpeg = photo == null ? null : picture(photo, straighten, fov, projection);
+                    byte[] jpeg = photo == null ? null : picture(photo, straighten, fov, projection, dvrWatermark);
                     if (jpeg == null) {
                         result = channel.sendText(title, body, alertTags, priority);
                     } else {
@@ -444,6 +445,10 @@ public final class SentryAlerts implements Telemetry.Listener {
      * 压进 100 KB。做不成返回 null（只发文字），为什么做不成记进黑匣子。在发送线程上。
      */
     static byte[] picture(File file, boolean straighten, float fov, String projection) {
+        return picture(file, straighten, fov, projection, false);
+    }
+
+    static byte[] picture(File file, boolean straighten, float fov, String projection, boolean dvrWatermarkEnabled) {
         Bitmap decoded = null;
         Bitmap straight = null;
         Bitmap stamped = null;
@@ -463,7 +468,9 @@ public final class SentryAlerts implements Telemetry.Listener {
                 return null;
             }
             straight = AlertPicture.straighten(decoded, straighten, fov, projection);
-            stamped = AlertPicture.stamped(straight, shotAt(file));
+            if (SnapshotCommands.shouldAddBottomStamp(SnapshotCommands.ViewMode.ALL, dvrWatermarkEnabled)) {
+                stamped = AlertPicture.stamped(straight, shotAt(file));
+            }
             byte[] jpeg = AlertPicture.jpegUnder(stamped != null ? stamped : straight, PictureBudget.ALERT_BYTES);
             if (jpeg == null) {
                 BlackBox.note("哨兵提醒：环视那一张压不进 " + PictureBudget.size(PictureBudget.ALERT_BYTES) + "，只发文字");
