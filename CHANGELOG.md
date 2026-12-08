@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.18-alpha] - 2026-12-08
+
+- Hardened Offline Auto-Sentry (`OfflineAutoSentry`): extended cached pre-garage entrance GPS validity from 15 min to 60 min (for circling full multi-level underground garages), extended dark-mode settle retries from 45 s to 15 min, added live ECARX `CarAccess` readback for doors/trunk/frunk/seats/Sentry (covering `DOOR_TRUNK`/`DOOR_FRUNK` not polled in `readWhileParked`), and kept an instant closure listener active while dark & waiting so unloading the trunk/frunk for 5+ min arms Sentry right after closing.
+
 ## [4.25.5.17-alpha] - 2026-12-08
 
 - Single Clean Timestamp on Sentry & Snapshot Photos (`SentryAlerts` / `SnapshotCommands`): skips the redundant bottom-left `AlertPicture.stamped` overlay on full 4-camera (`ALL`) and `FRONT` captures whenever the DVR top-left timestamp watermark (`AppConfig.isTimestampWatermarkEnabled()`) is active, keeping a single bottom-left stamp only on `REAR`/`LEFT`/`RIGHT` single-camera crops or when the DVR watermark is disabled.

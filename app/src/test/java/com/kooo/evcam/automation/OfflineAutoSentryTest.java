@@ -51,13 +51,26 @@ public class OfflineAutoSentryTest {
     }
 
     @Test
+    public void armsUndergroundAfter35MinCirclingUsingCachedEntranceGps() {
+        // Packed multi-level underground garage: 35 min since losing GPS at entrance (<= 60 min limit)
+        OfflineAutoSentry.Input in = new OfflineAutoSentry.Input(
+                0f, "P", false, false, 0,
+                null, null, null, null,
+                37.7850, -122.4194, 35 * 60_000L);
+        OfflineAutoSentry.Decision d = OfflineAutoSentry.decide(in, true, Collections.singletonList(HOME));
+        assertEquals(OfflineAutoSentry.Action.ARM_NOW, d.action);
+        assertTrue(d.detail.contains("cached GPS"));
+    }
+
+    @Test
     public void skipsFailSafeWhenTrustedZonesExistAndGpsIsStaleOrMissing() {
         OfflineAutoSentry.Input in = new OfflineAutoSentry.Input(
                 0f, "P", false, false, 0,
                 null, null, null, null,
-                37.7850, -122.4194, 20 * 60_000L); // > 15 min stale
+                37.7850, -122.4194, 65 * 60_000L); // > 60 min stale
         OfflineAutoSentry.Decision d = OfflineAutoSentry.decide(in, true, Collections.singletonList(HOME));
         assertEquals(OfflineAutoSentry.Action.SKIP_NO_GPS, d.action);
+        assertTrue(OfflineAutoSentry.CHECK_DELAYS_MS[OfflineAutoSentry.CHECK_DELAYS_MS.length - 1] >= 15 * 60_000L);
     }
 
     @Test
