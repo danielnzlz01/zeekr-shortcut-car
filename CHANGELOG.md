@@ -11,6 +11,12 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.16-alpha] - 2026-12-07
+
+- Live Telemetry Sentry Readback (`SnapshotCommands`): queries `Signal.SENTRY_MODE` directly from ECARX `CarAccess` first inside `buildLiveStatusJson` (falling back to cached `Readings` only if unavailable) so on-demand refreshes never show stale `Sentry Alert` after Sentry is turned off while parked.
+- Accurate Trip Start/End Zones & Stale Route Cleanup (`TripChargeRecorder`): uses live vehicle GPS only (no stale persisted GPS fallback), locks `startZone` only within the initial 90 s / 0.5 km window, always updates `endZone` on every live GPS fix (clearing it when leaving a Trusted Area), and runs a one-time migration clearing historical identical `X -> X` routes.
+- Concise Deterrence Diagnostics (`CarMoves`): suppresses verbose raw `write 0x...` hex lines in `flashWarningLights` so `outcome.detail` reports only the clean per-lamp readback summary.
+
 ## [4.25.5.15-alpha] - 2026-12-07
 
 - Verified Exterior Light Deterrence & Diagnostics (`CarMoves` / `SentryDeterrence` / `CarConfigStore` / `SnapshotCommands`): added Zeekr 7X-verified DRL & Position Lamp flashing (`positionLights` via `BCM_FUNC_AUX_DAY_TI_RUNNG_LI_SWITCH` + `BCM_FUNC_AUX_POSN_LAMP_SWITCH`, restoring exact original lamp state in `finally`), strict per-lamp mid-pulse readback verification across DRL/Position, Hazard, Rear Fog, and High Beam, and combined audio + per-lamp readback diagnostics returned on `test_deter` (and returning `NO_CHANGE` from `findLights()` when no lamp flips so OpenZeekr falls back cleanly to Zeekr Cloud `FLASH`).

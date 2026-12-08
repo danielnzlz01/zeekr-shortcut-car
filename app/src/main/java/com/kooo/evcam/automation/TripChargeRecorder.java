@@ -42,12 +42,15 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
     private static final String KEY_CHARGES_JSON = "charges_json";
     private static final String KEY_NEXT_TRIP_ID = "next_trip_id";
     private static final String KEY_NEXT_CHARGE_ID = "next_charge_id";
+    private static final String KEY_ZONE_MIGRATED_V1 = "trips_zone_migrated_v1";
 
     static final int MAX_RECORDS = 100;
     static final long TRIP_PARK_SETTLE_SEC = 20L;
     static final long MIN_TRIP_DURATION_SEC = 60L;
     static final float MIN_TRIP_DIST_KM = 0.3f;
     static final int MIN_CHARGE_SOC_GAIN = 2;
+    static final long TRIP_START_ZONE_WINDOW_SEC = 90L;
+    static final float TRIP_START_ZONE_MAX_DIST_KM = 0.5f;
 
     /** Single telemetry observation fed into the pure {@link Engine}. */
     public static final class Sample {
@@ -61,6 +64,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         public final Float outTempC;
         public final Float battTempC;
         public final Boolean chargePortOpen;
+        /** {@code null} when no live GPS fix is available; {@code ""} when live GPS is outside all Trusted Areas. */
         public final String zoneName;
 
         public Sample(long nowSec, String gear, Float speedKmh, Float odoKm,
@@ -77,7 +81,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             this.outTempC = outTempC;
             this.battTempC = battTempC;
             this.chargePortOpen = chargePortOpen;
-            this.zoneName = zoneName == null ? "" : zoneName.trim();
+            this.zoneName = zoneName == null ? null : zoneName.trim();
         }
     }
 
@@ -269,6 +273,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         private float tripOutTempSum;
         private int tripOutTempCount;
         private String tripStartZone = "";
+        private boolean tripStartZoneLocked;
         private String tripLastZone = "";
 
         // Active charge session state
@@ -324,6 +329,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             boolean drivingSignal = isDrivingGear || isMoving;
             Integer socInt = s.socPct != null ? Math.round(s.socPct) : null;
             Integer rangeInt = s.rangeKm != null ? Math.round(s.rangeKm) : null;
+            String nonNullZone = s.zoneName == null ? "" : s.zoneName;
 
             // --- Charge session tracking ---
             if (inCharge) {
@@ -340,24 +346,24 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                     if (s.battTempC != null && (chargePeakBattC == null || s.battTempC > chargePeakBattC)) {
                         chargePeakBattC = s.battTempC;
                     }
-                    if (!s.zoneName.isEmpty() && chargeZone.isEmpty()) {
-                        chargeZone = s.zoneName;
+                    if (!nonNullZone.isEmpty() && chargeZone.isEmpty()) {
+                        chargeZone = nonNullZone;
                     }
                 }
             } else if (!drivingSignal && (isParkGear || s.gear == null)) {
                 if (Boolean.TRUE.equals(s.chargePortOpen)) {
-                    startCharge(s.nowSec, socInt, rangeInt, s.battTempC, s.zoneName);
+                    startCharge(s.nowSec, socInt, rangeInt, s.battTempC, nonNullZone);
                 } else if (socInt != null) {
                     if (parkedBaseSoc == null || socInt < parkedBaseSoc) {
                         parkedBaseSoc = socInt;
                         parkedBaseRange = rangeInt;
                         parkedBaseBattC = s.battTempC;
                         parkedBaseSec = s.nowSec;
-                        parkedBaseZone = s.zoneName;
+                        parkedBaseZone = nonNullZone;
                     } else if (socInt - parkedBaseSoc >= MIN_CHARGE_SOC_GAIN) {
                         startCharge(parkedBaseSec > 0L ? parkedBaseSec : s.nowSec,
                                 parkedBaseSoc, parkedBaseRange, parkedBaseBattC,
-                                !parkedBaseZone.isEmpty() ? parkedBaseZone : s.zoneName);
+                                !parkedBaseZone.isEmpty() ? parkedBaseZone : nonNullZone);
                         chargePeakSoc = socInt;
                         chargePeakRange = rangeInt;
                         if (s.battTempC != null && (chargePeakBattC == null || s.battTempC > chargePeakBattC)) {
@@ -388,8 +394,15 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                     tripRegenTicks = 0;
                     tripOutTempSum = 0f;
                     tripOutTempCount = 0;
-                    tripStartZone = s.zoneName;
-                    tripLastZone = s.zoneName;
+                    if (s.zoneName != null) {
+                        tripStartZone = s.zoneName;
+                        tripStartZoneLocked = true;
+                        tripLastZone = s.zoneName;
+                    } else {
+                        tripStartZone = "";
+                        tripStartZoneLocked = false;
+                        tripLastZone = "";
+                    }
                     accumulateTripSample(s, socInt, rangeInt);
                 }
             } else {
@@ -461,8 +474,17 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                 tripOutTempSum += s.outTempC;
                 tripOutTempCount++;
             }
-            if (!s.zoneName.isEmpty()) {
-                if (tripStartZone.isEmpty()) tripStartZone = s.zoneName;
+            if (s.zoneName != null) {
+                if (!tripStartZoneLocked) {
+                    long elapsed = Math.max(0L, s.nowSec - tripStartSec);
+                    float distSoFar = (tripStartOdo != null && tripLastOdo != null && tripLastOdo >= tripStartOdo)
+                            ? (tripLastOdo - tripStartOdo) : 0f;
+                    if (elapsed <= TRIP_START_ZONE_WINDOW_SEC && distSoFar < TRIP_START_ZONE_MAX_DIST_KM) {
+                        tripStartZone = s.zoneName;
+                    }
+                    tripStartZoneLocked = true;
+                }
+                // Always update end zone on every live GPS fix (including "" after leaving a Trusted Area)
                 tripLastZone = s.zoneName;
             }
         }
@@ -542,6 +564,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             INSTANCE.app = appCtx;
             if (!INSTANCE.installed) {
                 INSTANCE.installed = true;
+                migrateStaleZonesIfNeeded(appCtx);
                 SharedPreferences p = prefsOf(appCtx);
                 INSTANCE.engine = new Engine(
                         p.getLong(KEY_NEXT_TRIP_ID, 1L),
@@ -608,22 +631,21 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         }
     }
 
+    /**
+     * Resolves the current Trusted Area using LIVE vehicle GPS only (never falling back to stale
+     * persisted coordinates from previous drives/parks). Returns {@code null} when no live GPS fix
+     * is available yet, or {@code ""} when live GPS is outside all Trusted Areas.
+     */
     private static String resolveCurrentZoneName(Context context) {
         CarConfigStore cfg = CarConfigStore.of(context);
         List<CarConfigStore.TrustedZone> zones = cfg.trustedZones();
         if (zones.isEmpty()) return "";
         VehicleState st = Telemetry.get().latest();
-        double lat = Double.NaN;
-        double lon = Double.NaN;
-        if (st != null && st.latitude != null && st.longitude != null
-                && SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
-            lat = st.latitude;
-            lon = st.longitude;
-        } else if (SolarTimes.isValidCoordinate(cfg.lastValidGpsLat(), cfg.lastValidGpsLon())) {
-            lat = cfg.lastValidGpsLat();
-            lon = cfg.lastValidGpsLon();
+        if (st == null || st.latitude == null || st.longitude == null
+                || !SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
+            return null;
         }
-        return matchAnyZone(lat, lon, zones);
+        return matchAnyZone(st.latitude, st.longitude, zones);
     }
 
     /** Returns the label of the first synced Trusted Area containing {@code (lat, lon)}, or empty string. */
@@ -638,6 +660,42 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             }
         }
         return "";
+    }
+
+    /**
+     * One-time cleanup for historical trips affected by the pre-v4.25.5.16 sticky-zone bug where
+     * {@code startZone} and {@code endZone} were stamped identically on non-round trips.
+     */
+    public static List<TripRecord> sanitizeStaleSameZoneTrips(List<TripRecord> trips) {
+        List<TripRecord> out = new ArrayList<>();
+        if (trips == null) return out;
+        for (TripRecord t : trips) {
+            if (t == null) continue;
+            if (!t.startZone.isEmpty() && t.startZone.equalsIgnoreCase(t.endZone)) {
+                out.add(new TripRecord(
+                        t.id, t.startSec, t.endSec, t.distKm,
+                        t.startSoc, t.endSoc, t.startRangeKm, t.endRangeKm,
+                        t.avgSpeedKmh, t.maxSpeedKmh, t.regenPct, t.avgOutC,
+                        "", ""
+                ));
+            } else {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    private static synchronized void migrateStaleZonesIfNeeded(Context context) {
+        SharedPreferences p = prefsOf(context);
+        if (p.getBoolean(KEY_ZONE_MIGRATED_V1, false)) {
+            return;
+        }
+        List<TripRecord> existing = parseTripsJson(p.getString(KEY_TRIPS_JSON, ""));
+        List<TripRecord> cleaned = sanitizeStaleSameZoneTrips(existing);
+        p.edit()
+                .putString(KEY_TRIPS_JSON, serializeTripsJson(cleaned))
+                .putBoolean(KEY_ZONE_MIGRATED_V1, true)
+                .apply();
     }
 
     private static SharedPreferences prefsOf(Context context) {
@@ -672,6 +730,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
 
     /** Builds incremental JSON response for {@code cmd: "sync_logs"} over BT RFCOMM or {@code ntfy}. */
     public static synchronized String buildSyncJson(Context context, long sinceTripId, long sinceChargeId, int limit) {
+        migrateStaleZonesIfNeeded(context);
         SharedPreferences p = prefsOf(context);
         List<TripRecord> trips = parseTripsJson(p.getString(KEY_TRIPS_JSON, ""));
         List<ChargeRecord> charges = parseChargesJson(p.getString(KEY_CHARGES_JSON, ""));
