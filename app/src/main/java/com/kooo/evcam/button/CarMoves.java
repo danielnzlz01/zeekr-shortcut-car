@@ -2055,6 +2055,13 @@ public final class CarMoves {
         return null;
     }
 
+    private static boolean writePulseQuiet(Car c, int id, int allZone, int value) {
+        if (c.blocked()) {
+            return false;
+        }
+        return c.access.write(id, allZone, value) || c.access.write(id, value);
+    }
+
     private static Result flashWarningLights(Car c, boolean includeHazard, boolean includeRearFog,
                                              boolean includeHighBeam, boolean includePosition,
                                              int pulses, long onMs, long offMs) {
@@ -2098,18 +2105,18 @@ public final class CarMoves {
         try {
             for (int i = 0; i < pulses; i++) {
                 if (includePosition && (posId != null || dayId != null)) {
-                    if (dayId != null) posAccepted |= c.write(dayId, all, posPulse);
-                    if (posId != null) posAccepted |= c.write(posId, all, posPulse);
+                    if (dayId != null) posAccepted |= writePulseQuiet(c, dayId, all, posPulse);
+                    if (posId != null) posAccepted |= writePulseQuiet(c, posId, all, posPulse);
                 }
                 if (includeHazard) {
-                    hzrdAccepted |= (c.access.write(hzrdId, 1) || c.write(hzrdId, all, 1));
+                    hzrdAccepted |= writePulseQuiet(c, hzrdId, all, 1);
                 }
                 if (includeRearFog) {
-                    fogAccepted |= (c.access.write(fogId, 1) || c.write(fogId, all, 1));
+                    fogAccepted |= writePulseQuiet(c, fogId, all, 1);
                 }
                 if (includeHighBeam) {
-                    hbAccepted |= (c.access.write(highBeamId, 1) || c.write(highBeamId, all, 1));
-                    hbAccepted |= (c.access.write(highBeamFlashId, 1) || c.write(highBeamFlashId, all, 1));
+                    hbAccepted |= writePulseQuiet(c, highBeamId, all, 1);
+                    hbAccepted |= writePulseQuiet(c, highBeamFlashId, all, 1);
                 }
 
                 c.sleeper.sleep(onMs);
@@ -2151,22 +2158,18 @@ public final class CarMoves {
 
                 // Off phase (restore exact original state)
                 if (includePosition) {
-                    if (dayId != null) c.write(dayId, all, dayOrig);
-                    if (posId != null) c.write(posId, all, posOrig);
+                    if (dayId != null) writePulseQuiet(c, dayId, all, dayOrig);
+                    if (posId != null) writePulseQuiet(c, posId, all, posOrig);
                 }
                 if (includeHazard) {
-                    c.access.write(hzrdId, 0);
-                    c.write(hzrdId, all, 0);
+                    writePulseQuiet(c, hzrdId, all, 0);
                 }
                 if (includeRearFog) {
-                    c.access.write(fogId, 0);
-                    c.write(fogId, all, 0);
+                    writePulseQuiet(c, fogId, all, 0);
                 }
                 if (includeHighBeam) {
-                    c.access.write(highBeamId, 0);
-                    c.write(highBeamId, all, 0);
-                    c.access.write(highBeamFlashId, 0);
-                    c.write(highBeamFlashId, all, 0);
+                    writePulseQuiet(c, highBeamId, all, 0);
+                    writePulseQuiet(c, highBeamFlashId, all, 0);
                 }
                 if (i + 1 < pulses) {
                     c.sleeper.sleep(offMs);
@@ -2174,22 +2177,18 @@ public final class CarMoves {
             }
         } finally {
             if (includePosition) {
-                if (dayId != null) c.write(dayId, all, dayOrig);
-                if (posId != null) c.write(posId, all, posOrig);
+                if (dayId != null) writePulseQuiet(c, dayId, all, dayOrig);
+                if (posId != null) writePulseQuiet(c, posId, all, posOrig);
             }
             if (includeHazard) {
-                c.access.write(hzrdId, 0);
-                c.write(hzrdId, all, 0);
+                writePulseQuiet(c, hzrdId, all, 0);
             }
             if (includeRearFog) {
-                c.access.write(fogId, 0);
-                c.write(fogId, all, 0);
+                writePulseQuiet(c, fogId, all, 0);
             }
             if (includeHighBeam) {
-                c.access.write(highBeamId, 0);
-                c.write(highBeamId, all, 0);
-                c.access.write(highBeamFlashId, 0);
-                c.write(highBeamFlashId, all, 0);
+                writePulseQuiet(c, highBeamId, all, 0);
+                writePulseQuiet(c, highBeamFlashId, all, 0);
             }
         }
 

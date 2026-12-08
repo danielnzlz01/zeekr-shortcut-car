@@ -872,13 +872,13 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         if (r != null) {
             String gear = r.text(Signal.GEAR);
             if (gear != null && !gear.isEmpty()) o.addProperty("gear", gear);
-            Integer sentry = r.code(Signal.SENTRY_MODE);
-            if (sentry != null) o.addProperty("sentry", sentry);
             Integer driveMode = r.code(Signal.DRIVE_MODE);
             if (driveMode != null) o.addProperty("driveMode", driveMode);
             Integer pwrFlow = r.code(Signal.POWER_FLOW);
             if (pwrFlow != null) o.addProperty("pwrFlow", pwrFlow);
         }
+        Integer sentry = readSentryModeLive(r, access);
+        if (sentry != null) o.addProperty("sentry", sentry);
         String ign = ignitionLabel(r, access);
         if (ign != null && !ign.isEmpty()) {
             o.addProperty("ign", ign);
@@ -990,6 +990,25 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         if (code == Signal.IGNITION_ACC) return "ACC";
         if (code == 0) return "OFF";
         return String.format(Locale.US, "0x%X", code);
+    }
+
+    /**
+     * Reads {@link Signal#SENTRY_MODE} live from ECARX {@link CarAccess} first so on-demand
+     * telemetry refreshes never return a stale cached value (e.g. {@code ALERT} after Sentry was
+     * turned off while parked), falling back to {@link Readings} only when direct read is unavailable.
+     */
+    static Integer readSentryModeLive(Readings r, CarAccess access) {
+        if (access != null) {
+            Integer raw = access.read(Signal.SENTRY_MODE.id);
+            if (raw == null) {
+                raw = access.read(Signal.SENTRY_MODE.id, 0x80000000);
+            }
+            Object decoded = Signal.SENTRY_MODE.decode(raw);
+            if (decoded instanceof Integer) {
+                return (Integer) decoded;
+            }
+        }
+        return r != null ? r.code(Signal.SENTRY_MODE) : null;
     }
 
     private static boolean isValidPct(Integer v) {

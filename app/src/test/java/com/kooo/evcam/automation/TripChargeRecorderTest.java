@@ -117,4 +117,64 @@ public class TripChargeRecorderTest {
         assertEquals(1, charges.size());
         assertEquals(2L, charges.get(0).getAsJsonObject().get("id").getAsLong());
     }
+
+    @Test
+    public void leavingOrArrivingTrustedAreaDoesNotProduceSameToSameRoute() {
+        // Case 1: Start inside Casa Suiza -> drive 48 km to unnamed location -> endZone MUST be ""
+        TripChargeRecorder.Engine leaveEng = new TripChargeRecorder.Engine(1L, 1L);
+        leaveEng.step(new TripChargeRecorder.Sample(
+                1000L, "D", 10f, 5000.0f, 61f, 300f, Signal.POWER_FLOW_DRIVE, 16f, 22f, false, "Casa Suiza"));
+        leaveEng.step(new TripChargeRecorder.Sample(
+                2000L, "D", 90f, 5025.0f, 56f, 275f, Signal.POWER_FLOW_DRIVE, 16f, 23f, false, ""));
+        leaveEng.step(new TripChargeRecorder.Sample(
+                3900L, "D", 30f, 5048.0f, 51f, 250f, Signal.POWER_FLOW_REGEN, 16f, 24f, false, ""));
+        TripChargeRecorder.StepOutcome leaveDone = leaveEng.onParkOrSleep(3940L);
+        assertNotNull(leaveDone.completedTrip);
+        assertEquals("Casa Suiza", leaveDone.completedTrip.startZone);
+        assertEquals("", leaveDone.completedTrip.endZone);
+
+        // Case 2: Start outside any zone -> arrive at Casa Suiza 20 min later -> startZone MUST stay ""
+        TripChargeRecorder.Engine arriveEng = new TripChargeRecorder.Engine(2L, 1L);
+        arriveEng.step(new TripChargeRecorder.Sample(
+                10_000L, "D", 20f, 6000.0f, 74f, 360f, Signal.POWER_FLOW_DRIVE, 14f, 20f, false, ""));
+        arriveEng.step(new TripChargeRecorder.Sample(
+                11_100L, "D", 15f, 6008.0f, 72f, 350f, Signal.POWER_FLOW_REGEN, 14f, 21f, false, "Casa Suiza"));
+        TripChargeRecorder.StepOutcome arriveDone = arriveEng.onParkOrSleep(11_140L);
+        assertNotNull(arriveDone.completedTrip);
+        assertEquals("", arriveDone.completedTrip.startZone);
+        assertEquals("Casa Suiza", arriveDone.completedTrip.endZone);
+
+        // Case 3: Initial GPS lock delayed 20s (< 0.5 km) captures startZone cleanly; arrival later does NOT
+        TripChargeRecorder.Engine delayedGps = new TripChargeRecorder.Engine(3L, 1L);
+        delayedGps.step(new TripChargeRecorder.Sample(
+                20_000L, "D", 8f, 7000.0f, 80f, 400f, Signal.POWER_FLOW_DRIVE, 20f, 22f, false, null));
+        delayedGps.step(new TripChargeRecorder.Sample(
+                20_020L, "D", 15f, 7000.2f, 80f, 400f, Signal.POWER_FLOW_DRIVE, 20f, 22f, false, "Casa Suiza"));
+        delayedGps.step(new TripChargeRecorder.Sample(
+                20_600L, "D", 60f, 7007.0f, 78f, 390f, Signal.POWER_FLOW_DRIVE, 20f, 22f, false, ""));
+        TripChargeRecorder.StepOutcome delayedDone = delayedGps.onParkOrSleep(20_620L);
+        assertNotNull(delayedDone.completedTrip);
+        assertEquals("Casa Suiza", delayedDone.completedTrip.startZone);
+        assertEquals("", delayedDone.completedTrip.endZone);
+    }
+
+    @Test
+    public void sanitizeStaleSameZoneTripsClearsIdenticalStartAndEndZonesOnly() {
+        TripChargeRecorder.TripRecord polluted = new TripChargeRecorder.TripRecord(
+                1L, 1000L, 3900L, 48.0f, 61, 51, 300, 250, 58f, 154, 41, 16f, "Casa Suiza", "Casa Suiza");
+        TripChargeRecorder.TripRecord validTwoZone = new TripChargeRecorder.TripRecord(
+                2L, 4000L, 5000L, 12.0f, 80, 75, 400, 375, 43f, 80, 30, 20f, "Casa Suiza", "Work");
+        TripChargeRecorder.TripRecord validSingle = new TripChargeRecorder.TripRecord(
+                3L, 6000L, 7000L, 7.0f, 75, 74, 375, 370, 25f, 60, 35, 21f, "Casa Suiza", "");
+
+        java.util.List<TripChargeRecorder.TripRecord> cleaned = TripChargeRecorder.sanitizeStaleSameZoneTrips(
+                Arrays.asList(polluted, validTwoZone, validSingle));
+        assertEquals(3, cleaned.size());
+        assertEquals("", cleaned.get(0).startZone);
+        assertEquals("", cleaned.get(0).endZone);
+        assertEquals("Casa Suiza", cleaned.get(1).startZone);
+        assertEquals("Work", cleaned.get(1).endZone);
+        assertEquals("Casa Suiza", cleaned.get(2).startZone);
+        assertEquals("", cleaned.get(2).endZone);
+    }
 }
