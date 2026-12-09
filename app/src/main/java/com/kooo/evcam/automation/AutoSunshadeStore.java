@@ -25,6 +25,7 @@ public final class AutoSunshadeStore {
     private static final String K_SUNSET_OFFSET = "sunset_offset_min";
     private static final String K_LAST_OPENED_NIGHT = "last_opened_night";
     private static final String K_LAST_CLOSED_DAY = "last_closed_day";
+    private static final String K_LAST_PARKED_SKIPPED_DAY = "last_parked_skipped_day";
     private static final String K_LAST_STATUS = "last_status";
 
     private final SharedPreferences prefs;
@@ -112,6 +113,15 @@ public final class AutoSunshadeStore {
 
     public void markDayClosed(String dayKey) {
         prefs.edit().putString(K_LAST_CLOSED_DAY, dayKey == null ? "" : dayKey).apply();
+    }
+
+    /** Day key ("YYYY-MM-DD") where parked sunrise close was skipped inside a Covered Trusted Area. */
+    public String lastParkedSkippedDayKey() {
+        return prefs.getString(K_LAST_PARKED_SKIPPED_DAY, "");
+    }
+
+    public void markParkedDaySkipped(String dayKey) {
+        prefs.edit().putString(K_LAST_PARKED_SKIPPED_DAY, dayKey == null ? "" : dayKey).apply();
     }
 
     public String lastStatus() {

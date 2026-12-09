@@ -164,4 +164,19 @@ public class AutoSunshadeTest {
         assertEquals(null, CarConfigStore.matchCoveredZone(19.4500, -99.1500, parsed)); // uncovered zone must NOT skip!
         assertEquals(null, CarConfigStore.matchCoveredZone(19.3000, -99.2000, parsed)); // outside all zones
     }
+
+    @Test
+    public void coveredGarageParkedSkipStillAllowsDaytimeDriveClose() {
+        // Drove at night (2026-12-01), parked in covered garage -> sunrise parked close skipped
+        // (records parked skip only, NOT lastClosedDayKey).
+        SolarTimes.Evaluation morning = SolarTimes.evaluate(at(2026, 12, 2, 7, 30), LAT, LON, CDMX, 0, 0);
+        assertEquals(AutoSunshade.Action.NONE,
+                AutoSunshade.evaluateParkedAwake(morning, false, true, "2026-12-01", "", true, "Home Garage").action);
+
+        // Later at 10:00 AM, owner gets in car and drives -> lastClosedDayKey is still "", so CLOSE fires!
+        SolarTimes.Evaluation daytimeDrive = SolarTimes.evaluate(at(2026, 12, 2, 10, 0), LAT, LON, CDMX, 0, 0);
+        AutoSunshade.Decision driveClose = AutoSunshade.evaluate(daytimeDrive, true, "2026-12-01", "");
+        assertEquals(AutoSunshade.Action.CLOSE, driveClose.action);
+        assertEquals("2026-12-02", driveClose.cycleKey);
+    }
 }
