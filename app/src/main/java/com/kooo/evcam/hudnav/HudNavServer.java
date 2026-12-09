@@ -192,33 +192,55 @@ public final class HudNavServer implements ScreenState.Listener {
 
     private void serveClient(Socket socket, long gen) {
         HudNavWindow window = null;
+        final Object outLock = new Object();
         try {
             socket.setTcpNoDelay(true);
             socket.setSoTimeout(15_000);
             DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 64 * 1024));
+            final java.io.DataOutputStream out = new java.io.DataOutputStream(
+                    new java.io.BufferedOutputStream(socket.getOutputStream(), 4096));
+            HudNavWindow.StatusCallback sendStatus = msg -> {
+                if (msg == null || msg.isEmpty() || socket.isClosed()) return;
+                synchronized (outLock) {
+                    try {
+                        HudNavProtocol.writePacket(out, HudNavProtocol.TYPE_STATUS,
+                                msg.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
+
             HudNavProtocol.readAndVerifyPreamble(in);
 
             // First packet MUST be AUTH
             HudNavProtocol.Packet authPkt = HudNavProtocol.readPacket(in);
             if (authPkt.type != HudNavProtocol.TYPE_AUTH) {
                 AppLog.w(TAG, "HUD client rejected: first packet not AUTH (" + authPkt.type + ")");
+                sendStatus.onStatus("rejected: first packet not AUTH");
                 return;
             }
             String token = extractAuthToken(authPkt.payloadUtf8());
             String expectedTopic = AlertStore.of(appCtx).topic();
             if (!CarBtBridgeServer.verifyAuthToken(expectedTopic, token)) {
                 AppLog.w(TAG, "HUD client rejected: auth token mismatch");
+                sendStatus.onStatus("rejected: auth token mismatch");
                 return;
             }
 
             Display hudDisplay = HudScreen.find(appCtx);
             if (hudDisplay == null) {
                 BlackBox.note("HUD AR导航：未找到 Display 3（HUD 关闭或不可用）");
+                sendStatus.onStatus("Display 3 not found (HUD off)");
                 return;
             }
 
+            // CRITICAL: ViewGroup / TextureView MUST be constructed on the Android main thread.
+            window = createWindowOnMain(hudDisplay, sendStatus);
+            if (window == null) {
+                sendStatus.onStatus("window creation on main thread failed");
+                return;
+            }
             HudNavConfig persistedCfg = HudNavConfig.load(appCtx);
-            window = new HudNavWindow(appCtx, hudDisplay);
             window.updateConfig(persistedCfg);
             window.setNight(nightMode);
             window.setSideViewActive(sideViewActive);
@@ -237,6 +259,7 @@ public final class HudNavServer implements ScreenState.Listener {
             }
             acquireDayNightTelemetry();
             BlackBox.note("HUD AR导航：OpenZeekr 本地 Wi-Fi 流已认证连接");
+            sendStatus.onStatus("auth ok -> attaching Display " + hudDisplay.getDisplayId());
 
             while (listening && gen == generation && !socket.isClosed()) {
                 HudNavProtocol.Packet pkt = HudNavProtocol.readPacket(in);
@@ -302,6 +325,26 @@ public final class HudNavServer implements ScreenState.Listener {
                 window.detach();
             }
         }
+    }
+
+    private HudNavWindow createWindowOnMain(Display hudDisplay, HudNavWindow.StatusCallback cb) {
+        final java.util.concurrent.atomic.AtomicReference<HudNavWindow> ref = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                ref.set(new HudNavWindow(appCtx, hudDisplay, cb));
+            } catch (Throwable t) {
+                AppLog.e(TAG, "Failed to construct HudNavWindow on main thread", t);
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return ref.get();
     }
 
     private void acquireDayNightTelemetry() {

@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.20-alpha] - 2026-12-09
+
+- Fixed Windshield AR-HUD Display 3 Attach, Surface & Qualcomm H.264 Init (`HudNavServer` / `HudNavWindow` / `HudNavProtocol`): construct `HudNavWindow` (`ViewGroup`/`TextureView`) on the Android main thread instead of the TCP worker thread, match `SideViewHudWindow`'s Display 3 `Presentation` setup (default type first with `TYPE_APPLICATION_OVERLAY` fallback + `Theme_Translucent_NoTitleBar` + `MATCH_PARENT`), eliminate the `SurfaceTexture` first-frame alpha/draw deadlock by revealing the panel on first decoded `MediaCodec` output frame, feed SPS/PPS via `BUFFER_FLAG_CODEC_CONFIG` for Qualcomm `c2.qti.avc.decoder`, and send `TYPE_STATUS` (6) live Display 3 diagnostics back to OpenZeekr.
+
 ## [4.25.5.19-alpha] - 2026-12-08
 
 - Windshield AR-HUD Receiver & Overlay (`com.kooo.evcam.hudnav`): added screen-gated local 5 GHz AA Wi-Fi TCP receiver (`HudNavServer` on port 19783 with constant-time SHA-256 `ntfy`-topic auth) and transparent `Display 3` (`1440x480`) `Presentation` overlay (`HudNavWindow`) that hardware-decodes OpenZeekr's live Waze H.264 stream with GPU map cropping (default Coolwalk Split-Screen left pane), Waze Always-Dark background black-crush to transparent glass, 4-edge feathered vignette fade, crisp vector Arrival SoC % / ETA and Mexico Fotocívicas / Police pills, Day/Night brightness, and an explicit ON/OFF auto-fade toggle during blind-spot cameras.
