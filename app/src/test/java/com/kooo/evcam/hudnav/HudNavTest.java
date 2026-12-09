@@ -166,10 +166,28 @@ public class HudNavTest {
     }
 
     @Test
-    public void annexBIdrAndSpsDetectionWorks() {
+    public void annexBIdrAndSpsDetectionAndStartOffsetWork() {
         assertTrue(HudNavWindow.containsIdrOrSps(new byte[]{0, 0, 0, 1, 0x67, 0x42, 0x00})); // SPS (7)
         assertTrue(HudNavWindow.containsIdrOrSps(new byte[]{0, 0, 1, 0x65, 0x10, 0x20})); // IDR (5)
         assertFalse(HudNavWindow.containsIdrOrSps(new byte[]{0, 0, 0, 1, 0x41, 0x10, 0x20})); // P-slice (1)
+
+        assertEquals(0, HudNavWindow.findAnnexBStartOffset(new byte[]{0, 0, 0, 1, 0x67}));
+        assertEquals(0, HudNavWindow.findAnnexBStartOffset(new byte[]{0, 0, 1, 0x65}));
+        assertEquals(2, HudNavWindow.findAnnexBStartOffset(new byte[]{0x11, 0x22, 0, 0, 0, 1, 0x65}));
+        assertEquals(-1, HudNavWindow.findAnnexBStartOffset(new byte[]{0x01, 0x02, 0x03, 0x04}));
+    }
+
+    @Test
+    public void statusPacketRoundTripsUtf8Diagnostics() throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        DataOutputStream dos = new DataOutputStream(baos);
+        byte[] msg = "attached Display 3 (default)".getBytes(StandardCharsets.UTF_8);
+        HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_STATUS, msg);
+
+        DataInputStream dis = new DataInputStream(new ByteArrayInputStream(baos.toByteArray()));
+        HudNavProtocol.Packet p = HudNavProtocol.readPacket(dis);
+        assertEquals(HudNavProtocol.TYPE_STATUS, p.type);
+        assertEquals("attached Display 3 (default)", p.payloadUtf8());
     }
 
     private static float[] applyMatrix(float[] m, float r, float g, float b) {
