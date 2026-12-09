@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.22-alpha] - 2026-12-09
+
+- Granular Windshield AR-HUD Sliders, Car-Arrow Centering & Pill Preview (`HudNavConfig` / `HudNavWindow`): added continuous percentage controls for horizontal position (`posXPct`), vertical position (`posYPct`), independent width (`widthPct` 20–95%) and height (`heightPct` 30–98%) across the full `1440x480` HUD glass, vertical Waze car-arrow focus (`cropFocusYPct`, defaulting to 68 so Waze's blue car arrow sits cleanly in the lower third instead of being clipped), smart pill auto-placement (below/above/tucked inside HUD bounds), and parked `previewPills` mode.
+
 ## [4.25.5.21-alpha] - 2026-12-09
 
 - Transparent Luma-Key Windshield AR-HUD (`HudNavConfig` / `HudNavWindow`): removed the opaque `Color.BLACK` backdrop rectangle and upgraded `buildBlackCrushMatrix` with hardware GPU row-4 alpha luma-keying so Waze Always-Dark land/parks become pure transparent glass (`RGBA 0,0,0,0`) with zero dark box on the HUD backlight while cyan/purple route lines, roads, and street labels stay crisp; tuned `POS_LEFT` (`11%` margin) and `SIZE_COMPACT` so the map fits cleanly in the open glass between the speed readout and Zeekr's center 3D ADAS cars.

@@ -29,11 +29,16 @@ public class HudNavTest {
         HudNavConfig def = HudNavConfig.defaults();
         assertFalse(def.enabled);
         assertEquals(HudNavConfig.CROP_SPLIT_LEFT_RAIL, def.cropPreset);
-        assertEquals(HudNavConfig.POS_CENTER, def.position);
+        assertEquals(50, def.posXPct);
+        assertEquals(50, def.posYPct);
+        assertEquals(48, def.widthPct);
+        assertEquals(74, def.heightPct);
+        assertEquals(68, def.cropFocusYPct);
         assertEquals(55, def.blackCrush);
         assertTrue(def.autoFadeOnBlindSpot);
         assertTrue(def.showArrivalPill);
         assertTrue(def.showCameraAlerts);
+        assertFalse(def.previewPills);
 
         HudNavConfig custom = new HudNavConfig(
                 true,
@@ -41,6 +46,11 @@ public class HudNavTest {
                 HudNavConfig.POS_RIGHT,
                 HudNavConfig.SIZE_LARGE,
                 HudNavConfig.VERT_TOP,
+                72,
+                18,
+                84,
+                92,
+                80,
                 95,
                 45,
                 75,
@@ -48,14 +58,17 @@ public class HudNavTest {
                 false,
                 true,
                 true,
-                false
+                false,
+                true
         );
         HudNavConfig parsed = HudNavConfig.fromJson(custom.toJson());
         assertTrue(parsed.enabled);
         assertEquals(HudNavConfig.CROP_FULL_BOTTOM_DOCK, parsed.cropPreset);
-        assertEquals(HudNavConfig.POS_RIGHT, parsed.position);
-        assertEquals(HudNavConfig.SIZE_LARGE, parsed.size);
-        assertEquals(HudNavConfig.VERT_TOP, parsed.vertical);
+        assertEquals(72, parsed.posXPct);
+        assertEquals(18, parsed.posYPct);
+        assertEquals(84, parsed.widthPct);
+        assertEquals(92, parsed.heightPct);
+        assertEquals(80, parsed.cropFocusYPct);
         assertEquals(95, parsed.opacityPct);
         assertEquals(45, parsed.nightBrightnessPct);
         assertEquals(75, parsed.blackCrush);
@@ -64,16 +77,18 @@ public class HudNavTest {
         assertTrue(parsed.onlyWhileNavigating);
         assertTrue(parsed.showArrivalPill);
         assertFalse(parsed.showCameraAlerts);
+        assertTrue(parsed.previewPills);
     }
 
     @Test
-    public void cropPresetsTrimRailAndSplitCardAndKeepFullForCluster() {
+    public void cropPresetsTrimRailAndIncludeWazeCarArrowByDefault() {
         HudNavConfig split = HudNavConfig.defaults();
         HudNavConfig.CropRectF mainCrop = split.computeSourceCropRect(false);
         assertTrue(mainCrop.left > 0.05f);
         assertTrue(mainCrop.right < 0.70f);
-        assertTrue(mainCrop.top > 0.10f);
-        assertTrue(mainCrop.bottom < 0.90f);
+        // Default cropFocusYPct=68 trims top banner (>0.20) and reaches >=0.89 to include Waze's blue car arrow.
+        assertTrue("Expected top >= 0.20, got " + mainCrop.top, mainCrop.top >= 0.20f);
+        assertTrue("Expected bottom >= 0.89 for car arrow, got " + mainCrop.bottom, mainCrop.bottom >= 0.89f);
 
         HudNavConfig.CropRectF clusterCrop = split.computeSourceCropRect(true);
         assertEquals(0f, clusterCrop.left, 0.001f);
@@ -83,22 +98,22 @@ public class HudNavTest {
     }
 
     @Test
-    public void hudPlacementStaysInsideDisplay3Bounds() {
-        for (String pos : new String[]{HudNavConfig.POS_LEFT, HudNavConfig.POS_CENTER, HudNavConfig.POS_RIGHT}) {
-            for (String size : new String[]{HudNavConfig.SIZE_COMPACT, HudNavConfig.SIZE_MEDIUM, HudNavConfig.SIZE_LARGE}) {
-                for (String vert : new String[]{HudNavConfig.VERT_TOP, HudNavConfig.VERT_MIDDLE, HudNavConfig.VERT_LOW}) {
-                    HudNavConfig cfg = new HudNavConfig(
-                            true, HudNavConfig.CROP_SPLIT_LEFT_RAIL, pos, size, vert,
-                            85, 60, 55, 14, true, false, true, true);
-                    HudNavConfig.HudRect r = cfg.computeHudRect(1440, 480);
-                    assertTrue(r.left >= 0);
-                    assertTrue(r.top >= 0);
-                    assertTrue(r.width > 100);
-                    assertTrue(r.height > 100);
-                    assertTrue(r.left + r.width <= 1440);
-                    assertTrue(r.top + r.height <= 480);
-                    if (HudNavConfig.POS_LEFT.equals(pos)) {
-                        assertTrue("POS_LEFT should clear speed digits (>=140px), got " + r.left, r.left >= 140);
+    public void hudPlacementStaysInsideDisplay3BoundsForAllGranularSliders() {
+        for (int x : new int[]{0, 25, 50, 75, 100}) {
+            for (int y : new int[]{0, 50, 100}) {
+                for (int w : new int[]{20, 48, 75, 95}) {
+                    for (int h : new int[]{30, 74, 98}) {
+                        HudNavConfig cfg = new HudNavConfig(
+                                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                                x, y, w, h, 68, 85, 60, 55, 14, true, false, true, true, false);
+                        HudNavConfig.HudRect r = cfg.computeHudRect(1440, 480);
+                        assertTrue(r.left >= 0);
+                        assertTrue(r.top >= 0);
+                        assertTrue(r.width >= 160);
+                        assertTrue(r.height >= 100);
+                        assertTrue(r.left + r.width <= 1440);
+                        assertTrue(r.top + r.height <= 480);
                     }
                 }
             }

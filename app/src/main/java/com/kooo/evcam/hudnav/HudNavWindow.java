@@ -565,6 +565,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private boolean hasAnyVectorPill() {
+        if (config.previewPills && (config.showArrivalPill || config.showCameraAlerts)) {
+            return true;
+        }
         boolean arr = config.showArrivalPill && (telemetry.hasArrivalSoc() || !telemetry.eta.isEmpty());
         boolean cam = config.showCameraAlerts && telemetry.hasAlert();
         return arr || cam;
@@ -680,49 +683,63 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private void drawTelemetryStrip(Canvas canvas, HudNavConfig.HudRect rect) {
-        boolean showArr = config.showArrivalPill && (telemetry.hasArrivalSoc() || !telemetry.eta.isEmpty());
-        boolean showCam = config.showCameraAlerts && telemetry.hasAlert();
+        boolean realArr = telemetry.hasArrivalSoc() || !telemetry.eta.isEmpty();
+        boolean realCam = telemetry.hasAlert();
+        boolean showArr = config.showArrivalPill && (realArr || config.previewPills);
+        boolean showCam = config.showCameraAlerts && (realCam || config.previewPills);
         if (!showArr && !showCam) return;
 
         String arrText = "";
         int arrColor = Color.rgb(34, 197, 94); // emerald green
+        boolean arrUrgent = false;
         if (showArr) {
-            StringBuilder sb = new StringBuilder();
-            if (telemetry.hasArrivalSoc()) {
-                sb.append("Arr ").append(telemetry.arrSoc).append('%');
-                if (telemetry.lowArr || telemetry.arrSoc <= 10) {
-                    arrColor = Color.rgb(255, 69, 58); // red
-                } else if (telemetry.arrSoc <= 20) {
-                    arrColor = Color.rgb(255, 179, 0); // amber
+            if (realArr) {
+                StringBuilder sb = new StringBuilder();
+                if (telemetry.hasArrivalSoc()) {
+                    sb.append("Arr ").append(telemetry.arrSoc).append('%');
+                    if (telemetry.lowArr || telemetry.arrSoc <= 10) {
+                        arrColor = Color.rgb(255, 69, 58); // red
+                        arrUrgent = true;
+                    } else if (telemetry.arrSoc <= 20) {
+                        arrColor = Color.rgb(255, 179, 0); // amber
+                    }
                 }
+                if (!telemetry.eta.isEmpty()) {
+                    if (sb.length() > 0) sb.append(" · ");
+                    sb.append(telemetry.eta);
+                }
+                if (telemetry.remM > 0) {
+                    if (sb.length() > 0) sb.append(" · ");
+                    sb.append(HudNavTelemetry.formatDist(telemetry.remM));
+                }
+                arrText = sb.toString();
+            } else {
+                arrText = "Arr 64% · 14:16 · 6.5 km";
             }
-            if (!telemetry.eta.isEmpty()) {
-                if (sb.length() > 0) sb.append(" · ");
-                sb.append(telemetry.eta);
-            }
-            if (telemetry.remM > 0) {
-                if (sb.length() > 0) sb.append(" · ");
-                sb.append(HudNavTelemetry.formatDist(telemetry.remM));
-            }
-            arrText = sb.toString();
         }
 
         String camText = "";
         int camColor = Color.rgb(255, 179, 0); // amber
+        boolean camUrgent = false;
         if (showCam) {
-            String distStr = HudNavTelemetry.formatDist(telemetry.alertDistM);
-            if (HudNavTelemetry.ALERT_POLICE.equals(telemetry.alertKind)) {
-                camText = "POLICE · " + distStr;
-                camColor = Color.rgb(56, 189, 248); // sky blue
-            } else if (HudNavTelemetry.ALERT_REDLIGHT.equals(telemetry.alertKind)) {
-                camText = "RED LIGHT · " + distStr;
-                camColor = Color.rgb(255, 69, 58); // vivid red
-            } else if (HudNavTelemetry.ALERT_AVERAGE.equals(telemetry.alertKind)) {
-                camText = (telemetry.alertSpeed > 0 ? "AVG " + telemetry.alertSpeed : "AVG CAM") + " · " + distStr;
-                camColor = telemetry.overspeed ? Color.rgb(255, 69, 58) : Color.rgb(56, 189, 248);
+            if (realCam) {
+                camUrgent = telemetry.overspeed;
+                String distStr = HudNavTelemetry.formatDist(telemetry.alertDistM);
+                if (HudNavTelemetry.ALERT_POLICE.equals(telemetry.alertKind)) {
+                    camText = "POLICE · " + distStr;
+                    camColor = Color.rgb(56, 189, 248); // sky blue
+                } else if (HudNavTelemetry.ALERT_REDLIGHT.equals(telemetry.alertKind)) {
+                    camText = "RED LIGHT · " + distStr;
+                    camColor = Color.rgb(255, 69, 58); // vivid red
+                } else if (HudNavTelemetry.ALERT_AVERAGE.equals(telemetry.alertKind)) {
+                    camText = (telemetry.alertSpeed > 0 ? "AVG " + telemetry.alertSpeed : "AVG CAM") + " · " + distStr;
+                    camColor = telemetry.overspeed ? Color.rgb(255, 69, 58) : Color.rgb(56, 189, 248);
+                } else {
+                    camText = (telemetry.alertSpeed > 0 ? "CAM " + telemetry.alertSpeed : "CAM") + " · " + distStr;
+                    camColor = telemetry.overspeed ? Color.rgb(255, 69, 58) : Color.rgb(255, 179, 0);
+                }
             } else {
-                camText = (telemetry.alertSpeed > 0 ? "CAM " + telemetry.alertSpeed : "CAM") + " · " + distStr;
-                camColor = telemetry.overspeed ? Color.rgb(255, 69, 58) : Color.rgb(255, 179, 0);
+                camText = "CAM 80 · 320 m";
             }
         }
 
@@ -735,14 +752,22 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
         float centerX = rect.left + rect.width / 2f;
         float x = Math.max(12f, Math.min(getWidth() - totalW - 12f, centerX - totalW / 2f));
-        float y = Math.min(getHeight() - pillH - 8f, rect.top + rect.height + 8f);
+        // Smart vertical placement: prefer below map, then above map, else tucked inside bottom edge.
+        float y;
+        if (rect.top + rect.height + pillH + 12f <= getHeight()) {
+            y = rect.top + rect.height + 6f;
+        } else if (rect.top >= pillH + 12f) {
+            y = rect.top - pillH - 6f;
+        } else {
+            y = Math.max(8f, getHeight() - pillH - 8f);
+        }
 
         if (!camText.isEmpty()) {
-            drawPill(canvas, x, y, camW, pillH, camText, camColor, telemetry.overspeed);
+            drawPill(canvas, x, y, camW, pillH, camText, camColor, camUrgent);
             x += camW + gap;
         }
         if (!arrText.isEmpty()) {
-            drawPill(canvas, x, y, arrW, pillH, arrText, arrColor, telemetry.lowArr);
+            drawPill(canvas, x, y, arrW, pillH, arrText, arrColor, arrUrgent);
         }
     }
 

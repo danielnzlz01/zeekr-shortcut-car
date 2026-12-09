@@ -84,14 +84,27 @@ public final class HudNavConfig {
 
     public final boolean enabled;
     public final String cropPreset;
+    /** Legacy discrete position (kept for backward compatibility with older JSON). */
     public final String position;
+    /** Legacy discrete size (kept for backward compatibility with older JSON). */
     public final String size;
+    /** Legacy discrete vertical alignment (kept for backward compatibility with older JSON). */
     public final String vertical;
+    /** Granular horizontal position 0..100 (% of available Display 3 horizontal travel). */
+    public final int posXPct;
+    /** Granular vertical position 0..100 (% of available Display 3 vertical travel). */
+    public final int posYPct;
+    /** Granular projection width 20..95 (% of Display 3 width). */
+    public final int widthPct;
+    /** Granular projection height 30..98 (% of Display 3 height). */
+    public final int heightPct;
+    /** Vertical Waze map crop focus 0..100 (68 = centers Waze blue car arrow in lower third). */
+    public final int cropFocusYPct;
     /** Day opacity 30..100 (%). */
     public final int opacityPct;
     /** Night brightness multiplier 20..100 (%). */
     public final int nightBrightnessPct;
-    /** Black-crush strength 0..100 tuned for Waze Always Dark (0 = off, 55 = default). */
+    /** Black-crush / luma-key strength 0..100 tuned for Waze Always Dark (0 = off, 55 = default). */
     public final int blackCrush;
     /** Edge vignette feather 0..30 (%). */
     public final int edgeFadePct;
@@ -103,6 +116,8 @@ public final class HudNavConfig {
     public final boolean showArrivalPill;
     /** Independent toggle for Mexico Fotocivicas / Red-Light & Police alert pill. */
     public final boolean showCameraAlerts;
+    /** Preview sample Arrival SoC & Camera alert pills while parked for live placement tuning. */
+    public final boolean previewPills;
 
     public HudNavConfig(
             boolean enabled,
@@ -119,11 +134,60 @@ public final class HudNavConfig {
             boolean showArrivalPill,
             boolean showCameraAlerts
     ) {
+        this(
+                enabled,
+                cropPreset,
+                position,
+                size,
+                vertical,
+                legacyPosToX(position),
+                legacyVertToY(vertical),
+                legacySizeToWidth(size),
+                legacySizeToHeight(size),
+                68,
+                opacityPct,
+                nightBrightnessPct,
+                blackCrush,
+                edgeFadePct,
+                autoFadeOnBlindSpot,
+                onlyWhileNavigating,
+                showArrivalPill,
+                showCameraAlerts,
+                false
+        );
+    }
+
+    public HudNavConfig(
+            boolean enabled,
+            String cropPreset,
+            String position,
+            String size,
+            String vertical,
+            int posXPct,
+            int posYPct,
+            int widthPct,
+            int heightPct,
+            int cropFocusYPct,
+            int opacityPct,
+            int nightBrightnessPct,
+            int blackCrush,
+            int edgeFadePct,
+            boolean autoFadeOnBlindSpot,
+            boolean onlyWhileNavigating,
+            boolean showArrivalPill,
+            boolean showCameraAlerts,
+            boolean previewPills
+    ) {
         this.enabled = enabled;
         this.cropPreset = sanitizeCrop(cropPreset);
         this.position = sanitizePos(position);
         this.size = sanitizeSize(size);
         this.vertical = sanitizeVert(vertical);
+        this.posXPct = clampInt(posXPct, 0, 100);
+        this.posYPct = clampInt(posYPct, 0, 100);
+        this.widthPct = clampInt(widthPct, 20, 95);
+        this.heightPct = clampInt(heightPct, 30, 98);
+        this.cropFocusYPct = clampInt(cropFocusYPct, 0, 100);
         this.opacityPct = clampInt(opacityPct, 30, 100);
         this.nightBrightnessPct = clampInt(nightBrightnessPct, 20, 100);
         this.blackCrush = clampInt(blackCrush, 0, 100);
@@ -132,6 +196,7 @@ public final class HudNavConfig {
         this.onlyWhileNavigating = onlyWhileNavigating;
         this.showArrivalPill = showArrivalPill;
         this.showCameraAlerts = showCameraAlerts;
+        this.previewPills = previewPills;
     }
 
     public static HudNavConfig defaults() {
@@ -141,6 +206,11 @@ public final class HudNavConfig {
                 POS_CENTER,
                 SIZE_MEDIUM,
                 VERT_MIDDLE,
+                50,
+                50,
+                48,
+                74,
+                68,
                 85,
                 60,
                 55,
@@ -148,7 +218,8 @@ public final class HudNavConfig {
                 true,
                 false,
                 true,
-                true
+                true,
+                false
         );
     }
 
@@ -173,12 +244,20 @@ public final class HudNavConfig {
             JsonElement el = JsonParser.parseString(json);
             if (!el.isJsonObject()) return d;
             JsonObject o = el.getAsJsonObject();
+            String pos = optStr(o, "position", d.position);
+            String sz = optStr(o, "size", d.size);
+            String vert = optStr(o, "vertical", d.vertical);
             return new HudNavConfig(
                     optBool(o, "enabled", d.enabled),
                     optStr(o, "cropPreset", d.cropPreset),
-                    optStr(o, "position", d.position),
-                    optStr(o, "size", d.size),
-                    optStr(o, "vertical", d.vertical),
+                    pos,
+                    sz,
+                    vert,
+                    optInt(o, "posXPct", legacyPosToX(pos)),
+                    optInt(o, "posYPct", legacyVertToY(vert)),
+                    optInt(o, "widthPct", legacySizeToWidth(sz)),
+                    optInt(o, "heightPct", legacySizeToHeight(sz)),
+                    optInt(o, "cropFocusYPct", d.cropFocusYPct),
                     optInt(o, "opacityPct", d.opacityPct),
                     optInt(o, "nightBrightnessPct", d.nightBrightnessPct),
                     optInt(o, "blackCrush", d.blackCrush),
@@ -186,7 +265,8 @@ public final class HudNavConfig {
                     optBool(o, "autoFadeOnBlindSpot", d.autoFadeOnBlindSpot),
                     optBool(o, "onlyWhileNavigating", d.onlyWhileNavigating),
                     optBool(o, "showArrivalPill", d.showArrivalPill),
-                    optBool(o, "showCameraAlerts", d.showCameraAlerts)
+                    optBool(o, "showCameraAlerts", d.showCameraAlerts),
+                    optBool(o, "previewPills", d.previewPills)
             );
         } catch (Throwable ignored) {
             return d;
@@ -200,6 +280,11 @@ public final class HudNavConfig {
         o.addProperty("position", position);
         o.addProperty("size", size);
         o.addProperty("vertical", vertical);
+        o.addProperty("posXPct", posXPct);
+        o.addProperty("posYPct", posYPct);
+        o.addProperty("widthPct", widthPct);
+        o.addProperty("heightPct", heightPct);
+        o.addProperty("cropFocusYPct", cropFocusYPct);
         o.addProperty("opacityPct", opacityPct);
         o.addProperty("nightBrightnessPct", nightBrightnessPct);
         o.addProperty("blackCrush", blackCrush);
@@ -208,97 +293,92 @@ public final class HudNavConfig {
         o.addProperty("onlyWhileNavigating", onlyWhileNavigating);
         o.addProperty("showArrivalPill", showArrivalPill);
         o.addProperty("showCameraAlerts", showCameraAlerts);
+        o.addProperty("previewPills", previewPills);
         return o.toString();
     }
 
     /**
      * Normalized crop rect for the incoming H.264 stream.
      * When {@code fromCluster} is true (clean cluster map video), uses the full frame uncropped.
-     * Otherwise trims the Android Auto dock/rail, Waze top turn banner, bottom ETA bar,
-     * and (in Split-Screen mode) the right-hand Coolwalk media card.
+     * Otherwise trims the Android Auto dock/rail and right-hand Coolwalk card according to
+     * {@link #cropPreset}, and positions the vertical slice via {@link #cropFocusYPct} (default
+     * 68 -> top ~0.22, bottom ~0.90 so Waze's blue car arrow sits cleanly in the lower third).
      */
     public CropRectF computeSourceCropRect(boolean fromCluster) {
         if (fromCluster) {
             return new CropRectF(0f, 0f, 1f, 1f);
         }
+        float left;
+        float right;
+        boolean bottomDock;
         switch (cropPreset) {
             case CROP_SPLIT_BOTTOM_DOCK:
-                return new CropRectF(0.02f, 0.14f, 0.65f, 0.82f);
+                left = 0.02f;
+                right = 0.65f;
+                bottomDock = true;
+                break;
             case CROP_FULL_LEFT_RAIL:
-                return new CropRectF(0.08f, 0.14f, 0.96f, 0.86f);
+                left = 0.08f;
+                right = 0.96f;
+                bottomDock = false;
+                break;
             case CROP_FULL_BOTTOM_DOCK:
-                return new CropRectF(0.02f, 0.14f, 0.98f, 0.82f);
+                left = 0.02f;
+                right = 0.98f;
+                bottomDock = true;
+                break;
             case CROP_SPLIT_LEFT_RAIL:
             default:
-                // Default: Coolwalk split screen with left vertical rail & Waze on bigger left pane.
-                return new CropRectF(0.08f, 0.14f, 0.66f, 0.86f);
+                left = 0.08f;
+                right = 0.66f;
+                bottomDock = false;
+                break;
         }
+        float span = bottomDock ? 0.66f : 0.68f;
+        float minTop = 0.06f;
+        float maxTop = bottomDock ? 0.24f : 0.30f;
+        float top = minTop + (cropFocusYPct / 100f) * (maxTop - minTop);
+        float bottom = Math.min(0.98f, top + span);
+        return new CropRectF(left, top, right, bottom);
     }
 
-    /** Computes pixel placement of the mini-map panel on the HUD surface (e.g. 1440x480). */
+    /** Computes granular pixel placement of the mini-map panel on the HUD surface (e.g. 1440x480). */
     public HudRect computeHudRect(int hudWidth, int hudHeight) {
         int safeW = Math.max(320, hudWidth);
         int safeH = Math.max(160, hudHeight);
 
-        float heightFraction;
-        float aspect;
-        switch (size) {
-            case SIZE_COMPACT:
-                heightFraction = 0.50f;
-                aspect = 1.32f;
-                break;
-            case SIZE_LARGE:
-                heightFraction = 0.78f;
-                aspect = 1.48f;
-                break;
-            case SIZE_MEDIUM:
-            default:
-                heightFraction = 0.66f;
-                aspect = 1.44f;
-                break;
-        }
-        int panelH = Math.round(safeH * heightFraction);
-        // Reserve ~56px at bottom for crisp vector telemetry strip when pills are enabled.
-        int stripReserve = (showArrivalPill || showCameraAlerts) ? 58 : 12;
-        if (panelH + stripReserve > safeH - 16) {
-            panelH = Math.max(120, safeH - stripReserve - 16);
-        }
-        int panelW = Math.min(safeW - 48, Math.round(panelH * aspect));
+        int panelW = clampInt(Math.round(safeW * (widthPct / 100f)), 160, safeW - 16);
+        int panelH = clampInt(Math.round(safeH * (heightPct / 100f)), 100, safeH - 12);
 
-        // On Zeekr 7X Display 3 (1440x480), speed sits in 0..10%, native 3D ADAS cars sit in
-        // ~33..67%, and native turn text sits in ~74..98%. Starting POS_LEFT at 11% (~158px)
-        // clears the speed digits and lets COMPACT sit in the open glass beside the ADAS cars.
-        int leftMarginX = Math.round(safeW * 0.11f);
-        int rightMarginX = Math.round(safeW * 0.04f);
-        int left;
-        switch (position) {
-            case POS_LEFT:
-                left = Math.min(leftMarginX, Math.max(0, safeW - panelW));
-                break;
-            case POS_RIGHT:
-                left = Math.max(rightMarginX, safeW - rightMarginX - panelW);
-                break;
-            case POS_CENTER:
-            default:
-                left = Math.max(0, (safeW - panelW) / 2);
-                break;
-        }
-
-        int totalH = panelH + stripReserve;
-        int top;
-        switch (vertical) {
-            case VERT_TOP:
-                top = 12;
-                break;
-            case VERT_LOW:
-                top = Math.max(8, safeH - totalH - 12);
-                break;
-            case VERT_MIDDLE:
-            default:
-                top = Math.max(8, (safeH - totalH) / 2);
-                break;
-        }
+        int availX = Math.max(0, safeW - panelW);
+        int availY = Math.max(0, safeH - panelH);
+        int left = Math.round(availX * (posXPct / 100f));
+        int top = Math.round(availY * (posYPct / 100f));
         return new HudRect(left, top, panelW, panelH);
+    }
+
+    private static int legacyPosToX(String pos) {
+        if (POS_LEFT.equals(pos)) return 16;
+        if (POS_RIGHT.equals(pos)) return 88;
+        return 50;
+    }
+
+    private static int legacyVertToY(String vert) {
+        if (VERT_TOP.equals(vert)) return 8;
+        if (VERT_LOW.equals(vert)) return 92;
+        return 50;
+    }
+
+    private static int legacySizeToWidth(String sz) {
+        if (SIZE_COMPACT.equals(sz)) return 26;
+        if (SIZE_LARGE.equals(sz)) return 62;
+        return 48;
+    }
+
+    private static int legacySizeToHeight(String sz) {
+        if (SIZE_COMPACT.equals(sz)) return 52;
+        if (SIZE_LARGE.equals(sz)) return 86;
+        return 74;
     }
 
     /** Effective window alpha [0..1] applying Day opacity and Night brightness multiplier. */
