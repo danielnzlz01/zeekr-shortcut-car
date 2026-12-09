@@ -108,6 +108,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private long parkedSunriseTargetWallMs;
     private String retryCycleKey = "";
     private int retryCount;
+    private String lastDeferredCoveredZone = "";
 
     private AutoSunshade() {
     }
@@ -157,6 +158,13 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             } else if (open && solar.isNight) {
                 store.markNightOpened(solar.nightKey);
                 store.setLastStatus("Opened (remote) " + nowClock);
+            } else if (open) {
+                // Daytime remote open (e.g. OpenZeekr Cloudy-Day Open) satisfies any pending
+                // overnight sunrise close so local offline catch-up does not close it upon
+                // leaving a covered garage on a cloudy day.
+                store.markDayClosed(solar.dayKey);
+                store.setLastStatus("Opened (cloudy/remote) " + nowClock);
+                INSTANCE.cancelParkedSunrise();
             }
         });
     }
@@ -186,6 +194,21 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return new Decision(Action.CLOSE, solar.dayKey);
         }
         return new Decision(Action.NONE, "");
+    }
+
+    /**
+     * Pure guard: defer daytime sunrise catch-up CLOSE while the car is still inside a synced
+     * Covered Trusted Area (e.g. moving the car inside a home garage to open the trunk). Once
+     * live GPS exits the covered zone, returns false so {@code pollTick} closes automatically.
+     * Nighttime OPEN is never deferred.
+     */
+    public static boolean shouldDeferDrivingClose(Action action,
+                                                  boolean skipCoveredZones,
+                                                  String insideCoveredZoneName) {
+        return action == Action.CLOSE
+                && skipCoveredZones
+                && insideCoveredZoneName != null
+                && !insideCoveredZoneName.trim().isEmpty();
     }
 
     /**
@@ -559,8 +582,23 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 store.sunriseOffsetMin(), store.sunsetOffsetMin());
         Decision decision = evaluate(solar, true, store.lastOpenedNightKey(), store.lastClosedDayKey());
         if (decision.action == Action.NONE) {
+            lastDeferredCoveredZone = "";
             return;
         }
+        if (decision.action == Action.CLOSE) {
+            CarConfigStore carCfg = CarConfigStore.of(app);
+            boolean skipCovered = carCfg.sunshadeSkipCoveredZones();
+            String coveredZone = skipCovered ? resolveInsideCoveredZone(carCfg, store) : null;
+            if (shouldDeferDrivingClose(decision.action, skipCovered, coveredZone)) {
+                if (!coveredZone.equals(lastDeferredCoveredZone)) {
+                    lastDeferredCoveredZone = coveredZone;
+                    store.setLastStatus("Waiting to exit " + coveredZone);
+                    BlackBox.note("自动遮阳帘：仍在有顶棚信任区域 " + coveredZone + " 内，驶出后再自动关闭");
+                }
+                return;
+            }
+        }
+        lastDeferredCoveredZone = "";
 
         long elapsed = SystemClock.elapsedRealtime();
         if (decision.cycleKey.equals(retryCycleKey)) {

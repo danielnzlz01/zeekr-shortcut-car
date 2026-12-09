@@ -173,10 +173,19 @@ public class AutoSunshadeTest {
         assertEquals(AutoSunshade.Action.NONE,
                 AutoSunshade.evaluateParkedAwake(morning, false, true, "2026-12-01", "", true, "Home Garage").action);
 
-        // Later at 10:00 AM, owner gets in car and drives -> lastClosedDayKey is still "", so CLOSE fires!
+        // Later at 10:00 AM, owner gets in car inside Home Garage (moving car to open trunk) ->
+        // evaluate wants CLOSE, but shouldDeferDrivingClose defers while still inside covered zone!
         SolarTimes.Evaluation daytimeDrive = SolarTimes.evaluate(at(2026, 12, 2, 10, 0), LAT, LON, CDMX, 0, 0);
         AutoSunshade.Decision driveClose = AutoSunshade.evaluate(daytimeDrive, true, "2026-12-01", "");
         assertEquals(AutoSunshade.Action.CLOSE, driveClose.action);
         assertEquals("2026-12-02", driveClose.cycleKey);
+        assertTrue(AutoSunshade.shouldDeferDrivingClose(driveClose.action, true, "Home Garage"));
+
+        // Once live GPS leaves Home Garage -> insideCoveredZoneName is null -> closes immediately!
+        assertFalse(AutoSunshade.shouldDeferDrivingClose(driveClose.action, true, null));
+        // If skipCoveredZones toggle is off -> never defers
+        assertFalse(AutoSunshade.shouldDeferDrivingClose(driveClose.action, false, "Home Garage"));
+        // Nighttime OPEN is never deferred inside a covered garage
+        assertFalse(AutoSunshade.shouldDeferDrivingClose(AutoSunshade.Action.OPEN, true, "Home Garage"));
     }
 }
