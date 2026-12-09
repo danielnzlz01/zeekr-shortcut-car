@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.19-alpha] - 2026-12-08
+
+- Windshield AR-HUD Receiver & Overlay (`com.kooo.evcam.hudnav`): added screen-gated local 5 GHz AA Wi-Fi TCP receiver (`HudNavServer` on port 19783 with constant-time SHA-256 `ntfy`-topic auth) and transparent `Display 3` (`1440x480`) `Presentation` overlay (`HudNavWindow`) that hardware-decodes OpenZeekr's live Waze H.264 stream with GPU map cropping (default Coolwalk Split-Screen left pane), Waze Always-Dark background black-crush to transparent glass, 4-edge feathered vignette fade, crisp vector Arrival SoC % / ETA and Mexico Fotocívicas / Police pills, Day/Night brightness, and an explicit ON/OFF auto-fade toggle during blind-spot cameras.
+
 ## [4.25.5.18-alpha] - 2026-12-08
 
 - Hardened Offline Auto-Sentry (`OfflineAutoSentry`): extended cached pre-garage entrance GPS validity from 15 min to 60 min (for circling full multi-level underground garages), extended dark-mode settle retries from 45 s to 15 min, added live ECARX `CarAccess` readback for doors/trunk/frunk/seats/Sentry (covering `DOOR_TRUNK`/`DOOR_FRUNK` not polled in `readWhileParked`), and kept an instant closure listener active while dark & waiting so unloading the trunk/frunk for 5+ min arms Sentry right after closing.

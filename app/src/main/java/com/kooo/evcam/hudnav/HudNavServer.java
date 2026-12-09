@@ -1,0 +1,375 @@
+/*
+ * Zeekr Shortcut - https://github.com/dts88/zeekr-shortcut-car
+ * Copyright (C) 2026 dts88
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Additional terms under GPL-3.0 section 7 apply to dts88's code; see NOTICE.md.
+ */
+
+package com.kooo.evcam.hudnav;
+
+import android.app.Application;
+import android.content.Context;
+import android.view.Display;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.kooo.evcam.AppLog;
+import com.kooo.evcam.alarm.AlertStore;
+import com.kooo.evcam.alarm.CarBtBridgeServer;
+import com.kooo.evcam.blackbox.BlackBox;
+import com.kooo.evcam.screen.ScreenState;
+import com.kooo.evcam.telemetry.Readings;
+import com.kooo.evcam.telemetry.Signal;
+import com.kooo.evcam.telemetry.Telemetry;
+import com.kooo.evcam.zeekr.HudScreen;
+
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+/**
+ * Local 5 GHz AA Wi-Fi TCP receiver on port {@value HudNavProtocol#PORT} for OpenZeekr's
+ * Windshield AR-HUD stream.
+ *
+ * <ul>
+ *   <li>Starts listening ONLY while the head-unit screen is ON (closes immediately on screen OFF
+ *       so there is zero parked battery drain).</li>
+ *   <li>Authenticates every connecting client in constant time using the paired {@code ntfy}
+ *       topic-derived SHA-256 token ({@link CarBtBridgeServer#verifyAuthToken}).</li>
+ *   <li>Routes live H.264 frames, telemetry, and instant live config updates to {@link HudNavWindow}
+ *       on {@link HudScreen} ({@code Display 3}, {@code 1440x480}).</li>
+ * </ul>
+ */
+public final class HudNavServer implements ScreenState.Listener {
+
+    private static final String TAG = "HudNavServer";
+    private static final String TELEMETRY_USER = "hud-nav";
+
+    private static final Object LOCK = new Object();
+    private static volatile HudNavServer instance;
+
+    private final Context appCtx;
+    private volatile boolean listening;
+    private volatile long generation;
+    private volatile ServerSocket serverSocket;
+    private volatile Socket activeClient;
+    private volatile HudNavWindow activeWindow;
+    private volatile boolean sideViewActive;
+    private volatile boolean nightMode;
+    private volatile boolean telemetryAcquired;
+
+    private final Telemetry.Listener dayNightListener = this::onReadings;
+
+    private HudNavServer(Context appCtx) {
+        this.appCtx = appCtx.getApplicationContext();
+    }
+
+    public static void install(Application app) {
+        if (app == null) return;
+        synchronized (LOCK) {
+            if (instance != null) return;
+            HudNavServer srv = new HudNavServer(app);
+            instance = srv;
+            ScreenState.addListener(srv);
+            if (!ScreenState.dark()) {
+                srv.startListening();
+            }
+        }
+    }
+
+    /** Called by {@code SideViewHudWindow} when blind-spot camera visibility on Display 3 changes. */
+    public static void onSideViewHudActive(boolean active) {
+        HudNavServer srv = instance;
+        if (srv == null) return;
+        srv.sideViewActive = active;
+        HudNavWindow w = srv.activeWindow;
+        if (w != null) {
+            w.setSideViewActive(active);
+        }
+    }
+
+    @Override
+    public void onScreenOn() {
+        startListening();
+    }
+
+    @Override
+    public void onScreenOff() {
+        stopListening();
+    }
+
+    private void startListening() {
+        final long gen;
+        synchronized (LOCK) {
+            if (listening) return;
+            listening = true;
+            gen = ++generation;
+        }
+        Thread t = new Thread(() -> runAcceptLoop(gen), "hud-nav-server-" + gen);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void stopListening() {
+        ServerSocket ss;
+        Socket cs;
+        HudNavWindow w;
+        synchronized (LOCK) {
+            listening = false;
+            generation++;
+            ss = serverSocket;
+            serverSocket = null;
+            cs = activeClient;
+            activeClient = null;
+            w = activeWindow;
+            activeWindow = null;
+        }
+        releaseDayNightTelemetry();
+        closeQuietly(cs);
+        closeQuietly(ss);
+        if (w != null) {
+            w.detach();
+        }
+    }
+
+    private void runAcceptLoop(long gen) {
+        long backoffMs = 2_000L;
+        while (listening && gen == generation) {
+            ServerSocket ss = null;
+            try {
+                ss = new ServerSocket();
+                ss.setReuseAddress(true);
+                ss.bind(new InetSocketAddress(HudNavProtocol.PORT));
+                synchronized (LOCK) {
+                    if (!listening || gen != generation) {
+                        closeQuietly(ss);
+                        return;
+                    }
+                    serverSocket = ss;
+                }
+                backoffMs = 2_000L;
+                AppLog.i(TAG, "Listening on TCP port " + HudNavProtocol.PORT + " for OpenZeekr HUD stream");
+                while (listening && gen == generation) {
+                    Socket client = ss.accept();
+                    if (client == null) continue;
+                    handleClientReplaced(client, gen);
+                }
+            } catch (IOException e) {
+                if (!listening || gen != generation) {
+                    return;
+                }
+                AppLog.w(TAG, "HUD TCP accept error (retrying): " + e.getMessage());
+                closeQuietly(ss);
+                try {
+                    Thread.sleep(backoffMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                backoffMs = Math.min(15_000L, backoffMs * 2L);
+            }
+        }
+    }
+
+    private void handleClientReplaced(Socket client, long gen) {
+        Socket prev;
+        synchronized (LOCK) {
+            prev = activeClient;
+            activeClient = client;
+        }
+        closeQuietly(prev);
+        Thread t = new Thread(() -> serveClient(client, gen), "hud-nav-client");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void serveClient(Socket socket, long gen) {
+        HudNavWindow window = null;
+        try {
+            socket.setTcpNoDelay(true);
+            socket.setSoTimeout(15_000);
+            DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 64 * 1024));
+            HudNavProtocol.readAndVerifyPreamble(in);
+
+            // First packet MUST be AUTH
+            HudNavProtocol.Packet authPkt = HudNavProtocol.readPacket(in);
+            if (authPkt.type != HudNavProtocol.TYPE_AUTH) {
+                AppLog.w(TAG, "HUD client rejected: first packet not AUTH (" + authPkt.type + ")");
+                return;
+            }
+            String token = extractAuthToken(authPkt.payloadUtf8());
+            String expectedTopic = AlertStore.of(appCtx).topic();
+            if (!CarBtBridgeServer.verifyAuthToken(expectedTopic, token)) {
+                AppLog.w(TAG, "HUD client rejected: auth token mismatch");
+                return;
+            }
+
+            Display hudDisplay = HudScreen.find(appCtx);
+            if (hudDisplay == null) {
+                BlackBox.note("HUD AR导航：未找到 Display 3（HUD 关闭或不可用）");
+                return;
+            }
+
+            HudNavConfig persistedCfg = HudNavConfig.load(appCtx);
+            window = new HudNavWindow(appCtx, hudDisplay);
+            window.updateConfig(persistedCfg);
+            window.setNight(nightMode);
+            window.setSideViewActive(sideViewActive);
+            window.attach();
+
+            synchronized (LOCK) {
+                if (!listening || gen != generation || activeClient != socket) {
+                    window.detach();
+                    return;
+                }
+                HudNavWindow old = activeWindow;
+                activeWindow = window;
+                if (old != null && old != window) {
+                    old.detach();
+                }
+            }
+            acquireDayNightTelemetry();
+            BlackBox.note("HUD AR导航：OpenZeekr 本地 Wi-Fi 流已认证连接");
+
+            while (listening && gen == generation && !socket.isClosed()) {
+                HudNavProtocol.Packet pkt = HudNavProtocol.readPacket(in);
+                switch (pkt.type) {
+                    case HudNavProtocol.TYPE_CONFIG: {
+                        HudNavConfig cfg = HudNavConfig.fromJson(pkt.payloadUtf8());
+                        HudNavConfig.save(appCtx, cfg);
+                        window.updateConfig(cfg);
+                        break;
+                    }
+                    case HudNavProtocol.TYPE_TELEMETRY: {
+                        HudNavTelemetry tel = HudNavTelemetry.fromJson(pkt.payloadUtf8());
+                        window.updateTelemetry(tel);
+                        break;
+                    }
+                    case HudNavProtocol.TYPE_VIDEO_CONFIG: {
+                        if (pkt.payload.length > 8) {
+                            ByteBuffer bb = ByteBuffer.wrap(pkt.payload).order(ByteOrder.BIG_ENDIAN);
+                            int w = bb.getInt();
+                            int h = bb.getInt();
+                            byte[] csd = new byte[pkt.payload.length - 8];
+                            bb.get(csd);
+                            window.onVideoConfig(w, h, csd);
+                        }
+                        break;
+                    }
+                    case HudNavProtocol.TYPE_VIDEO_FRAME: {
+                        if (pkt.payload.length > 8) {
+                            ByteBuffer bb = ByteBuffer.wrap(pkt.payload).order(ByteOrder.BIG_ENDIAN);
+                            long ptsUs = bb.getLong();
+                            byte[] au = new byte[pkt.payload.length - 8];
+                            bb.get(au);
+                            window.onVideoFrame(ptsUs, au);
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            }
+        } catch (EOFException ignored) {
+            AppLog.i(TAG, "OpenZeekr HUD stream closed cleanly");
+        } catch (IOException e) {
+            AppLog.i(TAG, "OpenZeekr HUD stream ended: " + e.getMessage());
+        } catch (Throwable t) {
+            AppLog.w(TAG, "OpenZeekr HUD client error", t);
+        } finally {
+            closeQuietly(socket);
+            boolean shouldReleaseTel = false;
+            synchronized (LOCK) {
+                if (activeClient == socket) {
+                    activeClient = null;
+                }
+                if (window != null && activeWindow == window) {
+                    activeWindow = null;
+                    shouldReleaseTel = true;
+                }
+            }
+            if (shouldReleaseTel) {
+                releaseDayNightTelemetry();
+            }
+            if (window != null) {
+                window.detach();
+            }
+        }
+    }
+
+    private void acquireDayNightTelemetry() {
+        synchronized (LOCK) {
+            if (telemetryAcquired) return;
+            telemetryAcquired = true;
+        }
+        try {
+            Telemetry.get().acquire(appCtx, TELEMETRY_USER);
+            Telemetry.get().addListener(dayNightListener);
+            onReadings(Telemetry.get().readings());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void releaseDayNightTelemetry() {
+        synchronized (LOCK) {
+            if (!telemetryAcquired) return;
+            telemetryAcquired = false;
+        }
+        try {
+            Telemetry.get().removeListener(dayNightListener);
+            Telemetry.get().release(TELEMETRY_USER);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void onReadings(Readings r) {
+        if (r == null) return;
+        boolean night = Integer.valueOf(Signal.NIGHT).equals(r.code(Signal.DAY_NIGHT));
+        if (night != nightMode) {
+            nightMode = night;
+            HudNavWindow w = activeWindow;
+            if (w != null) {
+                w.setNight(night);
+            }
+        }
+    }
+
+    static String extractAuthToken(String json) {
+        if (json == null || json.trim().isEmpty()) return "";
+        try {
+            JsonElement el = JsonParser.parseString(json);
+            if (!el.isJsonObject()) return "";
+            JsonObject o = el.getAsJsonObject();
+            if (o.has("token") && o.get("token").isJsonPrimitive()) {
+                return o.get("token").getAsString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static void closeQuietly(ServerSocket ss) {
+        if (ss != null) {
+            try {
+                ss.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void closeQuietly(Socket s) {
+        if (s != null) {
+            try {
+                s.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+}
