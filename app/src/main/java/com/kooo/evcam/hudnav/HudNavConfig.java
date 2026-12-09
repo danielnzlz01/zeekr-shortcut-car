@@ -241,16 +241,20 @@ public final class HudNavConfig {
         int safeH = Math.max(160, hudHeight);
 
         float heightFraction;
+        float aspect;
         switch (size) {
             case SIZE_COMPACT:
-                heightFraction = 0.54f;
+                heightFraction = 0.50f;
+                aspect = 1.32f;
                 break;
             case SIZE_LARGE:
                 heightFraction = 0.78f;
+                aspect = 1.48f;
                 break;
             case SIZE_MEDIUM:
             default:
                 heightFraction = 0.66f;
+                aspect = 1.44f;
                 break;
         }
         int panelH = Math.round(safeH * heightFraction);
@@ -259,16 +263,20 @@ public final class HudNavConfig {
         if (panelH + stripReserve > safeH - 16) {
             panelH = Math.max(120, safeH - stripReserve - 16);
         }
-        int panelW = Math.min(safeW - 48, Math.round(panelH * 1.48f));
+        int panelW = Math.min(safeW - 48, Math.round(panelH * aspect));
 
-        int marginX = Math.round(safeW * 0.04f);
+        // On Zeekr 7X Display 3 (1440x480), speed sits in 0..10%, native 3D ADAS cars sit in
+        // ~33..67%, and native turn text sits in ~74..98%. Starting POS_LEFT at 11% (~158px)
+        // clears the speed digits and lets COMPACT sit in the open glass beside the ADAS cars.
+        int leftMarginX = Math.round(safeW * 0.11f);
+        int rightMarginX = Math.round(safeW * 0.04f);
         int left;
         switch (position) {
             case POS_LEFT:
-                left = marginX;
+                left = Math.min(leftMarginX, Math.max(0, safeW - panelW));
                 break;
             case POS_RIGHT:
-                left = Math.max(marginX, safeW - marginX - panelW);
+                left = Math.max(rightMarginX, safeW - rightMarginX - panelW);
                 break;
             case POS_CENTER:
             default:
@@ -304,11 +312,13 @@ public final class HudNavConfig {
 
     /**
      * Builds a 4x5 Android {@code ColorMatrix} array that crushes Waze Always-Dark map backgrounds
-     * (dark slate ~RGB 26,33,44) cleanly to pure {@code #000000} (invisible on windshield HUD glass)
-     * while boosting contrast and color vividness on the blue/purple route line, streets, and traffic.
+     * (dark slate ~RGB 28,38,52) to pure transparent glass ({@code ARGB 0,0,0,0}) via hardware GPU
+     * luma-keying in row 4 while boosting contrast and color vividness on the cyan/purple route
+     * line, streets, traffic, and street names.
      *
-     * <p>Strength 0 returns the identity matrix. Strength 55 (default) sets a black floor of ~44/255
-     * with ~1.48x gain and subtle saturation lift.</p>
+     * <p>Strength 0 returns the identity matrix (no alpha keying). Strength 55 (default) sets a
+     * black/alpha floor of ~55/255 so Waze dark land &amp; parks become 100% transparent glass with
+     * zero black square on the windshield.</p>
      */
     public static float[] buildBlackCrushMatrix(int strength) {
         int s = clampInt(strength, 0, 100);
@@ -321,23 +331,29 @@ public final class HudNavConfig {
             };
         }
         float norm = s / 100f;
-        // Black floor in [0..255]: at s=55 -> floor ~44 (completely crushes Waze dark land #1A212C)
-        float floor = 80f * norm;
+        // Black/alpha floor in [0..255]: at s=55 -> floor = 55 (keys Waze dark land ~RGB 28,38,52
+        // and parks ~36,48,58 cleanly to RGBA(0,0,0,0) while keeping streets & cyan route solid).
+        float floor = 100f * norm;
         float gain = 1f + 0.85f * norm;
         float translate = -floor * gain;
 
-        // Mild saturation boost so Waze's blue/purple route line & orange/red traffic pop on glass.
+        // Mild saturation boost so Waze's cyan/purple route line & orange/red traffic pop on glass.
         float sat = 1f + 0.30f * norm;
         float invSat = 1f - sat;
         float rLum = 0.213f * invSat;
         float gLum = 0.715f * invSat;
         float bLum = 0.072f * invSat;
 
+        // Row 4: equal-weight RGB luma-key alpha so saturated cyan/purple/red route lines stay
+        // 100% solid while dark Waze land becomes alpha=0 (transparent glass, no black rectangle).
+        float alphaSlope = 5.5f;
+        float alphaTranslate = -floor * alphaSlope;
+
         return new float[]{
                 gain * (rLum + sat), gain * gLum,         gain * bLum,         0f, translate,
                 gain * rLum,         gain * (gLum + sat), gain * bLum,         0f, translate,
                 gain * rLum,         gain * gLum,         gain * (bLum + sat), 0f, translate,
-                0f,                  0f,                  0f,                  1f, 0f
+                0.33f * alphaSlope,  0.34f * alphaSlope,  0.33f * alphaSlope,  0f, alphaTranslate
         };
     }
 

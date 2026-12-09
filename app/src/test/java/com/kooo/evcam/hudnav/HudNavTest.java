@@ -97,24 +97,35 @@ public class HudNavTest {
                     assertTrue(r.height > 100);
                     assertTrue(r.left + r.width <= 1440);
                     assertTrue(r.top + r.height <= 480);
+                    if (HudNavConfig.POS_LEFT.equals(pos)) {
+                        assertTrue("POS_LEFT should clear speed digits (>=140px), got " + r.left, r.left >= 140);
+                    }
                 }
             }
         }
     }
 
     @Test
-    public void blackCrushMatrixTurnsWazeDarkBackgroundBlackWhileKeepingRouteVivid() {
+    public void blackCrushMatrixKeysWazeDarkBackgroundToTransparentWhileKeepingRouteVivid() {
         float[] m = HudNavConfig.buildBlackCrushMatrix(55);
-        // Waze Always-Dark land background ~ RGB(26, 33, 44)
-        float[] bg = applyMatrix(m, 26f, 33f, 44f);
+        // Waze Always-Dark land background ~ RGB(28, 38, 52) -> RGBA(0, 0, 0, 0) transparent glass
+        float[] bg = applyMatrixRgba(m, 28f, 38f, 52f, 255f);
         assertTrue("Expected crushed R <= 5, got " + bg[0], bg[0] <= 5f);
         assertTrue("Expected crushed G <= 5, got " + bg[1], bg[1] <= 5f);
-        assertTrue("Expected crushed B <= 10, got " + bg[2], bg[2] <= 10f);
+        assertTrue("Expected crushed B <= 5, got " + bg[2], bg[2] <= 5f);
+        assertEquals("Expected transparent alpha=0 for Waze dark land", 0f, bg[3], 0.1f);
 
-        // Waze vivid purple/blue route line ~ RGB(155, 80, 255)
-        float[] route = applyMatrix(m, 155f, 80f, 255f);
+        // Waze vivid cyan route line ~ RGB(50, 210, 255) -> solid opaque glowing cyan
+        float[] cyanRoute = applyMatrixRgba(m, 50f, 210f, 255f, 255f);
+        assertTrue("Expected vivid cyan G > 200, got " + cyanRoute[1], cyanRoute[1] > 200f);
+        assertTrue("Expected vivid cyan B > 240, got " + cyanRoute[2], cyanRoute[2] > 240f);
+        assertEquals("Expected opaque alpha=255 for cyan route", 255f, cyanRoute[3], 0.1f);
+
+        // Waze vivid purple route line ~ RGB(155, 80, 255) -> solid opaque vivid purple
+        float[] route = applyMatrixRgba(m, 155f, 80f, 255f, 255f);
         assertTrue("Expected vivid route R > 120, got " + route[0], route[0] > 120f);
         assertTrue("Expected vivid route B > 220, got " + route[2], route[2] > 220f);
+        assertEquals("Expected opaque alpha=255 for purple route", 255f, route[3], 0.1f);
     }
 
     @Test
@@ -190,10 +201,11 @@ public class HudNavTest {
         assertEquals("attached Display 3 (default)", p.payloadUtf8());
     }
 
-    private static float[] applyMatrix(float[] m, float r, float g, float b) {
-        float outR = Math.max(0f, Math.min(255f, m[0] * r + m[1] * g + m[2] * b + m[4]));
-        float outG = Math.max(0f, Math.min(255f, m[5] * r + m[6] * g + m[7] * b + m[9]));
-        float outB = Math.max(0f, Math.min(255f, m[10] * r + m[11] * g + m[12] * b + m[14]));
-        return new float[]{outR, outG, outB};
+    private static float[] applyMatrixRgba(float[] m, float r, float g, float b, float a) {
+        float outR = Math.max(0f, Math.min(255f, m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4]));
+        float outG = Math.max(0f, Math.min(255f, m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9]));
+        float outB = Math.max(0f, Math.min(255f, m[10] * r + m[11] * g + m[12] * b + m[13] * a + m[14]));
+        float outA = Math.max(0f, Math.min(255f, m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19]));
+        return new float[]{outR, outG, outB, outA};
     }
 }

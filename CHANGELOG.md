@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.21-alpha] - 2026-12-09
+
+- Transparent Luma-Key Windshield AR-HUD (`HudNavConfig` / `HudNavWindow`): removed the opaque `Color.BLACK` backdrop rectangle and upgraded `buildBlackCrushMatrix` with hardware GPU row-4 alpha luma-keying so Waze Always-Dark land/parks become pure transparent glass (`RGBA 0,0,0,0`) with zero dark box on the HUD backlight while cyan/purple route lines, roads, and street labels stay crisp; tuned `POS_LEFT` (`11%` margin) and `SIZE_COMPACT` so the map fits cleanly in the open glass between the speed readout and Zeekr's center 3D ADAS cars.
+
 ## [4.25.5.20-alpha] - 2026-12-09
 
 - Fixed Windshield AR-HUD Display 3 Attach, Surface & Qualcomm H.264 Init (`HudNavServer` / `HudNavWindow` / `HudNavProtocol`): construct `HudNavWindow` (`ViewGroup`/`TextureView`) on the Android main thread instead of the TCP worker thread, match `SideViewHudWindow`'s Display 3 `Presentation` setup (default type first with `TYPE_APPLICATION_OVERLAY` fallback + `Theme_Translucent_NoTitleBar` + `MATCH_PARENT`), eliminate the `SurfaceTexture` first-frame alpha/draw deadlock by revealing the panel on first decoded `MediaCodec` output frame, feed SPS/PPS via `BUFFER_FLAG_CODEC_CONFIG` for Qualcomm `c2.qti.avc.decoder`, and send `TYPE_STATUS` (6) live Display 3 diagnostics back to OpenZeekr.

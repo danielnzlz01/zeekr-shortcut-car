@@ -661,17 +661,21 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         int outer = canvas.save();
         canvas.translate(rect.left, rect.top);
         canvas.clipRect(0, 0, w, h);
-        // Pure black backdrop = 100% transparent glass on Zeekr AR-HUD.
-        canvas.drawColor(Color.BLACK);
-
+        // Never draw an opaque Color.BLACK rectangle: keep pure transparent alpha (0x00000000)
+        // so there is zero dark/gray box on the AR-HUD backlight in garages or night driving.
         float fade = Math.min(w, h) * (config.edgeFadePct / 100f);
-        boolean needLayer = crushPaint != null || fade > 0f;
-        int inner = needLayer ? canvas.saveLayer(0f, 0f, w, h, crushPaint) : canvas.save();
-        drawChild(canvas, textureView, getDrawingTime());
+        int fadeLayer = (fade > 0f) ? canvas.saveLayer(0f, 0f, w, h, null) : canvas.save();
+        if (crushPaint != null) {
+            int crushLayer = canvas.saveLayer(0f, 0f, w, h, crushPaint);
+            drawChild(canvas, textureView, getDrawingTime());
+            canvas.restoreToCount(crushLayer);
+        } else {
+            drawChild(canvas, textureView, getDrawingTime());
+        }
         if (fade > 0f) {
             eraseEdges(canvas, w, h, fade);
         }
-        canvas.restoreToCount(inner);
+        canvas.restoreToCount(fadeLayer);
         canvas.restoreToCount(outer);
     }
 
