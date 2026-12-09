@@ -1,0 +1,181 @@
+/*
+ * Zeekr Shortcut - https://github.com/dts88/zeekr-shortcut-car
+ * Copyright (C) 2026 dts88
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Additional terms under GPL-3.0 section 7 apply to dts88's code; see NOTICE.md.
+ */
+
+package com.kooo.evcam.hudnav;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import org.junit.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
+public class HudNavTest {
+
+    @Test
+    public void configRoundTripsAndDefaultsToSplitScreenLeftRail() {
+        HudNavConfig def = HudNavConfig.defaults();
+        assertFalse(def.enabled);
+        assertEquals(HudNavConfig.CROP_SPLIT_LEFT_RAIL, def.cropPreset);
+        assertEquals(HudNavConfig.POS_CENTER, def.position);
+        assertEquals(55, def.blackCrush);
+        assertTrue(def.autoFadeOnBlindSpot);
+        assertTrue(def.showArrivalPill);
+        assertTrue(def.showCameraAlerts);
+
+        HudNavConfig custom = new HudNavConfig(
+                true,
+                HudNavConfig.CROP_FULL_BOTTOM_DOCK,
+                HudNavConfig.POS_RIGHT,
+                HudNavConfig.SIZE_LARGE,
+                HudNavConfig.VERT_TOP,
+                95,
+                45,
+                75,
+                20,
+                false,
+                true,
+                true,
+                false
+        );
+        HudNavConfig parsed = HudNavConfig.fromJson(custom.toJson());
+        assertTrue(parsed.enabled);
+        assertEquals(HudNavConfig.CROP_FULL_BOTTOM_DOCK, parsed.cropPreset);
+        assertEquals(HudNavConfig.POS_RIGHT, parsed.position);
+        assertEquals(HudNavConfig.SIZE_LARGE, parsed.size);
+        assertEquals(HudNavConfig.VERT_TOP, parsed.vertical);
+        assertEquals(95, parsed.opacityPct);
+        assertEquals(45, parsed.nightBrightnessPct);
+        assertEquals(75, parsed.blackCrush);
+        assertEquals(20, parsed.edgeFadePct);
+        assertFalse(parsed.autoFadeOnBlindSpot);
+        assertTrue(parsed.onlyWhileNavigating);
+        assertTrue(parsed.showArrivalPill);
+        assertFalse(parsed.showCameraAlerts);
+    }
+
+    @Test
+    public void cropPresetsTrimRailAndSplitCardAndKeepFullForCluster() {
+        HudNavConfig split = HudNavConfig.defaults();
+        HudNavConfig.CropRectF mainCrop = split.computeSourceCropRect(false);
+        assertTrue(mainCrop.left > 0.05f);
+        assertTrue(mainCrop.right < 0.70f);
+        assertTrue(mainCrop.top > 0.10f);
+        assertTrue(mainCrop.bottom < 0.90f);
+
+        HudNavConfig.CropRectF clusterCrop = split.computeSourceCropRect(true);
+        assertEquals(0f, clusterCrop.left, 0.001f);
+        assertEquals(0f, clusterCrop.top, 0.001f);
+        assertEquals(1f, clusterCrop.right, 0.001f);
+        assertEquals(1f, clusterCrop.bottom, 0.001f);
+    }
+
+    @Test
+    public void hudPlacementStaysInsideDisplay3Bounds() {
+        for (String pos : new String[]{HudNavConfig.POS_LEFT, HudNavConfig.POS_CENTER, HudNavConfig.POS_RIGHT}) {
+            for (String size : new String[]{HudNavConfig.SIZE_COMPACT, HudNavConfig.SIZE_MEDIUM, HudNavConfig.SIZE_LARGE}) {
+                for (String vert : new String[]{HudNavConfig.VERT_TOP, HudNavConfig.VERT_MIDDLE, HudNavConfig.VERT_LOW}) {
+                    HudNavConfig cfg = new HudNavConfig(
+                            true, HudNavConfig.CROP_SPLIT_LEFT_RAIL, pos, size, vert,
+                            85, 60, 55, 14, true, false, true, true);
+                    HudNavConfig.HudRect r = cfg.computeHudRect(1440, 480);
+                    assertTrue(r.left >= 0);
+                    assertTrue(r.top >= 0);
+                    assertTrue(r.width > 100);
+                    assertTrue(r.height > 100);
+                    assertTrue(r.left + r.width <= 1440);
+                    assertTrue(r.top + r.height <= 480);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void blackCrushMatrixTurnsWazeDarkBackgroundBlackWhileKeepingRouteVivid() {
+        float[] m = HudNavConfig.buildBlackCrushMatrix(55);
+        // Waze Always-Dark land background ~ RGB(26, 33, 44)
+        float[] bg = applyMatrix(m, 26f, 33f, 44f);
+        assertTrue("Expected crushed R <= 5, got " + bg[0], bg[0] <= 5f);
+        assertTrue("Expected crushed G <= 5, got " + bg[1], bg[1] <= 5f);
+        assertTrue("Expected crushed B <= 10, got " + bg[2], bg[2] <= 10f);
+
+        // Waze vivid purple/blue route line ~ RGB(155, 80, 255)
+        float[] route = applyMatrix(m, 155f, 80f, 255f);
+        assertTrue("Expected vivid route R > 120, got " + route[0], route[0] > 120f);
+        assertTrue("Expected vivid route B > 220, got " + route[2], route[2] > 220f);
+    }
+
+    @Test
+    public void telemetryParserAndDistanceFormatterWork() {
+        String json = "{\"navActive\":true,\"arrSoc\":44,\"lowArr\":false,\"eta\":\"18:42\","
+                + "\"remM\":12400,\"nextRoad\":\"Av. Reforma\",\"nextTurnM\":350,\"speedKmh\":86,"
+                + "\"alertKind\":\"CAMERA\",\"alertSpeed\":80,\"alertDistM\":320,\"overspeed\":true,\"src\":\"main\"}";
+        HudNavTelemetry t = HudNavTelemetry.fromJson(json);
+        assertTrue(t.navActive);
+        assertTrue(t.hasArrivalSoc());
+        assertEquals(44, t.arrSoc);
+        assertEquals("18:42", t.eta);
+        assertEquals(12400, t.remM);
+        assertTrue(t.hasAlert());
+        assertEquals(HudNavTelemetry.ALERT_CAMERA, t.alertKind);
+        assertEquals(80, t.alertSpeed);
+        assertTrue(t.overspeed);
+        assertFalse(t.isFromCluster());
+        assertEquals("12.4 km", HudNavTelemetry.formatDist(12400));
+        assertEquals("350 m", HudNavTelemetry.formatDist(340));
+    }
+
+    @Test
+    public void protocolPreambleAndPacketsRoundTripAndRejectBadMagic() throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        DataOutputStream dos = new DataOutputStream(baos);
+        HudNavProtocol.writePreamble(dos);
+        byte[] auth = "{\"token\":\"0123456789abcdef0123456789abcdef\"}".getBytes(StandardCharsets.UTF_8);
+        HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_AUTH, auth);
+        byte[] frame = new byte[]{0, 0, 0, 1, 0x65, 0x42};
+        HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_VIDEO_FRAME, frame);
+
+        DataInputStream dis = new DataInputStream(new ByteArrayInputStream(baos.toByteArray()));
+        HudNavProtocol.readAndVerifyPreamble(dis);
+        HudNavProtocol.Packet p1 = HudNavProtocol.readPacket(dis);
+        assertEquals(HudNavProtocol.TYPE_AUTH, p1.type);
+        assertEquals("0123456789abcdef0123456789abcdef", HudNavServer.extractAuthToken(p1.payloadUtf8()));
+        HudNavProtocol.Packet p2 = HudNavProtocol.readPacket(dis);
+        assertEquals(HudNavProtocol.TYPE_VIDEO_FRAME, p2.type);
+        assertArrayEquals(frame, p2.payload);
+
+        try {
+            HudNavProtocol.readAndVerifyPreamble(
+                    new DataInputStream(new ByteArrayInputStream(new byte[]{'B', 'A', 'D', '!', 1})));
+            fail("Expected IOException for invalid magic");
+        } catch (IOException expected) {
+            // ok
+        }
+    }
+
+    @Test
+    public void annexBIdrAndSpsDetectionWorks() {
+        assertTrue(HudNavWindow.containsIdrOrSps(new byte[]{0, 0, 0, 1, 0x67, 0x42, 0x00})); // SPS (7)
+        assertTrue(HudNavWindow.containsIdrOrSps(new byte[]{0, 0, 1, 0x65, 0x10, 0x20})); // IDR (5)
+        assertFalse(HudNavWindow.containsIdrOrSps(new byte[]{0, 0, 0, 1, 0x41, 0x10, 0x20})); // P-slice (1)
+    }
+
+    private static float[] applyMatrix(float[] m, float r, float g, float b) {
+        float outR = Math.max(0f, Math.min(255f, m[0] * r + m[1] * g + m[2] * b + m[4]));
+        float outG = Math.max(0f, Math.min(255f, m[5] * r + m[6] * g + m[7] * b + m[9]));
+        float outB = Math.max(0f, Math.min(255f, m[10] * r + m[11] * g + m[12] * b + m[14]));
+        return new float[]{outR, outG, outB};
+    }
+}

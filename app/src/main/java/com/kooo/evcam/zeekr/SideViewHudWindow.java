@@ -337,6 +337,9 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             p.fade.stop();
             p.shown = false;
         }
+        if (!cluster()) {
+            com.kooo.evcam.hudnav.HudNavServer.onSideViewHudActive(false);
+        }
         Presentation p = presentation;
         FrameLayout frame = root;
         presentation = null;
@@ -413,6 +416,9 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
 
     /** 有一侧显示着时按设置的透明度（夜间再乘夜间亮度），两侧都不显示（备着）时全透明。 */
     private void applyWindowAlpha() {
+        if (!cluster()) {
+            com.kooo.evcam.hudnav.HudNavServer.onSideViewHudActive(left.shown || right.shown);
+        }
         Presentation p = presentation;
         Window window = p != null ? p.getWindow() : null;
         if (window == null) {
