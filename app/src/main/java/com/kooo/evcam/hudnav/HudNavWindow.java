@@ -75,10 +75,6 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     });
 
     private final Paint fadePaint = new Paint();
-    private final Paint pillBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint pillBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF pillRect = new RectF();
     private final Matrix cropMatrix = new Matrix();
 
     private Presentation presentation;
@@ -104,8 +100,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private Surface decoderSurface;
     private MediaCodec codec;
     private byte[] cachedCodecConfig;
-    private int cachedWidth = 1280;
-    private int cachedHeight = 720;
+    private byte[] cachedKeyframeAu;
+    private long cachedKeyframePtsUs;
+    private volatile int cachedWidth = 800;
+    private volatile int cachedHeight = 480;
     private boolean awaitingSyncFrame = true;
     private boolean reportedFirstFrame = false;
     private boolean reportedLayout = false;
@@ -128,16 +126,6 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         addView(textureView);
 
         fadePaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
-
-        pillBgPaint.setStyle(Paint.Style.FILL);
-        pillBgPaint.setColor(Color.argb(180, 0, 0, 0));
-
-        pillBorderPaint.setStyle(Paint.Style.STROKE);
-        pillBorderPaint.setStrokeWidth(2.5f);
-
-        textPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        textPaint.setTextSize(26f);
-        textPaint.setTextAlign(Paint.Align.LEFT);
     }
 
     private void emitStatus(String msg) {
@@ -229,8 +217,8 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     /** Feeds H.264 SPS/PPS codec config received from OpenZeekr. */
     public void onVideoConfig(int width, int height, byte[] spsPps) {
         if (released || spsPps == null || spsPps.length == 0) return;
-        final int w = width > 0 ? width : 1280;
-        final int h = height > 0 ? height : 720;
+        final int w = width > 0 ? width : 800;
+        final int h = height > 0 ? height : 480;
         final int startOff = findAnnexBStartOffset(spsPps);
         final byte[] copy;
         if (startOff > 0) {
@@ -241,9 +229,14 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         }
         decodeExec.execute(() -> {
             if (released) return;
+            boolean dimChanged = (cachedWidth != w || cachedHeight != h);
             cachedWidth = w;
             cachedHeight = h;
             cachedCodecConfig = copy;
+            if (dimChanged) {
+                cachedKeyframeAu = null;
+                mainHandler.post(this::applyCropTransform);
+            }
             emitStatus("video config rx " + w + "x" + h + " (" + copy.length + "B)");
             if (decoderSurface != null && decoderSurface.isValid()) {
                 configureDecoderLocked();
@@ -257,6 +250,23 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         final byte[] copy = au.clone();
         decodeExec.execute(() -> {
             if (released) return;
+            int startOff = findAnnexBStartOffset(copy);
+            if (startOff < 0) return;
+            int len = copy.length - startOff;
+            boolean isSync = containsIdrOrSps(copy);
+            // Always cache the newest keyframe even before SurfaceTexture / MediaCodec is ready
+            // so Display 3 decodes its first frame immediately on attach instead of waiting for
+            // Gearhead's next infrequent cluster IDR frame.
+            if (isSync) {
+                if (startOff == 0) {
+                    cachedKeyframeAu = copy;
+                } else {
+                    byte[] trimmed = new byte[len];
+                    System.arraycopy(copy, startOff, trimmed, 0, len);
+                    cachedKeyframeAu = trimmed;
+                }
+                cachedKeyframePtsUs = Math.max(0L, ptsUs);
+            }
             if (codec == null) {
                 if (decoderSurface != null && decoderSurface.isValid() && cachedCodecConfig != null) {
                     configureDecoderLocked();
@@ -265,37 +275,40 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                 }
             }
             if (codec == null) return;
-            int startOff = findAnnexBStartOffset(copy);
-            if (startOff < 0) return;
-            int len = copy.length - startOff;
             if (awaitingSyncFrame) {
-                if (!containsIdrOrSps(copy)) {
+                if (!isSync) {
                     return;
                 }
                 awaitingSyncFrame = false;
                 emitStatus("keyframe rx (" + len + "B) -> decoding");
             }
-            try {
-                int inIdx = codec.dequeueInputBuffer(8_000);
-                if (inIdx >= 0) {
-                    ByteBuffer inBuf = codec.getInputBuffer(inIdx);
-                    if (inBuf != null && inBuf.capacity() >= len) {
-                        inBuf.clear();
-                        inBuf.put(copy, startOff, len);
-                        codec.queueInputBuffer(inIdx, 0, len, Math.max(0L, ptsUs), 0);
-                    } else {
-                        codec.queueInputBuffer(inIdx, 0, 0, Math.max(0L, ptsUs), 0);
-                    }
-                }
-                drainDecoderLocked();
-            } catch (IllegalStateException e) {
-                AppLog.w(TAG, "Decoder state error -> resetting: " + e.getMessage());
-                emitStatus("decoder reset: " + e.getMessage());
-                releaseCodecLocked();
-            } catch (Throwable t) {
-                AppLog.w(TAG, "Decoder feed failed: " + t.getMessage());
-            }
+            feedAuLocked(copy, startOff, len, Math.max(0L, ptsUs));
         });
+    }
+
+    private void feedAuLocked(byte[] data, int startOff, int len, long ptsUs) {
+        MediaCodec c = codec;
+        if (c == null || data == null || len <= 0) return;
+        try {
+            int inIdx = c.dequeueInputBuffer(8_000);
+            if (inIdx >= 0) {
+                ByteBuffer inBuf = c.getInputBuffer(inIdx);
+                if (inBuf != null && inBuf.capacity() >= len) {
+                    inBuf.clear();
+                    inBuf.put(data, startOff, len);
+                    c.queueInputBuffer(inIdx, 0, len, ptsUs, 0);
+                } else {
+                    c.queueInputBuffer(inIdx, 0, 0, ptsUs, 0);
+                }
+            }
+            drainDecoderLocked();
+        } catch (IllegalStateException e) {
+            AppLog.w(TAG, "Decoder state error -> resetting: " + e.getMessage());
+            emitStatus("decoder reset: " + e.getMessage());
+            releaseCodecLocked();
+        } catch (Throwable t) {
+            AppLog.w(TAG, "Decoder feed failed: " + t.getMessage());
+        }
     }
 
     // ------------------------------------------------------------------ SurfaceTextureListener
@@ -369,6 +382,12 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             awaitingSyncFrame = true;
             AppLog.i(TAG, "HUD H.264 decoder configured " + cachedWidth + "x" + cachedHeight);
             emitStatus("decoder ready " + cachedWidth + "x" + cachedHeight + (queuedCsd ? "" : " (csd-pending)"));
+            // Replay cached IDR keyframe immediately if one arrived before SurfaceTexture was ready.
+            if (cachedKeyframeAu != null && cachedKeyframeAu.length > 0) {
+                awaitingSyncFrame = false;
+                emitStatus("replaying cached keyframe (" + cachedKeyframeAu.length + "B)");
+                feedAuLocked(cachedKeyframeAu, 0, cachedKeyframeAu.length, cachedKeyframePtsUs);
+            }
         } catch (Throwable t) {
             AppLog.e(TAG, "HUD H.264 decoder configure failed", t);
             emitStatus("decoder err: " + t.getClass().getSimpleName() + ": " + t.getMessage());
@@ -559,18 +578,8 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     private boolean shouldRenderNow() {
         if (!config.enabled) return false;
-        if (config.onlyWhileNavigating && !telemetry.navActive) return false;
         if (sideViewActive && config.autoFadeOnBlindSpot) return false;
-        return hasVideoFrames || hasAnyVectorPill();
-    }
-
-    private boolean hasAnyVectorPill() {
-        if (config.previewPills && (config.showArrivalPill || config.showCameraAlerts)) {
-            return true;
-        }
-        boolean arr = config.showArrivalPill && (telemetry.hasArrivalSoc() || !telemetry.eta.isEmpty());
-        boolean cam = config.showCameraAlerts && telemetry.hasAlert();
-        return arr || cam;
+        return hasVideoFrames;
     }
 
     private void applyVisibilityAndAlpha() {
@@ -607,7 +616,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         int tw = textureView.getWidth();
         int th = textureView.getHeight();
         if (tw <= 0 || th <= 0) return;
-        HudNavConfig.CropRectF crop = config.computeSourceCropRect(telemetry.isFromCluster());
+        boolean fromCluster = telemetry.isFromCluster()
+                || (cachedWidth <= 960 && cachedHeight <= 600);
+        HudNavConfig.CropRectF crop = config.computeUniformCropRect(
+                fromCluster, cachedWidth, cachedHeight, tw, th);
         float sx = 1f / crop.width();
         float sy = 1f / crop.height();
         cropMatrix.reset();
@@ -634,6 +646,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             reportedLayout = true;
             emitStatus("layout " + getWidth() + "x" + getHeight());
         }
+        // Kick HWUI immediately if TextureView hasn't initialized its SurfaceTexture yet.
+        if (attached && config.enabled && !textureView.isAvailable()) {
+            postInvalidate();
+        }
     }
 
     // ------------------------------------------------------------------ Drawing on Display 3
@@ -653,7 +669,6 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         if (hasVideoFrames) {
             drawMapPanel(canvas, rect);
         }
-        drawTelemetryStrip(canvas, rect);
     }
 
     private void drawMapPanel(Canvas canvas, HudNavConfig.HudRect rect) {
@@ -680,108 +695,6 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         }
         canvas.restoreToCount(fadeLayer);
         canvas.restoreToCount(outer);
-    }
-
-    private void drawTelemetryStrip(Canvas canvas, HudNavConfig.HudRect rect) {
-        boolean realArr = telemetry.hasArrivalSoc() || !telemetry.eta.isEmpty();
-        boolean realCam = telemetry.hasAlert();
-        boolean showArr = config.showArrivalPill && (realArr || config.previewPills);
-        boolean showCam = config.showCameraAlerts && (realCam || config.previewPills);
-        if (!showArr && !showCam) return;
-
-        String arrText = "";
-        int arrColor = Color.rgb(34, 197, 94); // emerald green
-        boolean arrUrgent = false;
-        if (showArr) {
-            if (realArr) {
-                StringBuilder sb = new StringBuilder();
-                if (telemetry.hasArrivalSoc()) {
-                    sb.append("Arr ").append(telemetry.arrSoc).append('%');
-                    if (telemetry.lowArr || telemetry.arrSoc <= 10) {
-                        arrColor = Color.rgb(255, 69, 58); // red
-                        arrUrgent = true;
-                    } else if (telemetry.arrSoc <= 20) {
-                        arrColor = Color.rgb(255, 179, 0); // amber
-                    }
-                }
-                if (!telemetry.eta.isEmpty()) {
-                    if (sb.length() > 0) sb.append(" · ");
-                    sb.append(telemetry.eta);
-                }
-                if (telemetry.remM > 0) {
-                    if (sb.length() > 0) sb.append(" · ");
-                    sb.append(HudNavTelemetry.formatDist(telemetry.remM));
-                }
-                arrText = sb.toString();
-            } else {
-                arrText = "Arr 64% · 14:16 · 6.5 km";
-            }
-        }
-
-        String camText = "";
-        int camColor = Color.rgb(255, 179, 0); // amber
-        boolean camUrgent = false;
-        if (showCam) {
-            if (realCam) {
-                camUrgent = telemetry.overspeed;
-                String distStr = HudNavTelemetry.formatDist(telemetry.alertDistM);
-                if (HudNavTelemetry.ALERT_POLICE.equals(telemetry.alertKind)) {
-                    camText = "POLICE · " + distStr;
-                    camColor = Color.rgb(56, 189, 248); // sky blue
-                } else if (HudNavTelemetry.ALERT_REDLIGHT.equals(telemetry.alertKind)) {
-                    camText = "RED LIGHT · " + distStr;
-                    camColor = Color.rgb(255, 69, 58); // vivid red
-                } else if (HudNavTelemetry.ALERT_AVERAGE.equals(telemetry.alertKind)) {
-                    camText = (telemetry.alertSpeed > 0 ? "AVG " + telemetry.alertSpeed : "AVG CAM") + " · " + distStr;
-                    camColor = telemetry.overspeed ? Color.rgb(255, 69, 58) : Color.rgb(56, 189, 248);
-                } else {
-                    camText = (telemetry.alertSpeed > 0 ? "CAM " + telemetry.alertSpeed : "CAM") + " · " + distStr;
-                    camColor = telemetry.overspeed ? Color.rgb(255, 69, 58) : Color.rgb(255, 179, 0);
-                }
-            } else {
-                camText = "CAM 80 · 320 m";
-            }
-        }
-
-        float padX = 16f;
-        float pillH = 44f;
-        float gap = 14f;
-        float arrW = arrText.isEmpty() ? 0f : textPaint.measureText(arrText) + padX * 2f;
-        float camW = camText.isEmpty() ? 0f : textPaint.measureText(camText) + padX * 2f;
-        float totalW = arrW + camW + (!arrText.isEmpty() && !camText.isEmpty() ? gap : 0f);
-
-        float centerX = rect.left + rect.width / 2f;
-        float x = Math.max(12f, Math.min(getWidth() - totalW - 12f, centerX - totalW / 2f));
-        // Smart vertical placement: prefer below map, then above map, else tucked inside bottom edge.
-        float y;
-        if (rect.top + rect.height + pillH + 12f <= getHeight()) {
-            y = rect.top + rect.height + 6f;
-        } else if (rect.top >= pillH + 12f) {
-            y = rect.top - pillH - 6f;
-        } else {
-            y = Math.max(8f, getHeight() - pillH - 8f);
-        }
-
-        if (!camText.isEmpty()) {
-            drawPill(canvas, x, y, camW, pillH, camText, camColor, camUrgent);
-            x += camW + gap;
-        }
-        if (!arrText.isEmpty()) {
-            drawPill(canvas, x, y, arrW, pillH, arrText, arrColor, arrUrgent);
-        }
-    }
-
-    private void drawPill(Canvas canvas, float x, float y, float w, float h, String text, int color, boolean urgent) {
-        pillRect.set(x, y, x + w, y + h);
-        canvas.drawRoundRect(pillRect, h / 2f, h / 2f, pillBgPaint);
-        pillBorderPaint.setColor(color);
-        pillBorderPaint.setStrokeWidth(urgent ? 3.5f : 2.2f);
-        canvas.drawRoundRect(pillRect, h / 2f, h / 2f, pillBorderPaint);
-
-        textPaint.setColor(color);
-        Paint.FontMetrics fm = textPaint.getFontMetrics();
-        float baseline = y + (h - (fm.descent - fm.ascent)) / 2f - fm.ascent;
-        canvas.drawText(text, x + 16f, baseline, textPaint);
     }
 
     private void eraseEdges(Canvas canvas, int width, int height, float fade) {

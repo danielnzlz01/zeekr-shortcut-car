@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.23-alpha] - 2026-12-09
+
+- Unstretched Panoramic Windshield AR-HUD & Instant First Frame (`HudNavConfig` / `HudNavWindow`): replaced independent axis scaling with exact 1:1 uniform pixel-aspect projection (`computeUniformCropRect`) so expanding Projection width or height widens the Waze map without stretching, added uniform `mapZoomPct` (100–180%) and working vertical pan (`cropFocusYPct`) on the clean `800x480` cluster stream, cached early IDR keyframes to replay immediately when Display 3's surface becomes ready (plus `postInvalidate()` on layout), and removed unused HUD telemetry pill overlays.
+- Covered-Garage Auto-Sunshade Daytime Catch-Up (`AutoSunshade` / `AutoSunshadeStore`): separated parked covered-zone sunrise skip (`lastParkedSkippedDayKey`) from `lastClosedDayKey` so skipping sunrise while parked in an indoor garage still closes the sunshade automatically on your next daytime drive.
+
 ## [4.25.5.22-alpha] - 2026-12-09
 
 - Granular Windshield AR-HUD Sliders, Car-Arrow Centering & Pill Preview (`HudNavConfig` / `HudNavWindow`): added continuous percentage controls for horizontal position (`posXPct`), vertical position (`posYPct`), independent width (`widthPct` 20–95%) and height (`heightPct` 30–98%) across the full `1440x480` HUD glass, vertical Waze car-arrow focus (`cropFocusYPct`, defaulting to 68 so Waze's blue car arrow sits cleanly in the lower third instead of being clipped), smart pill auto-placement (below/above/tucked inside HUD bounds), and parked `previewPills` mode.

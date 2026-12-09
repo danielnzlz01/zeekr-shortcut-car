@@ -25,19 +25,20 @@ import java.nio.charset.StandardCharsets;
 public class HudNavTest {
 
     @Test
-    public void configRoundTripsAndDefaultsToSplitScreenLeftRail() {
+    public void configRoundTripsAndDefaultsToPanoramicMap() {
         HudNavConfig def = HudNavConfig.defaults();
         assertFalse(def.enabled);
         assertEquals(HudNavConfig.CROP_SPLIT_LEFT_RAIL, def.cropPreset);
         assertEquals(50, def.posXPct);
         assertEquals(50, def.posYPct);
-        assertEquals(48, def.widthPct);
-        assertEquals(74, def.heightPct);
+        assertEquals(54, def.widthPct);
+        assertEquals(76, def.heightPct);
+        assertEquals(100, def.mapZoomPct);
         assertEquals(68, def.cropFocusYPct);
         assertEquals(55, def.blackCrush);
         assertTrue(def.autoFadeOnBlindSpot);
-        assertTrue(def.showArrivalPill);
-        assertTrue(def.showCameraAlerts);
+        assertFalse(def.showArrivalPill);
+        assertFalse(def.showCameraAlerts);
         assertFalse(def.previewPills);
 
         HudNavConfig custom = new HudNavConfig(
@@ -50,16 +51,17 @@ public class HudNavTest {
                 18,
                 84,
                 92,
+                135,
                 80,
                 95,
                 45,
                 75,
                 20,
                 false,
-                true,
-                true,
                 false,
-                true
+                false,
+                false,
+                false
         );
         HudNavConfig parsed = HudNavConfig.fromJson(custom.toJson());
         assertTrue(parsed.enabled);
@@ -68,16 +70,48 @@ public class HudNavTest {
         assertEquals(18, parsed.posYPct);
         assertEquals(84, parsed.widthPct);
         assertEquals(92, parsed.heightPct);
+        assertEquals(135, parsed.mapZoomPct);
         assertEquals(80, parsed.cropFocusYPct);
         assertEquals(95, parsed.opacityPct);
         assertEquals(45, parsed.nightBrightnessPct);
         assertEquals(75, parsed.blackCrush);
         assertEquals(20, parsed.edgeFadePct);
         assertFalse(parsed.autoFadeOnBlindSpot);
-        assertTrue(parsed.onlyWhileNavigating);
-        assertTrue(parsed.showArrivalPill);
-        assertFalse(parsed.showCameraAlerts);
-        assertTrue(parsed.previewPills);
+    }
+
+    @Test
+    public void uniformCropPreservesExactOneToOneAspectAndPansClusterVertically() {
+        // Wide panoramic HUD viewport (1080x340, 3.18:1) displaying 800x480 (1.67:1) Waze cluster feed:
+        // must keep exact 1:1 pixel aspect ratio (zero stretch) and allow vertical panning via cropFocusYPct.
+        HudNavConfig topFocus = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, 50, 75, 70, 100, 15, 85, 60, 55, 14, true, false, false, false, false);
+        HudNavConfig bottomFocus = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, 50, 75, 70, 100, 85, 85, 60, 55, 14, true, false, false, false, false);
+
+        int viewW = 1080;
+        int viewH = 340;
+        HudNavConfig.CropRectF cTop = topFocus.computeUniformCropRect(true, 800, 480, viewW, viewH);
+        HudNavConfig.CropRectF cBot = bottomFocus.computeUniformCropRect(true, 800, 480, viewW, viewH);
+
+        // Source pixels mapped into viewW x viewH must have exact same aspect ratio as viewW/viewH.
+        float mappedAspect = (cTop.width() * 800f) / (cTop.height() * 480f);
+        assertEquals((float) viewW / (float) viewH, mappedAspect, 0.01f);
+        assertEquals(1.0f, cTop.width(), 0.001f);
+        assertTrue("Expected vertical pan when cropFocusYPct increases", cBot.top > cTop.top + 0.15f);
+
+        // Zooming to 140% must shrink visible source region uniformly while preserving 1:1 pixel aspect.
+        HudNavConfig zoomed = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, 50, 54, 76, 140, 68, 85, 60, 55, 14, true, false, false, false, false);
+        HudNavConfig.CropRectF cZoom = zoomed.computeUniformCropRect(true, 800, 480, 778, 365);
+        float zoomAspect = (cZoom.width() * 800f) / (cZoom.height() * 480f);
+        assertEquals(778f / 365f, zoomAspect, 0.01f);
+        assertTrue("Expected zoomed width < 0.75, got " + cZoom.width(), cZoom.width() < 0.75f);
     }
 
     @Test
@@ -86,7 +120,6 @@ public class HudNavTest {
         HudNavConfig.CropRectF mainCrop = split.computeSourceCropRect(false);
         assertTrue(mainCrop.left > 0.05f);
         assertTrue(mainCrop.right < 0.70f);
-        // Default cropFocusYPct=68 trims top banner (>0.20) and reaches >=0.89 to include Waze's blue car arrow.
         assertTrue("Expected top >= 0.20, got " + mainCrop.top, mainCrop.top >= 0.20f);
         assertTrue("Expected bottom >= 0.89 for car arrow, got " + mainCrop.bottom, mainCrop.bottom >= 0.89f);
 

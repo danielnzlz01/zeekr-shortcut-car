@@ -363,7 +363,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
                 store.sunriseOffsetMin(), store.sunsetOffsetMin());
         if (!solar.isNight) {
-            if (solar.endingNightKey.equals(opened) && !solar.dayKey.equals(store.lastClosedDayKey())
+            if (solar.endingNightKey.equals(opened)
+                    && !solar.dayKey.equals(store.lastClosedDayKey())
+                    && !solar.dayKey.equals(store.lastParkedSkippedDayKey())
                     && isSentryAwakeForParkedClose()) {
                 onParkedSunriseDue();
             }
@@ -402,6 +404,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             scheduleParkedSunriseIfNeeded();
             return;
         }
+        if (solar.dayKey.equals(store.lastParkedSkippedDayKey())) {
+            return;
+        }
         boolean sentryAwake = isSentryAwakeForParkedClose();
         CarConfigStore carCfg = CarConfigStore.of(app);
         boolean skipCovered = carCfg.sunshadeSkipCoveredZones();
@@ -410,9 +415,11 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (sentryAwake && skipCovered && coveredZone != null
                 && solar.endingNightKey.equals(store.lastOpenedNightKey())
                 && !solar.dayKey.equals(store.lastClosedDayKey())) {
-            store.markDayClosed(solar.dayKey);
-            store.setLastStatus("Skipped in " + coveredZone);
-            BlackBox.note("自动遮阳帘：停车日出跳过（位于有顶棚信任区域 " + coveredZone + "）");
+            // Record ONLY parked skip (not markDayClosed) so leaving the covered garage for a
+            // daytime drive still triggers the missed sunrise close!
+            store.markParkedDaySkipped(solar.dayKey);
+            store.setLastStatus("Skipped parked in " + coveredZone);
+            BlackBox.note("自动遮阳帘：停车日出跳过（位于有顶棚信任区域 " + coveredZone + "，日间开车仍会自动关闭）");
             return;
         }
 

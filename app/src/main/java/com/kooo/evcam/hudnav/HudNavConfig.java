@@ -98,6 +98,8 @@ public final class HudNavConfig {
     public final int widthPct;
     /** Granular projection height 30..98 (% of Display 3 height). */
     public final int heightPct;
+    /** Uniform map zoom 100..180 (%). Higher zooms in cleanly with 1:1 aspect ratio. */
+    public final int mapZoomPct;
     /** Vertical Waze map crop focus 0..100 (68 = centers Waze blue car arrow in lower third). */
     public final int cropFocusYPct;
     /** Day opacity 30..100 (%). */
@@ -110,13 +112,13 @@ public final class HudNavConfig {
     public final int edgeFadePct;
     /** Explicit user toggle: fade HUD nav when SideView blind-spot camera is active on Display 3. */
     public final boolean autoFadeOnBlindSpot;
-    /** Only render when Waze navigation is active. */
+    /** Legacy flag kept for JSON backward compatibility (unused; map is always shown when enabled). */
     public final boolean onlyWhileNavigating;
-    /** Independent toggle for Arrival SoC % + ETA strip. */
+    /** Legacy flag kept for JSON backward compatibility (unused; telemetry pills removed). */
     public final boolean showArrivalPill;
-    /** Independent toggle for Mexico Fotocivicas / Red-Light & Police alert pill. */
+    /** Legacy flag kept for JSON backward compatibility (unused; telemetry pills removed). */
     public final boolean showCameraAlerts;
-    /** Preview sample Arrival SoC & Camera alert pills while parked for live placement tuning. */
+    /** Legacy flag kept for JSON backward compatibility (unused; telemetry pills removed). */
     public final boolean previewPills;
 
     public HudNavConfig(
@@ -144,6 +146,7 @@ public final class HudNavConfig {
                 legacyVertToY(vertical),
                 legacySizeToWidth(size),
                 legacySizeToHeight(size),
+                100,
                 68,
                 opacityPct,
                 nightBrightnessPct,
@@ -178,6 +181,52 @@ public final class HudNavConfig {
             boolean showCameraAlerts,
             boolean previewPills
     ) {
+        this(
+                enabled,
+                cropPreset,
+                position,
+                size,
+                vertical,
+                posXPct,
+                posYPct,
+                widthPct,
+                heightPct,
+                100,
+                cropFocusYPct,
+                opacityPct,
+                nightBrightnessPct,
+                blackCrush,
+                edgeFadePct,
+                autoFadeOnBlindSpot,
+                onlyWhileNavigating,
+                showArrivalPill,
+                showCameraAlerts,
+                previewPills
+        );
+    }
+
+    public HudNavConfig(
+            boolean enabled,
+            String cropPreset,
+            String position,
+            String size,
+            String vertical,
+            int posXPct,
+            int posYPct,
+            int widthPct,
+            int heightPct,
+            int mapZoomPct,
+            int cropFocusYPct,
+            int opacityPct,
+            int nightBrightnessPct,
+            int blackCrush,
+            int edgeFadePct,
+            boolean autoFadeOnBlindSpot,
+            boolean onlyWhileNavigating,
+            boolean showArrivalPill,
+            boolean showCameraAlerts,
+            boolean previewPills
+    ) {
         this.enabled = enabled;
         this.cropPreset = sanitizeCrop(cropPreset);
         this.position = sanitizePos(position);
@@ -187,6 +236,7 @@ public final class HudNavConfig {
         this.posYPct = clampInt(posYPct, 0, 100);
         this.widthPct = clampInt(widthPct, 20, 95);
         this.heightPct = clampInt(heightPct, 30, 98);
+        this.mapZoomPct = clampInt(mapZoomPct, 100, 180);
         this.cropFocusYPct = clampInt(cropFocusYPct, 0, 100);
         this.opacityPct = clampInt(opacityPct, 30, 100);
         this.nightBrightnessPct = clampInt(nightBrightnessPct, 20, 100);
@@ -208,8 +258,9 @@ public final class HudNavConfig {
                 VERT_MIDDLE,
                 50,
                 50,
-                48,
-                74,
+                54,
+                76,
+                100,
                 68,
                 85,
                 60,
@@ -217,8 +268,8 @@ public final class HudNavConfig {
                 14,
                 true,
                 false,
-                true,
-                true,
+                false,
+                false,
                 false
         );
     }
@@ -257,6 +308,7 @@ public final class HudNavConfig {
                     optInt(o, "posYPct", legacyVertToY(vert)),
                     optInt(o, "widthPct", legacySizeToWidth(sz)),
                     optInt(o, "heightPct", legacySizeToHeight(sz)),
+                    optInt(o, "mapZoomPct", d.mapZoomPct),
                     optInt(o, "cropFocusYPct", d.cropFocusYPct),
                     optInt(o, "opacityPct", d.opacityPct),
                     optInt(o, "nightBrightnessPct", d.nightBrightnessPct),
@@ -284,6 +336,7 @@ public final class HudNavConfig {
         o.addProperty("posYPct", posYPct);
         o.addProperty("widthPct", widthPct);
         o.addProperty("heightPct", heightPct);
+        o.addProperty("mapZoomPct", mapZoomPct);
         o.addProperty("cropFocusYPct", cropFocusYPct);
         o.addProperty("opacityPct", opacityPct);
         o.addProperty("nightBrightnessPct", nightBrightnessPct);
@@ -340,6 +393,72 @@ public final class HudNavConfig {
         float top = minTop + (cropFocusYPct / 100f) * (maxTop - minTop);
         float bottom = Math.min(0.98f, top + span);
         return new CropRectF(left, top, right, bottom);
+    }
+
+    /**
+     * Exact 1:1 aspect-preserving normalized crop rect for rendering a {@code srcWidth x srcHeight}
+     * H.264 video stream (e.g. {@code 800x480} clean Waze cluster stream or {@code 1920x1080} main
+     * fallback) into a {@code viewWidth x viewHeight} HUD panel with zero horizontal or vertical
+     * stretching.
+     *
+     * <p>Expanding {@link #widthPct} or {@link #heightPct} widens/expands the viewport uniformly
+     * instead of distorting the map. {@link #mapZoomPct} (100..180%) zooms in uniformly, and
+     * {@link #cropFocusYPct} (0..100%) smoothly pans vertically whenever the viewport or zoom crops
+     * vertically (on both cluster {@code 800x480} and main streams).</p>
+     */
+    public CropRectF computeUniformCropRect(
+            boolean fromCluster,
+            int srcWidth,
+            int srcHeight,
+            int viewWidth,
+            int viewHeight
+    ) {
+        CropRectF base = fromCluster
+                ? new CropRectF(0f, 0f, 1f, 1f)
+                : computeMainSafeBounds();
+        if (srcWidth <= 0 || srcHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) {
+            return base;
+        }
+        float srcAspect = (float) srcWidth / (float) srcHeight;
+        float cropAspect = (base.width() * srcWidth) / (base.height() * srcHeight);
+        float viewAspect = (float) viewWidth / (float) viewHeight;
+        float zoom = Math.max(1f, mapZoomPct / 100f);
+
+        float visW;
+        float visH;
+        if (viewAspect >= cropAspect) {
+            // Panoramic viewport wider than source crop: match full base width (divided by zoom)
+            // and derive exact 1:1 height so circles & streets stay undistorted.
+            visW = base.width() / zoom;
+            visH = visW * srcAspect / viewAspect;
+        } else {
+            // Narrower/taller viewport: match full base height (divided by zoom) and derive 1:1 width.
+            visH = base.height() / zoom;
+            visW = visH * viewAspect / srcAspect;
+        }
+        visW = Math.min(base.width(), Math.max(0.05f, visW));
+        visH = Math.min(base.height(), Math.max(0.05f, visH));
+
+        float slackX = Math.max(0f, base.width() - visW);
+        float slackY = Math.max(0f, base.height() - visH);
+        float left = base.left + slackX * 0.5f;
+        float top = base.top + slackY * (cropFocusYPct / 100f);
+        return new CropRectF(left, top, left + visW, top + visH);
+    }
+
+    /** Safe uncropped map bounds inside Android Auto main screen (trims AA rail & right card). */
+    private CropRectF computeMainSafeBounds() {
+        switch (cropPreset) {
+            case CROP_SPLIT_BOTTOM_DOCK:
+                return new CropRectF(0.02f, 0.06f, 0.65f, 0.90f);
+            case CROP_FULL_LEFT_RAIL:
+                return new CropRectF(0.08f, 0.06f, 0.96f, 0.96f);
+            case CROP_FULL_BOTTOM_DOCK:
+                return new CropRectF(0.02f, 0.06f, 0.98f, 0.90f);
+            case CROP_SPLIT_LEFT_RAIL:
+            default:
+                return new CropRectF(0.08f, 0.06f, 0.66f, 0.96f);
+        }
     }
 
     /** Computes granular pixel placement of the mini-map panel on the HUD surface (e.g. 1440x480). */
