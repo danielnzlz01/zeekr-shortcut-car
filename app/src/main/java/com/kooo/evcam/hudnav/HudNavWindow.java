@@ -59,6 +59,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     private static final String TAG = "HudNavWindow";
     private static final String MIME_AVC = "video/avc";
+    static final long VIDEO_SILENCE_MS = 4_000L;
+
+    /** Single active Display 3 Presentation invariant (touched strictly on main thread). */
+    private static Presentation activeDisplay3Presentation;
 
     public interface StatusCallback {
         void onStatus(String message);
@@ -94,7 +98,17 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private int fadeW;
     private int fadeH;
     private float fadePx;
+    private float fadeBottomPx = -1f;
     private Shader[] fadeShaders;
+
+    private final Runnable videoSilenceWatchdog = () -> {
+        if (hasVideoFrames) {
+            hasVideoFrames = false;
+            applyVisibilityAndAlpha();
+            invalidate();
+            AppLog.i(TAG, "HUD video silence watchdog (" + VIDEO_SILENCE_MS + " ms) -> hiding stale frame");
+        }
+    };
 
     // Decoder state (touched exclusively on decodeExec)
     private Surface decoderSurface;
@@ -152,27 +166,65 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     public void detach() {
         released = true;
-        decodeExec.execute(this::releaseCodecLocked);
-        decodeExec.shutdown();
-        try {
-            decodeExec.awaitTermination(1500, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
-        }
+        // Dismiss Display 3 Presentation FIRST on main thread so no ghost frame lingers while MediaCodec stops.
         mainHandler.post(this::detachOnMain);
+        shutdownDecoderAsync();
+    }
+
+    /** Synchronously detaches Display 3 Presentation on the main thread before a replacement window attaches. */
+    public void detachSync(long timeoutMs) {
+        released = true;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            detachOnMain();
+        } else {
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            mainHandler.post(() -> {
+                try {
+                    detachOnMain();
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(Math.max(100L, timeoutMs), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        shutdownDecoderAsync();
+    }
+
+    private void shutdownDecoderAsync() {
+        try {
+            decodeExec.execute(() -> {
+                releaseCodecLocked();
+                releaseSurfaceOnlyLocked();
+            });
+        } catch (Throwable ignored) {
+        }
+        decodeExec.shutdown();
     }
 
     public void updateConfig(HudNavConfig cfg) {
         if (cfg == null) return;
         mainHandler.post(() -> {
+            if (released) return;
             this.config = cfg;
             if (lastReportedEnabled == null || lastReportedEnabled != cfg.enabled) {
                 lastReportedEnabled = cfg.enabled;
                 emitStatus("config enabled=" + cfg.enabled + " crop=" + cfg.cropPreset + " pos=" + cfg.position);
             }
             updateCrushPaint();
-            applyCropTransform();
-            requestLayout();
+            int hudW = getWidth() > 0 ? getWidth() : 1440;
+            int hudH = getHeight() > 0 ? getHeight() : 480;
+            HudNavConfig.ViewportProjection proj = computeCurrentProjection(hudW, hudH);
+            boolean sizeChanged = proj.drawWidth != textureView.getMeasuredWidth()
+                    || proj.drawHeight != textureView.getMeasuredHeight();
+            if (sizeChanged) {
+                requestLayout();
+            } else {
+                applyCropTransform();
+            }
             applyVisibilityAndAlpha();
             invalidate();
         });
@@ -181,6 +233,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     public void updateTelemetry(HudNavTelemetry tel) {
         if (tel == null) return;
         mainHandler.post(() -> {
+            if (released) return;
             boolean srcChanged = this.telemetry.isFromCluster() != tel.isFromCluster();
             boolean navChanged = this.telemetry.navActive != tel.navActive;
             this.telemetry = tel;
@@ -212,6 +265,31 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                 invalidate();
             }
         });
+    }
+
+    private void armVideoSilenceWatchdogOnMain() {
+        mainHandler.removeCallbacks(videoSilenceWatchdog);
+        if (!released) {
+            mainHandler.postDelayed(videoSilenceWatchdog, VIDEO_SILENCE_MS);
+        }
+    }
+
+    /** Package-private helper for unit tests verifying video-silence watchdog & single-Presentation invariant. */
+    boolean hasVideoFramesForTest() {
+        return hasVideoFrames;
+    }
+
+    void triggerVideoFrameReceivedForTest() {
+        hasVideoFrames = true;
+        armVideoSilenceWatchdogOnMain();
+    }
+
+    static Presentation activeDisplay3PresentationForTest() {
+        return activeDisplay3Presentation;
+    }
+
+    static void setActiveDisplay3PresentationForTest(Presentation p) {
+        activeDisplay3Presentation = p;
     }
 
     /** Feeds H.264 SPS/PPS codec config received from OpenZeekr. */
@@ -347,6 +425,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             hasVideoFrames = true;
             applyVisibilityAndAlpha();
         }
+        armVideoSilenceWatchdogOnMain();
         invalidate();
     }
 
@@ -399,20 +478,24 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         MediaCodec c = codec;
         if (c == null) return;
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean decodedAny = false;
         for (int i = 0; i < 8; i++) {
             int outIdx = c.dequeueOutputBuffer(info, 0);
             if (outIdx >= 0) {
                 c.releaseOutputBuffer(outIdx, true);
+                decodedAny = true;
                 if (!reportedFirstFrame) {
                     reportedFirstFrame = true;
                     emitStatus("first video frame decoded -> Display " + display.getDisplayId());
                     // Break any SurfaceTexture updateTexImage chicken-and-egg: reveal the map
                     // panel on the main thread the instant the first frame renders to the Surface.
                     mainHandler.post(() -> {
+                        if (released) return;
                         if (!hasVideoFrames) {
                             hasVideoFrames = true;
                             applyVisibilityAndAlpha();
                         }
+                        armVideoSilenceWatchdogOnMain();
                         invalidate();
                     });
                 }
@@ -428,6 +511,18 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             } else {
                 break;
             }
+        }
+        if (decodedAny && reportedFirstFrame) {
+            mainHandler.post(() -> {
+                if (!released) {
+                    if (!hasVideoFrames) {
+                        hasVideoFrames = true;
+                        applyVisibilityAndAlpha();
+                        invalidate();
+                    }
+                    armVideoSilenceWatchdogOnMain();
+                }
+            });
         }
     }
 
@@ -494,11 +589,33 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     // ------------------------------------------------------------------ Window & Layout
 
+    /** Dismisses any lingering prior Display 3 Presentation so two Waze HUD maps can never stack. */
+    static void dismissLingeringPresentationOnMain() {
+        Presentation stale = activeDisplay3Presentation;
+        activeDisplay3Presentation = null;
+        if (stale != null) {
+            try {
+                Window sw = stale.getWindow();
+                if (sw != null) {
+                    WindowManager.LayoutParams a = sw.getAttributes();
+                    a.alpha = 0f;
+                    sw.setAttributes(a);
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                stale.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void attachOnMain() {
         if (released || isAttached()) return;
+        dismissLingeringPresentationOnMain();
         Throwable lastErr = null;
-        // Try default Presentation type first (proven on Zeekr 7X Display 3 by SideViewHudWindow),
-        // then fall back to TYPE_APPLICATION_OVERLAY if Application context rejects TYPE_PRESENTATION.
+        // Keep HudNavWindow on default Presentation (TYPE_PRIVATE_PRESENTATION) first so
+        // SideViewHudWindow (TYPE_APPLICATION_OVERLAY) ALWAYS renders strictly in front of Waze HUD.
         for (boolean useOverlayType : new boolean[]{false, true}) {
             Presentation p = null;
             FrameLayout frame = null;
@@ -526,6 +643,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                     window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
                 }
                 presentation = p;
+                activeDisplay3Presentation = p;
                 root = frame;
                 attached = true;
                 updateCrushPaint();
@@ -542,6 +660,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                     try { frame.removeView(this); } catch (Throwable ignored) {}
                 }
                 if (p != null) {
+                    if (activeDisplay3Presentation == p) {
+                        activeDisplay3Presentation = null;
+                    }
                     try { p.dismiss(); } catch (Throwable ignored) {}
                 }
                 presentation = null;
@@ -556,12 +677,27 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private void detachOnMain() {
+        mainHandler.removeCallbacks(videoSilenceWatchdog);
         Presentation p = presentation;
         FrameLayout frame = root;
         presentation = null;
         root = null;
         attached = false;
         hasVideoFrames = false;
+        if (p != null) {
+            if (activeDisplay3Presentation == p) {
+                activeDisplay3Presentation = null;
+            }
+            try {
+                Window w = p.getWindow();
+                if (w != null) {
+                    WindowManager.LayoutParams a = w.getAttributes();
+                    a.alpha = 0f;
+                    w.setAttributes(a);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         if (frame != null) {
             try {
                 frame.removeView(this);
@@ -578,7 +714,8 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     private boolean shouldRenderNow() {
         if (!config.enabled) return false;
-        if (sideViewActive && config.autoFadeOnBlindSpot) return false;
+        // SideViewHudWindow now projects strictly in front of HudNavWindow on Display 3,
+        // so keep the Waze map live underneath rather than hiding it during turn signals.
         return hasVideoFrames;
     }
 
@@ -711,19 +848,30 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         canvas.restoreToCount(outer);
     }
 
+    /** Bottom edge feathering is kept gentle/off at <=8% so Waze's car arrow & ETA stay vivid. */
+    static float computeBottomFadePx(int edgeFadePct, float sideFadePx) {
+        if (edgeFadePct <= 8 || sideFadePx <= 0f) return 0f;
+        return sideFadePx * 0.35f;
+    }
+
     private void eraseEdges(Canvas canvas, int width, int height, float fade) {
-        if (fadeShaders == null || fadeW != width || fadeH != height || fadePx != fade) {
+        float bottomFade = computeBottomFadePx(config.edgeFadePct, fade);
+        if (fadeShaders == null || fadeW != width || fadeH != height
+                || fadePx != fade || fadeBottomPx != bottomFade) {
             int opaque = 0xFF000000;
             int clear = 0x00000000;
             fadeShaders = new Shader[]{
                     new LinearGradient(0f, 0f, fade, 0f, opaque, clear, Shader.TileMode.CLAMP),
                     new LinearGradient(width, 0f, width - fade, 0f, opaque, clear, Shader.TileMode.CLAMP),
                     new LinearGradient(0f, 0f, 0f, fade, opaque, clear, Shader.TileMode.CLAMP),
-                    new LinearGradient(0f, height, 0f, height - fade, opaque, clear, Shader.TileMode.CLAMP)
+                    bottomFade > 0f
+                            ? new LinearGradient(0f, height, 0f, height - bottomFade, opaque, clear, Shader.TileMode.CLAMP)
+                            : null
             };
             fadeW = width;
             fadeH = height;
             fadePx = fade;
+            fadeBottomPx = bottomFade;
         }
         fadePaint.setShader(fadeShaders[0]);
         canvas.drawRect(0f, 0f, fade, height, fadePaint);
@@ -731,8 +879,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         canvas.drawRect(width - fade, 0f, width, height, fadePaint);
         fadePaint.setShader(fadeShaders[2]);
         canvas.drawRect(0f, 0f, width, fade, fadePaint);
-        fadePaint.setShader(fadeShaders[3]);
-        canvas.drawRect(0f, height - fade, width, height, fadePaint);
+        if (bottomFade > 0f && fadeShaders[3] != null) {
+            fadePaint.setShader(fadeShaders[3]);
+            canvas.drawRect(0f, height - bottomFade, width, height, fadePaint);
+        }
         fadePaint.setShader(null);
     }
 }

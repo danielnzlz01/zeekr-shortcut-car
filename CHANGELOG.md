@@ -11,6 +11,13 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.25-alpha] - 2026-12-09
+
+- Zero Ghost HUD Maps & Clean Reconnect (`HudNavProtocol` / `HudNavServer` / `HudNavWindow`): added `TYPE_STOP` (7) immediate detach, lowered client `SO_TIMEOUT` from `15 s` to `4.5 s`, enforced a single Display 3 `Presentation` invariant with synchronous main-thread teardown before re-attach, moved `Presentation` dismissal ahead of `MediaCodec` shutdown, and added a `4 s` video-frame silence watchdog.
+- Display 3 Z-Order & Smooth Slider Dragging (`SideViewHudWindow` / `HudNavServer` / `HudNavWindow`): attached `SideViewHudWindow` with `TYPE_APPLICATION_OVERLAY` (fallback to default `Presentation`) so turn/blind-spot cameras always render strictly in front of the Waze HUD without hiding the map, debounced `HudNavConfig.save()` by `500 ms`, and avoided unnecessary `TextureView` relayout when sliders do not change measured video dimensions.
+- True 3.0:1 Panoramic HUD, Signed Vertical Positioning & Bright Car Arrow (`HudNavConfig` / `HudNavWindow`): upgraded widescreen `1280x720` cluster trimming to `widescreenMarginH = 296` (`1280x424` = `3.02:1` matching Display 3 `1440x480` edge-to-edge at `100%` zoom), expanded `widthPct`/`heightPct` to `100%`, expanded `posYPct` to signed `-100..+100` (`0` = centered), and softened bottom edge feathering (`DEFAULT_EDGE_FADE_PCT = 8`, `0` bottom fade at `<= 8%`).
+- Offline Auto-Sentry Standby Pre-Arm & Text-Only Alert Tags (`OfflineAutoSentry` / `SentryAlerts`): pre-arms Sentry Standby (`1`) before `CameraKeeper`'s `30 s` `HOLD_MS` expires when unloading trunk/doors outside Trusted Areas so dark surround recording stays alive continuously, and tags text-only alerts with `no_photo` / `dark_rec_off`.
+
 ## [4.25.5.24-alpha] - 2026-12-09
 
 - Wider Windshield AR-HUD Zoom-Out & Panoramic Stream Support (`HudNavConfig` / `HudNavWindow`): expanded `mapZoomPct` down to `60%` (up to `220%`), anchored `100%` to full uncropped map visibility via `computeViewportProjection` (tightly sizing and feathering `TextureView` to rendered bounds so zooming out leaves clean transparent glass with zero edge streaking), and added automatic letterbox trimming (`1280x480` active strip) for widescreen `1280x720` cluster streams.

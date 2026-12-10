@@ -92,13 +92,13 @@ public final class HudNavConfig {
     public final String vertical;
     /** Granular horizontal position 0..100 (% of available Display 3 horizontal travel). */
     public final int posXPct;
-    /** Granular vertical position 0..100 (% of available Display 3 vertical travel). */
+    /** Granular vertical position -100..+100 (0 = centered; shifts by +/- half Display 3 height). */
     public final int posYPct;
-    /** Granular projection width 20..95 (% of Display 3 width). */
+    /** Granular projection width 20..100 (% of Display 3 width). */
     public final int widthPct;
-    /** Granular projection height 30..98 (% of Display 3 height). */
+    /** Granular projection height 30..100 (% of Display 3 height). */
     public final int heightPct;
-    /** Uniform map zoom 100..180 (%). Higher zooms in cleanly with 1:1 aspect ratio. */
+    /** Uniform map zoom 60..220 (%). Higher zooms in cleanly with 1:1 aspect ratio. */
     public final int mapZoomPct;
     /** Vertical Waze map crop focus 0..100 (68 = centers Waze blue car arrow in lower third). */
     public final int cropFocusYPct;
@@ -110,7 +110,7 @@ public final class HudNavConfig {
     public final int blackCrush;
     /** Edge vignette feather 0..30 (%). */
     public final int edgeFadePct;
-    /** Explicit user toggle: fade HUD nav when SideView blind-spot camera is active on Display 3. */
+    /** Legacy flag kept for JSON backward compatibility (SideView now renders strictly in front of HUD). */
     public final boolean autoFadeOnBlindSpot;
     /** Legacy flag kept for JSON backward compatibility (unused; map is always shown when enabled). */
     public final boolean onlyWhileNavigating;
@@ -120,6 +120,11 @@ public final class HudNavConfig {
     public final boolean showCameraAlerts;
     /** Legacy flag kept for JSON backward compatibility (unused; telemetry pills removed). */
     public final boolean previewPills;
+    /** Active vertical letterbox height_margin for 1280x720 widescreen cluster streams (default 296 -> 1280x424 = 3.02:1). */
+    public final int widescreenMarginH;
+
+    public static final int DEFAULT_WIDESCREEN_MARGIN_H = 296;
+    public static final int DEFAULT_EDGE_FADE_PCT = 8;
 
     public HudNavConfig(
             boolean enabled,
@@ -156,7 +161,8 @@ public final class HudNavConfig {
                 onlyWhileNavigating,
                 showArrivalPill,
                 showCameraAlerts,
-                false
+                false,
+                DEFAULT_WIDESCREEN_MARGIN_H
         );
     }
 
@@ -201,7 +207,8 @@ public final class HudNavConfig {
                 onlyWhileNavigating,
                 showArrivalPill,
                 showCameraAlerts,
-                previewPills
+                previewPills,
+                DEFAULT_WIDESCREEN_MARGIN_H
         );
     }
 
@@ -227,15 +234,63 @@ public final class HudNavConfig {
             boolean showCameraAlerts,
             boolean previewPills
     ) {
+        this(
+                enabled,
+                cropPreset,
+                position,
+                size,
+                vertical,
+                posXPct,
+                posYPct,
+                widthPct,
+                heightPct,
+                mapZoomPct,
+                cropFocusYPct,
+                opacityPct,
+                nightBrightnessPct,
+                blackCrush,
+                edgeFadePct,
+                autoFadeOnBlindSpot,
+                onlyWhileNavigating,
+                showArrivalPill,
+                showCameraAlerts,
+                previewPills,
+                DEFAULT_WIDESCREEN_MARGIN_H
+        );
+    }
+
+    public HudNavConfig(
+            boolean enabled,
+            String cropPreset,
+            String position,
+            String size,
+            String vertical,
+            int posXPct,
+            int posYPct,
+            int widthPct,
+            int heightPct,
+            int mapZoomPct,
+            int cropFocusYPct,
+            int opacityPct,
+            int nightBrightnessPct,
+            int blackCrush,
+            int edgeFadePct,
+            boolean autoFadeOnBlindSpot,
+            boolean onlyWhileNavigating,
+            boolean showArrivalPill,
+            boolean showCameraAlerts,
+            boolean previewPills,
+            int widescreenMarginH
+    ) {
         this.enabled = enabled;
         this.cropPreset = sanitizeCrop(cropPreset);
         this.position = sanitizePos(position);
         this.size = sanitizeSize(size);
         this.vertical = sanitizeVert(vertical);
         this.posXPct = clampInt(posXPct, 0, 100);
-        this.posYPct = clampInt(posYPct, 0, 100);
-        this.widthPct = clampInt(widthPct, 20, 95);
-        this.heightPct = clampInt(heightPct, 30, 98);
+        this.posYPct = clampInt(posYPct, -100, 100);
+        this.widthPct = clampInt(widthPct, 20, 100);
+        this.heightPct = clampInt(heightPct, 30, 100);
         this.mapZoomPct = clampInt(mapZoomPct, 60, 220);
         this.cropFocusYPct = clampInt(cropFocusYPct, 0, 100);
         this.opacityPct = clampInt(opacityPct, 30, 100);
@@ -247,6 +302,7 @@ public final class HudNavConfig {
         this.showArrivalPill = showArrivalPill;
         this.showCameraAlerts = showCameraAlerts;
         this.previewPills = previewPills;
+        this.widescreenMarginH = clampInt(widescreenMarginH, 0, 360);
     }
 
     public static HudNavConfig defaults() {
@@ -257,7 +313,7 @@ public final class HudNavConfig {
                 SIZE_MEDIUM,
                 VERT_MIDDLE,
                 50,
-                50,
+                0,
                 54,
                 76,
                 100,
@@ -265,12 +321,13 @@ public final class HudNavConfig {
                 85,
                 60,
                 55,
-                14,
-                true,
+                DEFAULT_EDGE_FADE_PCT,
                 false,
                 false,
                 false,
-                false
+                false,
+                false,
+                DEFAULT_WIDESCREEN_MARGIN_H
         );
     }
 
@@ -318,7 +375,8 @@ public final class HudNavConfig {
                     optBool(o, "onlyWhileNavigating", d.onlyWhileNavigating),
                     optBool(o, "showArrivalPill", d.showArrivalPill),
                     optBool(o, "showCameraAlerts", d.showCameraAlerts),
-                    optBool(o, "previewPills", d.previewPills)
+                    optBool(o, "previewPills", d.previewPills),
+                    optInt(o, "widescreenMarginH", d.widescreenMarginH)
             );
         } catch (Throwable ignored) {
             return d;
@@ -347,6 +405,7 @@ public final class HudNavConfig {
         o.addProperty("showArrivalPill", showArrivalPill);
         o.addProperty("showCameraAlerts", showCameraAlerts);
         o.addProperty("previewPills", previewPills);
+        o.addProperty("widescreenMarginH", widescreenMarginH);
         return o.toString();
     }
 
@@ -417,8 +476,9 @@ public final class HudNavConfig {
      * full uncropped fit ({@code 100%}), and panoramic zoom-in ({@code 101..220%}).
      *
      * <p>When receiving a widescreen {@code 1280x720} cluster stream with Android Auto
-     * {@code height_margin = 240} ({@code 120px} top + {@code 120px} bottom), automatically trims
-     * the letterbox bands to the active {@code 1280x480} ({@code 2.67:1}) panoramic Waze strip.</p>
+     * {@code height_margin} (default {@code 296} = {@code 148px} top + {@code 148px} bottom),
+     * automatically trims the letterbox bands to the active {@code 1280x424} ({@code 3.02:1})
+     * panoramic Waze strip matching Zeekr 7X Display 3 ({@code 1440x480} = {@code 3.0:1}).</p>
      */
     public ViewportProjection computeViewportProjection(
             boolean fromCluster,
@@ -429,9 +489,9 @@ public final class HudNavConfig {
     ) {
         CropRectF base;
         if (fromCluster) {
-            if (srcWidth == 1280 && srcHeight == 720) {
-                // Trim 120px top + 120px bottom AA height_margin=240 letterbox -> true 1280x480 (2.67:1).
-                base = new CropRectF(0f, 120f / 720f, 1f, 600f / 720f);
+            if (srcWidth == 1280 && srcHeight == 720 && widescreenMarginH > 0) {
+                float halfMargin = Math.min(320f, widescreenMarginH) / 2f;
+                base = new CropRectF(0f, halfMargin / 720f, 1f, (720f - halfMargin) / 720f);
             } else {
                 base = new CropRectF(0f, 0f, 1f, 1f);
             }
@@ -500,13 +560,15 @@ public final class HudNavConfig {
         int safeW = Math.max(320, hudWidth);
         int safeH = Math.max(160, hudHeight);
 
-        int panelW = clampInt(Math.round(safeW * (widthPct / 100f)), 160, safeW - 16);
-        int panelH = clampInt(Math.round(safeH * (heightPct / 100f)), 100, safeH - 12);
+        int panelW = clampInt(Math.round(safeW * (widthPct / 100f)), 160, safeW);
+        int panelH = clampInt(Math.round(safeH * (heightPct / 100f)), 100, safeH);
 
         int availX = Math.max(0, safeW - panelW);
-        int availY = Math.max(0, safeH - panelH);
         int left = Math.round(availX * (posXPct / 100f));
-        int top = Math.round(availY * (posYPct / 100f));
+        int centerTop = (safeH - panelH) / 2;
+        // -100 shifts upward by half of Display 3 height (-safeH/2), +100 shifts downward by +safeH/2.
+        // Works identically even when heightPct == 100% (panelH == safeH).
+        int top = centerTop + Math.round((safeH * 0.5f) * (posYPct / 100f));
         return new HudRect(left, top, panelW, panelH);
     }
 
@@ -517,9 +579,9 @@ public final class HudNavConfig {
     }
 
     private static int legacyVertToY(String vert) {
-        if (VERT_TOP.equals(vert)) return 8;
-        if (VERT_LOW.equals(vert)) return 92;
-        return 50;
+        if (VERT_TOP.equals(vert)) return -35;
+        if (VERT_LOW.equals(vert)) return 35;
+        return 0;
     }
 
     private static int legacySizeToWidth(String sz) {

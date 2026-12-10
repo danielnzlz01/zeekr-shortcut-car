@@ -33,6 +33,8 @@ public final class HudNavProtocol {
     public static final byte TYPE_TELEMETRY = 4;
     public static final byte TYPE_CONFIG = 5;
     public static final byte TYPE_STATUS = 6;
+    /** Clean disconnect signal sent by OpenZeekr right before closing the HUD stream. */
+    public static final byte TYPE_STOP = 7;
 
     /** Safety cap on a single packet payload (2 MB, well above any 1080p H.264 IDR). */
     public static final int MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
