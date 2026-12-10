@@ -110,6 +110,8 @@ public final class VehicleState {
     public final Long positionAt;
     /** 这一次定位报的行进方向（度，正北 0、顺时针），定位没给 null（限速数据按方向分顺逆，speed-limits/spec.md）。 */
     public final Float positionBearing;
+    /** GPS altitude in meters above WGS84 ellipsoid when reported by LocationSource, else null. */
+    public final Double altitudeM;
     /** 这份快照用的读数（非开发者已滤掉没验证的）：信息条的文字格从这里取值。 */
     public final Readings readings;
 
@@ -149,6 +151,7 @@ public final class VehicleState {
         this.positionAccuracy = b.positionAccuracy;
         this.positionAt = b.positionAt;
         this.positionBearing = b.positionBearing;
+        this.altitudeM = b.altitudeM;
         this.readings = b.readings;
     }
 
@@ -214,6 +217,7 @@ public final class VehicleState {
         private Float positionAccuracy;
         private Long positionAt;
         private Float positionBearing;
+        private Double altitudeM;
         private Readings readings;
 
         public Builder() {
@@ -255,6 +259,7 @@ public final class VehicleState {
             positionAccuracy = s.positionAccuracy;
             positionAt = s.positionAt;
             positionBearing = s.positionBearing;
+            altitudeM = s.altitudeM;
             readings = s.readings;
         }
 
@@ -297,11 +302,17 @@ public final class VehicleState {
 
         /** 位置、精度（米）、时刻（{@code elapsedRealtime}）和行进方向（度，正北 0、顺时针；没有 null）。 */
         public Builder position(Double lat, Double lon, Float accuracy, Long at, Float bearing) {
+            return position(lat, lon, accuracy, at, bearing, null);
+        }
+
+        /** 位置、精度（米）、时刻（{@code elapsedRealtime}）、行进方向和海拔（米；没有 null）。 */
+        public Builder position(Double lat, Double lon, Float accuracy, Long at, Float bearing, Double altM) {
             latitude = lat;
             longitude = lon;
             positionAccuracy = lat == null ? null : accuracy;
             positionAt = lat == null ? null : at;
             positionBearing = lat == null ? null : bearing;
+            altitudeM = lat == null ? null : altM;
             return this;
         }
 

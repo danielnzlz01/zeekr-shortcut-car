@@ -187,4 +187,65 @@ public class TripChargeRecorderTest {
         assertTrue(TripChargeRecorder.hasNewRecords(5L, 2L, 5L, 3L));
         assertTrue(TripChargeRecorder.hasNewRecords(0L, 0L, 1L, 0L));
     }
+
+    @Test
+    public void capturesRichEnergyTelemetryAndRoundTripsJson() {
+        TripChargeRecorder.Engine eng = new TripChargeRecorder.Engine(10L, 1L);
+
+        // Start in city traffic (idle + low speed), Comfort mode, HVAC ON 21C, alt 2240m
+        eng.step(new TripChargeRecorder.Sample(
+                1000L, "D", 0f, 1000.0f, 80.5f, 400f, Signal.POWER_FLOW_IDLE, 26f, 24f, false, "Casa Suiza",
+                19.4326, -99.1332, 2240.0, 27.0f, Signal.DRIVE_MODE_COMFORT, 0f, 10f, 0, true, 21.0f, Signal.DAY));
+        // 20s idle at red light + small 2m GPS alt jitter (must be ignored by 5m deadband!)
+        eng.step(new TripChargeRecorder.Sample(
+                1020L, "D", 1f, 1000.0f, 80.4f, 400f, Signal.POWER_FLOW_IDLE, 26f, 24f, false, "Casa Suiza",
+                19.4327, -99.1333, 2242.0, 25.0f, Signal.DRIVE_MODE_COMFORT, 0f, 10f, 0, true, 21.0f, Signal.DAY));
+        // Climb 40m at 30 km/h (city bucket, 2 km)
+        eng.step(new TripChargeRecorder.Sample(
+                1260L, "D", 30f, 1002.0f, 79.8f, 396f, Signal.POWER_FLOW_DRIVE, 25f, 25f, false, "",
+                19.4400, -99.1400, 2280.0, 22.0f, Signal.DRIVE_MODE_SPORT, 35f, 0f, 50, true, 21.0f, Signal.DAY));
+        // Highway segment 100 km/h (8 km) climbing another 30m in Sport mode
+        eng.step(new TripChargeRecorder.Sample(
+                1548L, "D", 100f, 1010.0f, 77.2f, 380f, Signal.POWER_FLOW_DRIVE, 23f, 27f, false, "",
+                19.4600, -99.1800, 2310.0, 21.0f, Signal.DRIVE_MODE_SPORT, 45f, 0f, 100, true, 21.0f, Signal.NIGHT));
+        // Descent 25m at 60 km/h (arterial bucket, 2 km) with regen (no friction brake)
+        eng.step(new TripChargeRecorder.Sample(
+                1668L, "D", 60f, 1012.0f, 77.4f, 381f, Signal.POWER_FLOW_REGEN, 22f, 27f, false, "Work",
+                19.4700, -99.1900, 2285.0, 21.0f, Signal.DRIVE_MODE_SPORT, 0f, 0f, 100, false, null, Signal.NIGHT));
+
+        TripChargeRecorder.StepOutcome done = eng.onParkOrSleep(1680L);
+        assertNotNull(done.completedTrip);
+        TripChargeRecorder.TripRecord tr = done.completedTrip;
+
+        assertEquals(12.0f, tr.distKm, 0.05f);
+        assertEquals(80.5f, tr.meta.startSocF, 0.05f);
+        assertEquals(77.4f, tr.meta.endSocF, 0.05f);
+        assertEquals(19.4326, tr.meta.startLat, 0.0002);
+        assertEquals(19.4700, tr.meta.endLat, 0.0002);
+        assertEquals(Integer.valueOf(70), tr.meta.elevGainM); // +40 + +30 (2m jitter ignored)
+        assertEquals(Integer.valueOf(25), tr.meta.elevLossM);
+        assertTrue(tr.meta.sumDistV2 > 80_000f); // 8km * 100^2 = 80,000 + city/arterial
+        assertEquals(2.0f, tr.meta.cityDistKm, 0.1f);
+        assertEquals(2.0f, tr.meta.arterialDistKm, 0.1f);
+        assertEquals(8.0f, tr.meta.highwayDistKm, 0.1f);
+        assertEquals(Integer.valueOf(20), tr.meta.idleSec);
+        assertEquals("sport", tr.meta.driveMode);
+        assertEquals(Integer.valueOf(60), tr.meta.sportPct); // 3 of 5 driving ticks in Sport
+        assertEquals(Integer.valueOf(80), tr.meta.hvacOnPct); // 4 of 5 ticks HVAC on
+        assertEquals(21.0f, tr.meta.avgHvacSetC, 0.05f);
+        assertEquals(Integer.valueOf(40), tr.meta.nightPct); // 2 of 5 ticks NIGHT
+        assertFalse(tr.meta.routePts.isEmpty());
+
+        // Round-trip through JSON
+        TripChargeRecorder.TripRecord parsed = TripChargeRecorder.TripRecord.fromJson(tr.toJson());
+        assertNotNull(parsed);
+        assertEquals(tr.meta.elevGainM, parsed.meta.elevGainM);
+        assertEquals(tr.meta.elevLossM, parsed.meta.elevLossM);
+        assertEquals("sport", parsed.meta.driveMode);
+        assertEquals(tr.meta.sportPct, parsed.meta.sportPct);
+        assertEquals(tr.meta.hvacOnPct, parsed.meta.hvacOnPct);
+        assertEquals(tr.meta.startSocF, parsed.meta.startSocF, 0.05f);
+        assertEquals(tr.meta.endSocF, parsed.meta.endSocF, 0.05f);
+        assertEquals(tr.meta.routePts, parsed.meta.routePts);
+    }
 }
