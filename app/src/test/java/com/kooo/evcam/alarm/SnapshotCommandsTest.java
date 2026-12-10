@@ -637,6 +637,30 @@ public class SnapshotCommandsTest {
         }
     }
 
+    @Test
+    public void parkSnapshotTagsAndEligibilityGateEnforceSessionAndCooldownRules() {
+        assertEquals("car,status,park_snap", SnapshotCommands.parkSnapshotStatusTags());
+        assertEquals("car,logs,sync,ok,park_snap", SnapshotCommands.parkSnapshotLogsTags());
+        assertEquals(1, NtfyRequest.PRIORITY_MIN);
+
+        long t0 = 100_000L;
+        // Not ready or user exited -> false
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldPublishParkSnapshot(false, false, t0, 0L, t0 + 30_000L));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldPublishParkSnapshot(true, true, t0, 0L, t0 + 30_000L));
+        // Screen was never observed ON or brief < 15s wakeup -> false
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldPublishParkSnapshot(true, false, 0L, 0L, t0 + 30_000L));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldPublishParkSnapshot(true, false, t0, 0L, t0 + 14_999L));
+        // Real >= 15s awake session -> true
+        assertTrue(SnapshotCommands.shouldPublishParkSnapshot(true, false, t0, 0L, t0 + 15_000L));
+        // Within 60s cooldown after previous park push -> false
+        long pushedAt = t0 + 20_000L;
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldPublishParkSnapshot(
+                true, false, pushedAt + 5_000L, pushedAt, pushedAt + 59_999L));
+        // After 60s cooldown + >= 15s session -> true
+        assertTrue(SnapshotCommands.shouldPublishParkSnapshot(
+                true, false, pushedAt + 40_000L, pushedAt, pushedAt + 60_000L));
+    }
+
     private static byte[] buildMinimalValidWav(int samples) {
         int dataBytes = samples * 2;
         java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);

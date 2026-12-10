@@ -89,6 +89,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     static final long STREAM_BACKOFF_DRIVING_MAX_MS = 10_000L;
     static final long STREAM_BACKOFF_PARKED_MAX_MS = 30_000L;
     static final long STREAM_BACKOFF_HTTP_MAX_MS = 60_000L;
+    static final long PARK_SNAP_DELAY_MS = 5_000L;
+    static final long PARK_SNAP_MIN_SCREEN_ON_MS = 15_000L;
+    static final long PARK_SNAP_COOLDOWN_MS = 60_000L;
+    static final int PARK_SNAP_LOGS_LIMIT = 3;
 
     private static SnapshotCommands instance;
 
@@ -746,6 +750,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return NtfyRequest.TAGS_LOGS_SYNC + ",req_" + reqId + (ok ? ",ok" : ",error");
     }
 
+    public static String parkSnapshotStatusTags() {
+        return NtfyRequest.TAGS_STATUS + ",park_snap";
+    }
+
+    public static String parkSnapshotLogsTags() {
+        return NtfyRequest.TAGS_LOGS_SYNC + ",ok,park_snap";
+    }
+
     /**
      * Validates a single-segment USB photo filename against path traversal and unexpected extensions.
      * Returns empty string when unsafe.
@@ -1120,6 +1132,11 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private volatile long streamGeneration;
     private volatile Thread streamThread;
     private volatile HttpURLConnection activeConnection;
+    private long lastScreenOnAtMs = 0L;
+    private long lastParkSnapPushAtMs = 0L;
+    private long lastPushedTripId = -1L;
+    private long lastPushedChargeId = -1L;
+    private final Runnable parkSnapRunnable = this::publishParkSnapshotOnMain;
 
     private SnapshotCommands() {
     }
@@ -1135,6 +1152,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 Telemetry.get().addListener(inst);
                 CameraKeeper.get(appCtx).addListener(inst);
             }
+            if (!ScreenState.dark() && inst.lastScreenOnAtMs == 0L) {
+                inst.lastScreenOnAtMs = SystemClock.elapsedRealtime();
+            }
+            inst.seedParkLogCursorIfNeeded();
             inst.registerNetworkCallbackIfNeeded(appCtx);
             inst.refresh();
         });
@@ -1168,8 +1189,48 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 Telemetry.get().addListener(inst);
                 CameraKeeper.get(appCtx).addListener(inst);
             }
+            if (!ScreenState.dark() && inst.lastScreenOnAtMs == 0L) {
+                inst.lastScreenOnAtMs = SystemClock.elapsedRealtime();
+            }
+            inst.seedParkLogCursorIfNeeded();
             inst.registerNetworkCallbackIfNeeded(appCtx);
             inst.refresh();
+        });
+    }
+
+    /**
+     * Pure gate deciding whether {@link #onScreenOff()} should schedule a silent last-gasp
+     * {@code park_snap} push to {@code ntfy} before head-unit sleep.
+     */
+    static boolean shouldPublishParkSnapshot(boolean ready, boolean exited,
+                                             long screenOnAtMs, long lastPushAtMs, long nowMs) {
+        if (!ready || exited) {
+            return false;
+        }
+        if (screenOnAtMs <= 0L || nowMs < screenOnAtMs) {
+            return false;
+        }
+        if (nowMs - screenOnAtMs < PARK_SNAP_MIN_SCREEN_ON_MS) {
+            return false;
+        }
+        if (lastPushAtMs > 0L && nowMs - lastPushAtMs < PARK_SNAP_COOLDOWN_MS) {
+            return false;
+        }
+        return true;
+    }
+
+    private void seedParkLogCursorIfNeeded() {
+        final Context ctx = app;
+        if (ctx == null) {
+            return;
+        }
+        worker.execute(() -> {
+            if (lastPushedTripId < 0L) {
+                lastPushedTripId = com.kooo.evcam.automation.TripChargeRecorder.latestTripId(ctx);
+            }
+            if (lastPushedChargeId < 0L) {
+                lastPushedChargeId = com.kooo.evcam.automation.TripChargeRecorder.latestChargeId(ctx);
+            }
         });
     }
 
@@ -2002,49 +2063,53 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         });
     }
 
+    private String buildCurrentLiveStatusJson(CarConfigStore cfgStore) {
+        Readings readings = Telemetry.get().readings();
+        CarAccess access = Telemetry.get().carAccess();
+        Integer shadeStep = null;
+        Integer lockRaw = null;
+        if (access != null) {
+            int allZone = CarNames.zone(CarNames.ALL);
+            int shadeZone = CarNames.sunroofShadeWindow();
+            shadeStep = access.read(Signal.SUNROOF_SHADE.id, shadeZone);
+            if (shadeStep == null) {
+                shadeStep = access.read(Signal.SUNROOF_SHADE.id, allZone);
+            }
+            if (shadeStep == null) {
+                shadeStep = access.read(Signal.SUNROOF_SHADE.id);
+            }
+            Integer lockId = CarNames.function("IVehicle", "SETTING_FUNC_CENTRAL_LOCK");
+            if (lockId == null) {
+                lockId = CarNames.function("ISafety", "SETTING_FUNC_CENTRAL_LOCK");
+            }
+            if (lockId != null) {
+                lockRaw = access.read(lockId, allZone);
+                if (lockRaw == null) {
+                    lockRaw = access.read(lockId);
+                }
+            }
+        }
+        if (shadeStep == null && readings != null) {
+            shadeStep = readings.code(Signal.SUNROOF_SHADE);
+        }
+        long nowSec = System.currentTimeMillis() / 1000L;
+        ExtraTelemetry extra = collectExtraTelemetry(access);
+        return buildLiveStatusJson(
+                readings,
+                access,
+                shadeStep,
+                lockRaw,
+                cfgStore.valetActive(nowSec),
+                cfgStore.cfgVersion(),
+                nowSec,
+                extra
+        );
+    }
+
     private void sendLiveStatusReply(String reqId, ReplySink sink) {
         worker.execute(() -> {
-            Readings readings = Telemetry.get().readings();
-            CarAccess access = Telemetry.get().carAccess();
-            Integer shadeStep = null;
-            Integer lockRaw = null;
-            if (access != null) {
-                int allZone = CarNames.zone(CarNames.ALL);
-                int shadeZone = CarNames.sunroofShadeWindow();
-                shadeStep = access.read(Signal.SUNROOF_SHADE.id, shadeZone);
-                if (shadeStep == null) {
-                    shadeStep = access.read(Signal.SUNROOF_SHADE.id, allZone);
-                }
-                if (shadeStep == null) {
-                    shadeStep = access.read(Signal.SUNROOF_SHADE.id);
-                }
-                Integer lockId = CarNames.function("IVehicle", "SETTING_FUNC_CENTRAL_LOCK");
-                if (lockId == null) {
-                    lockId = CarNames.function("ISafety", "SETTING_FUNC_CENTRAL_LOCK");
-                }
-                if (lockId != null) {
-                    lockRaw = access.read(lockId, allZone);
-                    if (lockRaw == null) {
-                        lockRaw = access.read(lockId);
-                    }
-                }
-            }
-            if (shadeStep == null && readings != null) {
-                shadeStep = readings.code(Signal.SUNROOF_SHADE);
-            }
-            long nowSec = System.currentTimeMillis() / 1000L;
             CarConfigStore cfgStore = CarConfigStore.of(app);
-            ExtraTelemetry extra = collectExtraTelemetry(access);
-            String json = buildLiveStatusJson(
-                    readings,
-                    access,
-                    shadeStep,
-                    lockRaw,
-                    cfgStore.valetActive(nowSec),
-                    cfgStore.cfgVersion(),
-                    nowSec,
-                    extra
-            );
+            String json = buildCurrentLiveStatusJson(cfgStore);
             if (sink != null) {
                 sink.onReply(true, reqId, statusReplyTags(reqId), "Live car status", json, cfgStore.cfgVersion(), null);
                 return;
@@ -2531,15 +2596,79 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         });
     }
 
+    private void publishParkSnapshotOnMain() {
+        final Context ctx = app;
+        if (ctx == null || !ScreenState.dark()) {
+            return;
+        }
+        if (!AlertStore.of(ctx).ready() || UserExit.isExited(ctx)) {
+            return;
+        }
+        lastParkSnapPushAtMs = SystemClock.elapsedRealtime();
+        worker.execute(() -> {
+            try {
+                AlertChannel channel = AlertStore.of(ctx).channel();
+                CarConfigStore cfgStore = CarConfigStore.of(ctx);
+                String statusJson = buildCurrentLiveStatusJson(cfgStore);
+                AlertChannel.Result statusRes = channel.sendText(
+                        "Park status snapshot",
+                        statusJson,
+                        parkSnapshotStatusTags(),
+                        NtfyRequest.PRIORITY_MIN
+                );
+                long curTripId = com.kooo.evcam.automation.TripChargeRecorder.latestTripId(ctx);
+                long curChargeId = com.kooo.evcam.automation.TripChargeRecorder.latestChargeId(ctx);
+                long prevTrip = Math.max(0L, lastPushedTripId);
+                long prevCharge = Math.max(0L, lastPushedChargeId);
+                boolean logsSent = false;
+                if (lastPushedTripId >= 0L && lastPushedChargeId >= 0L
+                        && com.kooo.evcam.automation.TripChargeRecorder.hasNewRecords(
+                        prevTrip, prevCharge, curTripId, curChargeId)) {
+                    String logsJson = com.kooo.evcam.automation.TripChargeRecorder.buildSyncJson(
+                            ctx, prevTrip, prevCharge, PARK_SNAP_LOGS_LIMIT);
+                    AlertChannel.Result logsRes = channel.sendText(
+                            "Park trip & charge sync",
+                            logsJson,
+                            parkSnapshotLogsTags(),
+                            NtfyRequest.PRIORITY_MIN
+                    );
+                    logsSent = logsRes.ok;
+                    if (logsRes.ok) {
+                        lastPushedTripId = curTripId;
+                        lastPushedChargeId = curChargeId;
+                    }
+                } else if (lastPushedTripId < 0L || lastPushedChargeId < 0L) {
+                    lastPushedTripId = curTripId;
+                    lastPushedChargeId = curChargeId;
+                }
+                BlackBox.note("离车快照：status=" + statusRes.ok + " logs=" + logsSent);
+            } catch (Throwable t) {
+                AppLog.w(TAG, "Park snapshot push failed: " + t.getMessage());
+            }
+        });
+    }
+
     // ================================================================= 状态监听回调
 
     @Override
     public void onScreenOn() {
+        main.removeCallbacks(parkSnapRunnable);
+        lastScreenOnAtMs = SystemClock.elapsedRealtime();
+        seedParkLogCursorIfNeeded();
         refresh();
     }
 
     @Override
     public void onScreenOff() {
+        main.removeCallbacks(parkSnapRunnable);
+        if (app != null && shouldPublishParkSnapshot(
+                AlertStore.of(app).ready(),
+                UserExit.isExited(app),
+                lastScreenOnAtMs,
+                lastParkSnapPushAtMs,
+                SystemClock.elapsedRealtime())) {
+            main.postDelayed(parkSnapRunnable, PARK_SNAP_DELAY_MS);
+        }
         refresh();
     }
 

@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.26-alpha] - 2026-12-10
+
+- Automatic Last-Gasp Park Snapshot & Trip Delta Push (`SnapshotCommands` / `TripChargeRecorder` / `NtfyRequest`): on screen-off after a real awake session (`>= 15 s`, `60 s` cooldown), schedules a `+5 s` silent `PRIORITY_MIN` `car,status,park_snap` telemetry snapshot to `ntfy` — plus a compact `car,logs,sync,ok,park_snap` delta (up to 3 newest records) whenever a new trip or charge completed — so covered Trusted Area garage parks without Sentry still sync final parked status and trips before head-unit sleep.
+
 ## [4.25.5.25-alpha] - 2026-12-09
 
 - Zero Ghost HUD Maps & Clean Reconnect (`HudNavProtocol` / `HudNavServer` / `HudNavWindow`): added `TYPE_STOP` (7) immediate detach, lowered client `SO_TIMEOUT` from `15 s` to `4.5 s`, enforced a single Display 3 `Presentation` invariant with synchronous main-thread teardown before re-attach, moved `Presentation` dismissal ahead of `MediaCodec` shutdown, and added a `4 s` video-frame silence watchdog.

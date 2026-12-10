@@ -728,6 +728,36 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                 .apply();
     }
 
+    /** Returns the highest persisted trip ID (or 0 if none). */
+    public static synchronized long latestTripId(Context context) {
+        if (context == null) return 0L;
+        SharedPreferences p = prefsOf(context);
+        List<TripRecord> trips = parseTripsJson(p.getString(KEY_TRIPS_JSON, ""));
+        long max = 0L;
+        for (TripRecord t : trips) {
+            if (t != null && t.id > max) max = t.id;
+        }
+        return max;
+    }
+
+    /** Returns the highest persisted charging session ID (or 0 if none). */
+    public static synchronized long latestChargeId(Context context) {
+        if (context == null) return 0L;
+        SharedPreferences p = prefsOf(context);
+        List<ChargeRecord> charges = parseChargesJson(p.getString(KEY_CHARGES_JSON, ""));
+        long max = 0L;
+        for (ChargeRecord c : charges) {
+            if (c != null && c.id > max) max = c.id;
+        }
+        return max;
+    }
+
+    /** Pure delta predicate: true when at least one new trip or charging session was saved since last push. */
+    public static boolean hasNewRecords(long prevTripId, long prevChargeId, long curTripId, long curChargeId) {
+        return (prevTripId >= 0L && curTripId > prevTripId)
+                || (prevChargeId >= 0L && curChargeId > prevChargeId);
+    }
+
     /** Builds incremental JSON response for {@code cmd: "sync_logs"} over BT RFCOMM or {@code ntfy}. */
     public static synchronized String buildSyncJson(Context context, long sinceTripId, long sinceChargeId, int limit) {
         migrateStaleZonesIfNeeded(context);
