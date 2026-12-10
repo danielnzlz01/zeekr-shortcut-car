@@ -52,6 +52,10 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
     static final long TRIP_START_ZONE_WINDOW_SEC = 90L;
     static final float TRIP_START_ZONE_MAX_DIST_KM = 0.5f;
 
+    static final double ELEV_DEADBAND_M = 5.0;
+    static final int MAX_ROUTE_WAYPOINTS = 12;
+    static final long HVAC_POLL_INTERVAL_MS = 20_000L;
+
     /** Single telemetry observation fed into the pure {@link Engine}. */
     public static final class Sample {
         public final long nowSec;
@@ -66,11 +70,37 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         public final Boolean chargePortOpen;
         /** {@code null} when no live GPS fix is available; {@code ""} when live GPS is outside all Trusted Areas. */
         public final String zoneName;
+        // Optional rich energy telemetry signals (nullable for backwards compatibility)
+        public final Double lat;
+        public final Double lon;
+        public final Double altitudeM;
+        public final Float inTempC;
+        public final Integer driveMode;
+        public final Float throttlePct;
+        public final Float brakePct;
+        public final Integer shadeOpenPct;
+        public final Boolean hvacOn;
+        public final Float hvacSetTempC;
+        public final Integer dayNight;
 
         public Sample(long nowSec, String gear, Float speedKmh, Float odoKm,
                       Float socPct, Float rangeKm, Integer powerFlow,
                       Float outTempC, Float battTempC, Boolean chargePortOpen,
                       String zoneName) {
+            this(nowSec, gear, speedKmh, odoKm, socPct, rangeKm, powerFlow,
+                    outTempC, battTempC, chargePortOpen, zoneName,
+                    null, null, null, null, null, null, null, null, null, null, null);
+        }
+
+        public Sample(long nowSec, String gear, Float speedKmh, Float odoKm,
+                      Float socPct, Float rangeKm, Integer powerFlow,
+                      Float outTempC, Float battTempC, Boolean chargePortOpen,
+                      String zoneName,
+                      Double lat, Double lon, Double altitudeM,
+                      Float inTempC, Integer driveMode,
+                      Float throttlePct, Float brakePct,
+                      Integer shadeOpenPct, Boolean hvacOn, Float hvacSetTempC,
+                      Integer dayNight) {
             this.nowSec = nowSec;
             this.gear = gear;
             this.speedKmh = speedKmh;
@@ -82,6 +112,89 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             this.battTempC = battTempC;
             this.chargePortOpen = chargePortOpen;
             this.zoneName = zoneName == null ? null : zoneName.trim();
+            this.lat = lat;
+            this.lon = lon;
+            this.altitudeM = altitudeM;
+            this.inTempC = inTempC;
+            this.driveMode = driveMode;
+            this.throttlePct = throttlePct;
+            this.brakePct = brakePct;
+            this.shadeOpenPct = shadeOpenPct;
+            this.hvacOn = hvacOn;
+            this.hvacSetTempC = hvacSetTempC;
+            this.dayNight = dayNight;
+        }
+    }
+
+    /** Optional rich energy-model features attached to a {@link TripRecord}. */
+    public static final class TripRichMeta {
+        public final Float startSocF;
+        public final Float endSocF;
+        public final Double startLat;
+        public final Double startLon;
+        public final Double endLat;
+        public final Double endLon;
+        public final Integer elevGainM;
+        public final Integer elevLossM;
+        public final Float sumDistV2;
+        public final Float cityDistKm;
+        public final Float arterialDistKm;
+        public final Float highwayDistKm;
+        public final Integer idleSec;
+        public final String driveMode;
+        public final Integer sportPct;
+        public final Float avgThrottlePct;
+        public final Integer frictionBrakePct;
+        public final Float avgInC;
+        public final Float startInC;
+        public final Float avgBattC;
+        public final Float startBattC;
+        public final Integer hvacOnPct;
+        public final Float avgHvacSetC;
+        public final Integer avgShadeOpenPct;
+        public final Integer nightPct;
+        public final String routePts;
+
+        public static final TripRichMeta EMPTY = new TripRichMeta(
+                null, null, null, null, null, null, null, null,
+                null, null, null, null, null, "", null, null, null,
+                null, null, null, null, null, null, null, null, "");
+
+        public TripRichMeta(Float startSocF, Float endSocF,
+                            Double startLat, Double startLon, Double endLat, Double endLon,
+                            Integer elevGainM, Integer elevLossM,
+                            Float sumDistV2, Float cityDistKm, Float arterialDistKm, Float highwayDistKm,
+                            Integer idleSec, String driveMode, Integer sportPct,
+                            Float avgThrottlePct, Integer frictionBrakePct,
+                            Float avgInC, Float startInC, Float avgBattC, Float startBattC,
+                            Integer hvacOnPct, Float avgHvacSetC, Integer avgShadeOpenPct,
+                            Integer nightPct, String routePts) {
+            this.startSocF = startSocF;
+            this.endSocF = endSocF;
+            this.startLat = startLat;
+            this.startLon = startLon;
+            this.endLat = endLat;
+            this.endLon = endLon;
+            this.elevGainM = elevGainM;
+            this.elevLossM = elevLossM;
+            this.sumDistV2 = sumDistV2;
+            this.cityDistKm = cityDistKm;
+            this.arterialDistKm = arterialDistKm;
+            this.highwayDistKm = highwayDistKm;
+            this.idleSec = idleSec;
+            this.driveMode = driveMode == null ? "" : driveMode;
+            this.sportPct = sportPct;
+            this.avgThrottlePct = avgThrottlePct;
+            this.frictionBrakePct = frictionBrakePct;
+            this.avgInC = avgInC;
+            this.startInC = startInC;
+            this.avgBattC = avgBattC;
+            this.startBattC = startBattC;
+            this.hvacOnPct = hvacOnPct;
+            this.avgHvacSetC = avgHvacSetC;
+            this.avgShadeOpenPct = avgShadeOpenPct;
+            this.nightPct = nightPct;
+            this.routePts = routePts == null ? "" : routePts;
         }
     }
 
@@ -100,11 +213,21 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         public final Float avgOutC;
         public final String startZone;
         public final String endZone;
+        public final TripRichMeta meta;
 
         public TripRecord(long id, long startSec, long endSec, float distKm,
                           int startSoc, int endSoc, int startRangeKm, int endRangeKm,
                           float avgSpeedKmh, int maxSpeedKmh, int regenPct,
                           Float avgOutC, String startZone, String endZone) {
+            this(id, startSec, endSec, distKm, startSoc, endSoc, startRangeKm, endRangeKm,
+                    avgSpeedKmh, maxSpeedKmh, regenPct, avgOutC, startZone, endZone, TripRichMeta.EMPTY);
+        }
+
+        public TripRecord(long id, long startSec, long endSec, float distKm,
+                          int startSoc, int endSoc, int startRangeKm, int endRangeKm,
+                          float avgSpeedKmh, int maxSpeedKmh, int regenPct,
+                          Float avgOutC, String startZone, String endZone,
+                          TripRichMeta meta) {
             this.id = id;
             this.startSec = startSec;
             this.endSec = endSec;
@@ -119,6 +242,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             this.avgOutC = avgOutC;
             this.startZone = startZone == null ? "" : startZone;
             this.endZone = endZone == null ? "" : endZone;
+            this.meta = meta == null ? TripRichMeta.EMPTY : meta;
         }
 
         public JsonObject toJson() {
@@ -139,14 +263,72 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             }
             if (!startZone.isEmpty()) o.addProperty("startZone", startZone);
             if (!endZone.isEmpty()) o.addProperty("endZone", endZone);
+            // Additive rich energy-model fields (omitted when absent)
+            if (meta.startSocF != null) o.addProperty("startSocF", round1(meta.startSocF));
+            if (meta.endSocF != null) o.addProperty("endSocF", round1(meta.endSocF));
+            if (meta.startLat != null && meta.startLon != null) {
+                o.addProperty("startLat", round5(meta.startLat));
+                o.addProperty("startLon", round5(meta.startLon));
+            }
+            if (meta.endLat != null && meta.endLon != null) {
+                o.addProperty("endLat", round5(meta.endLat));
+                o.addProperty("endLon", round5(meta.endLon));
+            }
+            if (meta.elevGainM != null) o.addProperty("elevGainM", meta.elevGainM);
+            if (meta.elevLossM != null) o.addProperty("elevLossM", meta.elevLossM);
+            if (meta.sumDistV2 != null && meta.sumDistV2 > 0f) o.addProperty("sumDistV2", Math.round(meta.sumDistV2));
+            if (meta.cityDistKm != null && meta.cityDistKm > 0f) o.addProperty("cityDistKm", round2(meta.cityDistKm));
+            if (meta.arterialDistKm != null && meta.arterialDistKm > 0f) o.addProperty("arterialDistKm", round2(meta.arterialDistKm));
+            if (meta.highwayDistKm != null && meta.highwayDistKm > 0f) o.addProperty("highwayDistKm", round2(meta.highwayDistKm));
+            if (meta.idleSec != null && meta.idleSec > 0) o.addProperty("idleSec", meta.idleSec);
+            if (!meta.driveMode.isEmpty()) o.addProperty("driveMode", meta.driveMode);
+            if (meta.sportPct != null && meta.sportPct > 0) o.addProperty("sportPct", meta.sportPct);
+            if (meta.avgThrottlePct != null) o.addProperty("avgThrottlePct", round1(meta.avgThrottlePct));
+            if (meta.frictionBrakePct != null) o.addProperty("frictionBrakePct", meta.frictionBrakePct);
+            if (meta.avgInC != null) o.addProperty("avgInC", round1(meta.avgInC));
+            if (meta.startInC != null) o.addProperty("startInC", round1(meta.startInC));
+            if (meta.avgBattC != null) o.addProperty("avgBattC", round1(meta.avgBattC));
+            if (meta.startBattC != null) o.addProperty("startBattC", round1(meta.startBattC));
+            if (meta.hvacOnPct != null) o.addProperty("hvacOnPct", meta.hvacOnPct);
+            if (meta.avgHvacSetC != null) o.addProperty("avgHvacSetC", round1(meta.avgHvacSetC));
+            if (meta.avgShadeOpenPct != null) o.addProperty("avgShadeOpenPct", meta.avgShadeOpenPct);
+            if (meta.nightPct != null && meta.nightPct > 0) o.addProperty("nightPct", meta.nightPct);
+            if (!meta.routePts.isEmpty()) o.addProperty("routePts", meta.routePts);
             return o;
         }
 
         public static TripRecord fromJson(JsonObject o) {
             if (o == null || !o.has("id")) return null;
             try {
-                Float outC = o.has("avgOutC") && o.get("avgOutC").isJsonPrimitive()
-                        ? o.get("avgOutC").getAsFloat() : null;
+                Float outC = optFloatObj(o, "avgOutC");
+                TripRichMeta meta = new TripRichMeta(
+                        optFloatObj(o, "startSocF"),
+                        optFloatObj(o, "endSocF"),
+                        optDoubleObj(o, "startLat"),
+                        optDoubleObj(o, "startLon"),
+                        optDoubleObj(o, "endLat"),
+                        optDoubleObj(o, "endLon"),
+                        optIntObj(o, "elevGainM"),
+                        optIntObj(o, "elevLossM"),
+                        optFloatObj(o, "sumDistV2"),
+                        optFloatObj(o, "cityDistKm"),
+                        optFloatObj(o, "arterialDistKm"),
+                        optFloatObj(o, "highwayDistKm"),
+                        optIntObj(o, "idleSec"),
+                        optStr(o, "driveMode"),
+                        optIntObj(o, "sportPct"),
+                        optFloatObj(o, "avgThrottlePct"),
+                        optIntObj(o, "frictionBrakePct"),
+                        optFloatObj(o, "avgInC"),
+                        optFloatObj(o, "startInC"),
+                        optFloatObj(o, "avgBattC"),
+                        optFloatObj(o, "startBattC"),
+                        optIntObj(o, "hvacOnPct"),
+                        optFloatObj(o, "avgHvacSetC"),
+                        optIntObj(o, "avgShadeOpenPct"),
+                        optIntObj(o, "nightPct"),
+                        optStr(o, "routePts")
+                );
                 return new TripRecord(
                         o.get("id").getAsLong(),
                         optLong(o, "startSec", 0L),
@@ -161,7 +343,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                         optInt(o, "regenPct", 0),
                         outC,
                         optStr(o, "startZone"),
-                        optStr(o, "endZone")
+                        optStr(o, "endZone"),
+                        meta
                 );
             } catch (RuntimeException e) {
                 return null;
@@ -260,11 +443,14 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         private boolean inTrip;
         private long tripStartSec;
         private long tripLastMoveSec;
+        private long tripLastSampleSec;
         private long tripParkedSinceSec;
         private Float tripStartOdo;
         private Float tripLastOdo;
         private Integer tripStartSoc;
         private Integer tripLastSoc;
+        private Float tripStartSocF;
+        private Float tripLastSocF;
         private Integer tripStartRange;
         private Integer tripLastRange;
         private float tripMaxSpeed;
@@ -275,6 +461,47 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         private String tripStartZone = "";
         private boolean tripStartZoneLocked;
         private String tripLastZone = "";
+
+        // Rich energy-model accumulators
+        private Double tripStartLat;
+        private Double tripStartLon;
+        private boolean tripStartCoordLocked;
+        private Double tripLastLat;
+        private Double tripLastLon;
+        private Double tripAnchorAltM;
+        private double tripElevGainM;
+        private double tripElevLossM;
+        private boolean tripSawAlt;
+        private double tripSumDistV2;
+        private double tripCityDistKm;
+        private double tripArterialDistKm;
+        private double tripHighwayDistKm;
+        private long tripIdleSec;
+        private int tripModeComfortTicks;
+        private int tripModeStandardTicks;
+        private int tripModeSportTicks;
+        private int tripModeSnowTicks;
+        private float tripThrottleSum;
+        private int tripThrottleCount;
+        private int tripFrictionBrakeTicks;
+        private int tripDecelTicks;
+        private float tripInTempSum;
+        private int tripInTempCount;
+        private Float tripStartInC;
+        private float tripBattTempSum;
+        private int tripBattTempCount;
+        private Float tripStartBattC;
+        private int tripHvacOnTicks;
+        private int tripHvacTotalTicks;
+        private float tripHvacSetSum;
+        private int tripHvacSetCount;
+        private int tripShadeSum;
+        private int tripShadeCount;
+        private int tripNightTicks;
+        private int tripDayNightTicks;
+        private final List<double[]> tripRouteWaypoints = new ArrayList<>();
+        private Double lastWaypointLat;
+        private Double lastWaypointLon;
 
         // Active charge session state
         private boolean inCharge;
@@ -379,34 +606,11 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             // --- Trip tracking ---
             if (!inTrip) {
                 if (drivingSignal) {
-                    inTrip = true;
-                    tripStartSec = s.nowSec;
-                    tripLastMoveSec = s.nowSec;
-                    tripParkedSinceSec = 0L;
-                    tripStartOdo = s.odoKm;
-                    tripLastOdo = s.odoKm;
-                    tripStartSoc = socInt;
-                    tripLastSoc = socInt;
-                    tripStartRange = rangeInt;
-                    tripLastRange = rangeInt;
-                    tripMaxSpeed = s.speedKmh != null ? s.speedKmh : 0f;
-                    tripDriveTicks = 0;
-                    tripRegenTicks = 0;
-                    tripOutTempSum = 0f;
-                    tripOutTempCount = 0;
-                    if (s.zoneName != null) {
-                        tripStartZone = s.zoneName;
-                        tripStartZoneLocked = true;
-                        tripLastZone = s.zoneName;
-                    } else {
-                        tripStartZone = "";
-                        tripStartZoneLocked = false;
-                        tripLastZone = "";
-                    }
-                    accumulateTripSample(s, socInt, rangeInt);
+                    resetTripAccumulators(s, socInt, rangeInt);
+                    accumulateTripSample(s, socInt, rangeInt, drivingSignal);
                 }
             } else {
-                accumulateTripSample(s, socInt, rangeInt);
+                accumulateTripSample(s, socInt, rangeInt, drivingSignal);
                 if (drivingSignal) {
                     tripLastMoveSec = s.nowSec;
                     tripParkedSinceSec = 0L;
@@ -420,6 +624,75 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             }
 
             return new StepOutcome(doneTrip, doneCharge);
+        }
+
+        private void resetTripAccumulators(Sample s, Integer socInt, Integer rangeInt) {
+            inTrip = true;
+            tripStartSec = s.nowSec;
+            tripLastMoveSec = s.nowSec;
+            tripLastSampleSec = s.nowSec;
+            tripParkedSinceSec = 0L;
+            tripStartOdo = s.odoKm;
+            tripLastOdo = s.odoKm;
+            tripStartSoc = socInt;
+            tripLastSoc = socInt;
+            tripStartSocF = s.socPct;
+            tripLastSocF = s.socPct;
+            tripStartRange = rangeInt;
+            tripLastRange = rangeInt;
+            tripMaxSpeed = s.speedKmh != null ? s.speedKmh : 0f;
+            tripDriveTicks = 0;
+            tripRegenTicks = 0;
+            tripOutTempSum = 0f;
+            tripOutTempCount = 0;
+            if (s.zoneName != null) {
+                tripStartZone = s.zoneName;
+                tripStartZoneLocked = true;
+                tripLastZone = s.zoneName;
+            } else {
+                tripStartZone = "";
+                tripStartZoneLocked = false;
+                tripLastZone = "";
+            }
+            tripStartLat = null;
+            tripStartLon = null;
+            tripStartCoordLocked = false;
+            tripLastLat = null;
+            tripLastLon = null;
+            tripAnchorAltM = null;
+            tripElevGainM = 0.0;
+            tripElevLossM = 0.0;
+            tripSawAlt = false;
+            tripSumDistV2 = 0.0;
+            tripCityDistKm = 0.0;
+            tripArterialDistKm = 0.0;
+            tripHighwayDistKm = 0.0;
+            tripIdleSec = 0L;
+            tripModeComfortTicks = 0;
+            tripModeStandardTicks = 0;
+            tripModeSportTicks = 0;
+            tripModeSnowTicks = 0;
+            tripThrottleSum = 0f;
+            tripThrottleCount = 0;
+            tripFrictionBrakeTicks = 0;
+            tripDecelTicks = 0;
+            tripInTempSum = 0f;
+            tripInTempCount = 0;
+            tripStartInC = null;
+            tripBattTempSum = 0f;
+            tripBattTempCount = 0;
+            tripStartBattC = null;
+            tripHvacOnTicks = 0;
+            tripHvacTotalTicks = 0;
+            tripHvacSetSum = 0f;
+            tripHvacSetCount = 0;
+            tripShadeSum = 0;
+            tripShadeCount = 0;
+            tripNightTicks = 0;
+            tripDayNightTicks = 0;
+            tripRouteWaypoints.clear();
+            lastWaypointLat = null;
+            lastWaypointLon = null;
         }
 
         public StepOutcome onParkOrSleep(long nowSec) {
@@ -450,7 +723,12 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             parkedBaseZone = "";
         }
 
-        private void accumulateTripSample(Sample s, Integer socInt, Integer rangeInt) {
+        private void accumulateTripSample(Sample s, Integer socInt, Integer rangeInt, boolean drivingSignal) {
+            long rawDt = Math.max(0L, s.nowSec - tripLastSampleSec);
+            long dtSec = Math.min(30L, rawDt);
+            tripLastSampleSec = s.nowSec;
+
+            Float prevOdo = tripLastOdo;
             if (s.odoKm != null && s.odoKm > 0f) {
                 if (tripStartOdo == null) tripStartOdo = s.odoKm;
                 tripLastOdo = s.odoKm;
@@ -459,21 +737,141 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                 if (tripStartSoc == null) tripStartSoc = socInt;
                 tripLastSoc = socInt;
             }
+            if (s.socPct != null && s.socPct >= 0f && s.socPct <= 100f) {
+                if (tripStartSocF == null) tripStartSocF = s.socPct;
+                tripLastSocF = s.socPct;
+            }
             if (rangeInt != null) {
                 if (tripStartRange == null) tripStartRange = rangeInt;
                 tripLastRange = rangeInt;
             }
-            if (s.speedKmh != null && s.speedKmh > tripMaxSpeed) {
-                tripMaxSpeed = s.speedKmh;
+            float spd = (s.speedKmh != null && s.speedKmh >= 0f && s.speedKmh < 300f) ? s.speedKmh : -1f;
+            if (spd > tripMaxSpeed) {
+                tripMaxSpeed = spd;
             }
+
+            // Distance increment for speed buckets & aerodynamic drag integral (sum of d_km * v_kmh^2)
+            double stepDistKm = 0.0;
+            if (prevOdo != null && tripLastOdo != null && tripLastOdo > prevOdo) {
+                double odoDelta = tripLastOdo - prevOdo;
+                if (odoDelta <= 25.0) {
+                    stepDistKm = odoDelta;
+                }
+            }
+            if (stepDistKm <= 0.0 && spd > 0f && dtSec > 0L) {
+                stepDistKm = spd * (dtSec / 3600.0);
+            }
+            if (stepDistKm > 0.0 && spd >= 0f) {
+                tripSumDistV2 += stepDistKm * spd * spd;
+                if (spd < 40f) {
+                    tripCityDistKm += stepDistKm;
+                } else if (spd < 80f) {
+                    tripArterialDistKm += stepDistKm;
+                } else {
+                    tripHighwayDistKm += stepDistKm;
+                }
+            }
+            if (drivingSignal && spd >= 0f && spd < 2.0f && dtSec > 0L) {
+                tripIdleSec += dtSec;
+            }
+
             if (s.powerFlow != null) {
                 if (s.powerFlow == Signal.POWER_FLOW_DRIVE) tripDriveTicks++;
                 else if (s.powerFlow == Signal.POWER_FLOW_REGEN) tripRegenTicks++;
             }
+            if (s.driveMode != null && drivingSignal) {
+                if (s.driveMode == Signal.DRIVE_MODE_COMFORT) tripModeComfortTicks++;
+                else if (s.driveMode == Signal.DRIVE_MODE_STANDARD) tripModeStandardTicks++;
+                else if (s.driveMode == Signal.DRIVE_MODE_SPORT) tripModeSportTicks++;
+                else if (s.driveMode == Signal.DRIVE_MODE_SNOW) tripModeSnowTicks++;
+            }
+            if (s.throttlePct != null && s.throttlePct >= 0f && s.throttlePct <= 100f && drivingSignal) {
+                tripThrottleSum += s.throttlePct;
+                tripThrottleCount++;
+            }
+            if (drivingSignal) {
+                boolean frictionBraking = s.brakePct != null && s.brakePct >= 5f;
+                boolean regening = s.powerFlow != null && s.powerFlow == Signal.POWER_FLOW_REGEN;
+                if (frictionBraking || regening) {
+                    tripDecelTicks++;
+                    if (frictionBraking) tripFrictionBrakeTicks++;
+                }
+            }
+
             if (s.outTempC != null && s.outTempC > -40f && s.outTempC < 70f) {
                 tripOutTempSum += s.outTempC;
                 tripOutTempCount++;
             }
+            if (s.inTempC != null && s.inTempC > -30f && s.inTempC < 80f) {
+                if (tripStartInC == null) tripStartInC = s.inTempC;
+                tripInTempSum += s.inTempC;
+                tripInTempCount++;
+            }
+            if (s.battTempC != null && s.battTempC > -40f && s.battTempC < 80f) {
+                if (tripStartBattC == null) tripStartBattC = s.battTempC;
+                tripBattTempSum += s.battTempC;
+                tripBattTempCount++;
+            }
+            if (s.hvacOn != null) {
+                tripHvacTotalTicks++;
+                if (s.hvacOn) {
+                    tripHvacOnTicks++;
+                    if (s.hvacSetTempC != null && s.hvacSetTempC >= 14f && s.hvacSetTempC <= 32f) {
+                        tripHvacSetSum += s.hvacSetTempC;
+                        tripHvacSetCount++;
+                    }
+                }
+            }
+            if (s.shadeOpenPct != null && s.shadeOpenPct >= 0 && s.shadeOpenPct <= 100) {
+                tripShadeSum += s.shadeOpenPct;
+                tripShadeCount++;
+            }
+            if (s.dayNight != null && (s.dayNight == Signal.DAY || s.dayNight == Signal.NIGHT)) {
+                tripDayNightTicks++;
+                if (s.dayNight == Signal.NIGHT) tripNightTicks++;
+            }
+
+            // GPS coordinates, elevation deadband filter & sparse route waypoints
+            if (s.lat != null && s.lon != null && SolarTimes.isValidCoordinate(s.lat, s.lon)) {
+                if (!tripStartCoordLocked) {
+                    long elapsed = Math.max(0L, s.nowSec - tripStartSec);
+                    float distSoFar = (tripStartOdo != null && tripLastOdo != null && tripLastOdo >= tripStartOdo)
+                            ? (tripLastOdo - tripStartOdo) : 0f;
+                    if (elapsed <= TRIP_START_ZONE_WINDOW_SEC && distSoFar < TRIP_START_ZONE_MAX_DIST_KM) {
+                        tripStartLat = s.lat;
+                        tripStartLon = s.lon;
+                    }
+                    tripStartCoordLocked = true;
+                }
+                tripLastLat = s.lat;
+                tripLastLon = s.lon;
+                if (lastWaypointLat == null
+                        || CarConfigStore.distanceMeters(lastWaypointLat, lastWaypointLon, s.lat, s.lon) >= 400.0) {
+                    tripRouteWaypoints.add(new double[]{s.lat, s.lon});
+                    lastWaypointLat = s.lat;
+                    lastWaypointLon = s.lon;
+                    if (tripRouteWaypoints.size() > 64) {
+                        // Keep bounded in memory for very long road trips
+                        compactWaypoints(tripRouteWaypoints, 32);
+                    }
+                }
+            }
+            if (s.altitudeM != null && !Double.isNaN(s.altitudeM) && s.altitudeM > -500.0 && s.altitudeM < 6000.0) {
+                tripSawAlt = true;
+                if (tripAnchorAltM == null) {
+                    tripAnchorAltM = s.altitudeM;
+                } else {
+                    double diff = s.altitudeM - tripAnchorAltM;
+                    if (diff >= ELEV_DEADBAND_M) {
+                        tripElevGainM += diff;
+                        tripAnchorAltM = s.altitudeM;
+                    } else if (diff <= -ELEV_DEADBAND_M) {
+                        tripElevLossM += -diff;
+                        tripAnchorAltM = s.altitudeM;
+                    }
+                }
+            }
+
             if (s.zoneName != null) {
                 if (!tripStartZoneLocked) {
                     long elapsed = Math.max(0L, s.nowSec - tripStartSec);
@@ -487,6 +885,16 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                 // Always update end zone on every live GPS fix (including "" after leaving a Trusted Area)
                 tripLastZone = s.zoneName;
             }
+        }
+
+        private String resolveDominantDriveMode() {
+            int max = 0;
+            String best = "";
+            if (tripModeComfortTicks > max) { max = tripModeComfortTicks; best = "comfort"; }
+            if (tripModeStandardTicks > max) { max = tripModeStandardTicks; best = "standard"; }
+            if (tripModeSportTicks > max) { max = tripModeSportTicks; best = "sport"; }
+            if (tripModeSnowTicks > max) { best = "snow"; }
+            return best;
         }
 
         private TripRecord finalizeTrip(long endSec) {
@@ -503,6 +911,59 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             int totalFlow = tripDriveTicks + tripRegenTicks;
             int regenPct = totalFlow > 0 ? Math.round((tripRegenTicks * 100f) / totalFlow) : 0;
             Float avgOut = tripOutTempCount > 0 ? (tripOutTempSum / tripOutTempCount) : null;
+
+            // Ensure final GPS coordinate is represented in route fingerprint
+            if (tripLastLat != null && tripLastLon != null) {
+                if (tripRouteWaypoints.isEmpty()
+                        || CarConfigStore.distanceMeters(
+                                tripRouteWaypoints.get(tripRouteWaypoints.size() - 1)[0],
+                                tripRouteWaypoints.get(tripRouteWaypoints.size() - 1)[1],
+                                tripLastLat, tripLastLon) >= 50.0) {
+                    tripRouteWaypoints.add(new double[]{tripLastLat, tripLastLon});
+                }
+            }
+            String routePts = encodeCompactWaypoints(tripRouteWaypoints, MAX_ROUTE_WAYPOINTS);
+
+            int totalModeTicks = tripModeComfortTicks + tripModeStandardTicks + tripModeSportTicks + tripModeSnowTicks;
+            Integer sportPct = totalModeTicks > 0 ? Math.round((tripModeSportTicks * 100f) / totalModeTicks) : null;
+            Float avgThrottle = tripThrottleCount > 0 ? (tripThrottleSum / tripThrottleCount) : null;
+            Integer frictionBrakePct = tripDecelTicks > 0 ? Math.round((tripFrictionBrakeTicks * 100f) / tripDecelTicks) : null;
+            Float avgIn = tripInTempCount > 0 ? (tripInTempSum / tripInTempCount) : null;
+            Float avgBatt = tripBattTempCount > 0 ? (tripBattTempSum / tripBattTempCount) : null;
+            Integer hvacOnPct = tripHvacTotalTicks > 0 ? Math.round((tripHvacOnTicks * 100f) / tripHvacTotalTicks) : null;
+            Float avgHvacSet = tripHvacSetCount > 0 ? (tripHvacSetSum / tripHvacSetCount) : null;
+            Integer avgShade = tripShadeCount > 0 ? Math.round(tripShadeSum / (float) tripShadeCount) : null;
+            Integer nightPct = tripDayNightTicks > 0 ? Math.round((tripNightTicks * 100f) / tripDayNightTicks) : null;
+
+            TripRichMeta meta = new TripRichMeta(
+                    tripStartSocF,
+                    tripLastSocF,
+                    tripStartLat,
+                    tripStartLon,
+                    tripLastLat,
+                    tripLastLon,
+                    tripSawAlt ? (int) Math.round(tripElevGainM) : null,
+                    tripSawAlt ? (int) Math.round(tripElevLossM) : null,
+                    tripSumDistV2 > 0.0 ? (float) tripSumDistV2 : null,
+                    tripCityDistKm > 0.0 ? (float) tripCityDistKm : null,
+                    tripArterialDistKm > 0.0 ? (float) tripArterialDistKm : null,
+                    tripHighwayDistKm > 0.0 ? (float) tripHighwayDistKm : null,
+                    tripIdleSec > 0L ? (int) tripIdleSec : null,
+                    resolveDominantDriveMode(),
+                    sportPct,
+                    avgThrottle,
+                    frictionBrakePct,
+                    avgIn,
+                    tripStartInC,
+                    avgBatt,
+                    tripStartBattC,
+                    hvacOnPct,
+                    avgHvacSet,
+                    avgShade,
+                    nightPct,
+                    routePts
+            );
+
             long id = nextTripId++;
             return new TripRecord(
                     id,
@@ -518,7 +979,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                     regenPct,
                     avgOut,
                     tripStartZone,
-                    tripLastZone
+                    tripLastZone,
+                    meta
             );
         }
 
@@ -554,6 +1016,9 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
     private Context app;
     private boolean installed;
     private Engine engine;
+    private volatile Boolean cachedHvacOn;
+    private volatile Float cachedHvacSetTempC;
+    private long lastHvacPollElapsedMs;
 
     private TripChargeRecorder() {
     }
@@ -583,7 +1048,14 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                 return;
             }
             long nowSec = System.currentTimeMillis() / 1000L;
-            String zone = resolveCurrentZoneName(app);
+            VehicleState st = Telemetry.get().latest();
+            Double lat = (st != null && st.latitude != null && st.longitude != null
+                    && SolarTimes.isValidCoordinate(st.latitude, st.longitude)) ? st.latitude : null;
+            Double lon = lat != null ? st.longitude : null;
+            Double altM = lat != null ? st.altitudeM : null;
+            String zone = resolveCurrentZoneName(app, lat, lon);
+
+            Integer shadePct = normalizeShadeOpenPct(r.code(Signal.SUNROOF_SHADE));
             Sample sample = new Sample(
                     nowSec,
                     r.text(Signal.GEAR),
@@ -595,10 +1067,40 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                     r.number(Signal.TEMP_OUTSIDE),
                     r.number(Signal.BATTERY_TEMP),
                     r.bool(Signal.CHARGE_PORT),
-                    zone
+                    zone,
+                    lat,
+                    lon,
+                    altM,
+                    r.number(Signal.TEMP_INSIDE),
+                    r.code(Signal.DRIVE_MODE),
+                    r.number(Signal.THROTTLE_DEPTH),
+                    r.number(Signal.BRAKE_DEPTH),
+                    shadePct,
+                    cachedHvacOn,
+                    cachedHvacSetTempC,
+                    r.code(Signal.DAY_NIGHT)
             );
             handleOutcome(engine.step(sample));
+            maybePollHvacWhileDriving();
         });
+    }
+
+    private void maybePollHvacWhileDriving() {
+        if (app == null || engine == null || !engine.isInTrip()) return;
+        long nowElapsed = android.os.SystemClock.elapsedRealtime();
+        if (lastHvacPollElapsedMs > 0L && (nowElapsed - lastHvacPollElapsedMs) < HVAC_POLL_INTERVAL_MS) {
+            return;
+        }
+        lastHvacPollElapsedMs = nowElapsed;
+        com.kooo.evcam.button.CarMoves.readHvacTelemetry(app, (acOn, setTemp) -> {
+            cachedHvacOn = acOn;
+            cachedHvacSetTempC = setTemp;
+        });
+    }
+
+    static Integer normalizeShadeOpenPct(Integer raw) {
+        if (raw == null || raw < 1 || raw > 26) return null;
+        return Math.max(0, Math.min(100, Math.round(((raw - 1) * 100f) / 25f)));
     }
 
     @Override
@@ -609,6 +1111,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
     public void onScreenOff() {
         main.post(() -> {
             if (app == null || engine == null) return;
+            cachedHvacOn = null;
+            cachedHvacSetTempC = null;
             handleOutcome(engine.onParkOrSleep(System.currentTimeMillis() / 1000L));
         });
     }
@@ -618,9 +1122,12 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         if (out.completedTrip != null) {
             appendTrip(app, out.completedTrip, engine.nextTripId());
             BlackBox.note(String.format(java.util.Locale.US,
-                    "TripChargeRecorder: saved trip #%d %.1f km (%d%%->%d%%, regen %d%%)",
+                    "TripChargeRecorder: saved trip #%d %.1f km (%d%%->%d%%, regen %d%%, elev +%s/-%sm, mode=%s)",
                     out.completedTrip.id, out.completedTrip.distKm,
-                    out.completedTrip.startSoc, out.completedTrip.endSoc, out.completedTrip.regenPct));
+                    out.completedTrip.startSoc, out.completedTrip.endSoc, out.completedTrip.regenPct,
+                    out.completedTrip.meta.elevGainM != null ? out.completedTrip.meta.elevGainM : "-",
+                    out.completedTrip.meta.elevLossM != null ? out.completedTrip.meta.elevLossM : "-",
+                    out.completedTrip.meta.driveMode));
         }
         if (out.completedCharge != null) {
             appendCharge(app, out.completedCharge, engine.nextChargeId());
@@ -636,16 +1143,14 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
      * persisted coordinates from previous drives/parks). Returns {@code null} when no live GPS fix
      * is available yet, or {@code ""} when live GPS is outside all Trusted Areas.
      */
-    private static String resolveCurrentZoneName(Context context) {
+    private static String resolveCurrentZoneName(Context context, Double lat, Double lon) {
         CarConfigStore cfg = CarConfigStore.of(context);
         List<CarConfigStore.TrustedZone> zones = cfg.trustedZones();
         if (zones.isEmpty()) return "";
-        VehicleState st = Telemetry.get().latest();
-        if (st == null || st.latitude == null || st.longitude == null
-                || !SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
+        if (lat == null || lon == null || !SolarTimes.isValidCoordinate(lat, lon)) {
             return null;
         }
-        return matchAnyZone(st.latitude, st.longitude, zones);
+        return matchAnyZone(lat, lon, zones);
     }
 
     /** Returns the label of the first synced Trusted Area containing {@code (lat, lon)}, or empty string. */
@@ -676,7 +1181,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                         t.id, t.startSec, t.endSec, t.distKm,
                         t.startSoc, t.endSoc, t.startRangeKm, t.endRangeKm,
                         t.avgSpeedKmh, t.maxSpeedKmh, t.regenPct, t.avgOutC,
-                        "", ""
+                        "", "", t.meta
                 ));
             } else {
                 out.add(t);
@@ -870,5 +1375,70 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
 
     private static String optStr(JsonObject o, String k) {
         return o.has(k) && o.get(k).isJsonPrimitive() ? o.get(k).getAsString().trim() : "";
+    }
+
+    private static Float optFloatObj(JsonObject o, String k) {
+        if (!o.has(k) || !o.get(k).isJsonPrimitive()) return null;
+        try {
+            float v = o.get(k).getAsFloat();
+            return Float.isNaN(v) || Float.isInfinite(v) ? null : v;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static Double optDoubleObj(JsonObject o, String k) {
+        if (!o.has(k) || !o.get(k).isJsonPrimitive()) return null;
+        try {
+            double v = o.get(k).getAsDouble();
+            return Double.isNaN(v) || Double.isInfinite(v) ? null : v;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static Integer optIntObj(JsonObject o, String k) {
+        if (!o.has(k) || !o.get(k).isJsonPrimitive()) return null;
+        try {
+            return o.get(k).getAsInt();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static float round1(float v) {
+        return Math.round(v * 10f) / 10f;
+    }
+
+    private static float round2(float v) {
+        return Math.round(v * 100f) / 100f;
+    }
+
+    private static double round5(double v) {
+        return Math.round(v * 100_000.0) / 100_000.0;
+    }
+
+    private static void compactWaypoints(List<double[]> pts, int maxPts) {
+        if (pts.size() <= maxPts || maxPts < 2) return;
+        List<double[]> kept = new ArrayList<>(maxPts);
+        double step = (pts.size() - 1) / (double) (maxPts - 1);
+        for (int i = 0; i < maxPts; i++) {
+            int idx = Math.min(pts.size() - 1, (int) Math.round(i * step));
+            kept.add(pts.get(idx));
+        }
+        pts.clear();
+        pts.addAll(kept);
+    }
+
+    static String encodeCompactWaypoints(List<double[]> pts, int maxPts) {
+        if (pts == null || pts.isEmpty()) return "";
+        List<double[]> copy = new ArrayList<>(pts);
+        compactWaypoints(copy, maxPts);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < copy.size(); i++) {
+            if (i > 0) sb.append(';');
+            sb.append(String.format(java.util.Locale.US, "%.4f,%.4f", copy.get(i)[0], copy.get(i)[1]));
+        }
+        return sb.toString();
     }
 }

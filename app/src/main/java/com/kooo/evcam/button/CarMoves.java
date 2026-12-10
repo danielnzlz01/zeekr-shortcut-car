@@ -1685,6 +1685,43 @@ public final class CarMoves {
     }
 
     /**
+     * Reads front HVAC power ({@link Target#FRONT_CLIMATE}) and driver target temperature
+     * ({@code HVAC_FUNC_TEMP}) on the {@code SmartButtonCar} worker thread for trip energy logging.
+     */
+    public static void readHvacTelemetry(Context app,
+                                         java.util.function.BiConsumer<Boolean, Float> seen) {
+        Handler h = handler();
+        Handler back = main;
+        h.post(() -> {
+            CarAccess access = Telemetry.get().carAccess();
+            Boolean acOn = null;
+            Float setTempC = null;
+            if (access != null && !UserExit.isExited(app)) {
+                try {
+                    Car car = new Car(access, SYSTEM_NAMES, SystemClock::sleep, null, null);
+                    Integer pwr = value(car, Target.FRONT_CLIMATE);
+                    if (pwr != null) {
+                        acOn = (pwr == 1);
+                    }
+                    Integer tempId = car.function(TEMP_FIELD, "IHvac");
+                    if (tempId != null) {
+                        Float rawTemp = access.readFloat(tempId, car.zone(CarNames.DRIVER));
+                        if (rawTemp != null && rawTemp >= 14.0f && rawTemp <= 32.0f) {
+                            setTempC = rawTemp;
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                    acOn = null;
+                    setTempC = null;
+                }
+            }
+            Boolean outAc = acOn;
+            Float outTemp = setTempC;
+            back.post(() -> seen.accept(outAc, outTemp));
+        });
+    }
+
+    /**
      * Restores inner air recirculation ({@link #CIRCULATION_INNER}) once after front A/C turns off,
      * preserving the Front Defrost safety guard built into {@link #set(Car, Target, int, Integer)}.
      */
