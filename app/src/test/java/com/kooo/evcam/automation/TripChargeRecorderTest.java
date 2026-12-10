@@ -177,4 +177,14 @@ public class TripChargeRecorderTest {
         assertEquals("Casa Suiza", cleaned.get(2).startZone);
         assertEquals("", cleaned.get(2).endZone);
     }
+
+    @Test
+    public void hasNewRecordsDetectsOnlyStrictlyNewerTripOrChargeIds() {
+        assertFalse(TripChargeRecorder.hasNewRecords(0L, 0L, 0L, 0L));
+        assertFalse(TripChargeRecorder.hasNewRecords(5L, 2L, 5L, 2L));
+        assertFalse(TripChargeRecorder.hasNewRecords(5L, 2L, 4L, 1L));
+        assertTrue(TripChargeRecorder.hasNewRecords(5L, 2L, 6L, 2L));
+        assertTrue(TripChargeRecorder.hasNewRecords(5L, 2L, 5L, 3L));
+        assertTrue(TripChargeRecorder.hasNewRecords(0L, 0L, 1L, 0L));
+    }
 }

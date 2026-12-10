@@ -101,6 +101,7 @@ public final class NtfyRequest {
     public static final int PRIORITY_MAX = 5;
     public static final int PRIORITY_DEFAULT = 3;
     public static final int PRIORITY_LOW = 2;
+    public static final int PRIORITY_MIN = 1;
 
     /** ntfy 允许的字符：字母、数字、下划线、横线。The characters ntfy allows in a topic. */
     private static final String ALPHABET =
