@@ -30,13 +30,15 @@ public class HudNavTest {
         assertFalse(def.enabled);
         assertEquals(HudNavConfig.CROP_SPLIT_LEFT_RAIL, def.cropPreset);
         assertEquals(50, def.posXPct);
-        assertEquals(50, def.posYPct);
+        assertEquals(0, def.posYPct);
         assertEquals(54, def.widthPct);
         assertEquals(76, def.heightPct);
         assertEquals(100, def.mapZoomPct);
         assertEquals(68, def.cropFocusYPct);
         assertEquals(55, def.blackCrush);
-        assertTrue(def.autoFadeOnBlindSpot);
+        assertEquals(HudNavConfig.DEFAULT_EDGE_FADE_PCT, def.edgeFadePct);
+        assertEquals(HudNavConfig.DEFAULT_WIDESCREEN_MARGIN_H, def.widescreenMarginH);
+        assertFalse(def.autoFadeOnBlindSpot);
         assertFalse(def.showArrivalPill);
         assertFalse(def.showCameraAlerts);
         assertFalse(def.previewPills);
@@ -48,9 +50,9 @@ public class HudNavTest {
                 HudNavConfig.SIZE_LARGE,
                 HudNavConfig.VERT_TOP,
                 72,
-                18,
-                84,
-                92,
+                -38,
+                100,
+                100,
                 135,
                 80,
                 95,
@@ -61,21 +63,23 @@ public class HudNavTest {
                 false,
                 false,
                 false,
-                false
+                false,
+                296
         );
         HudNavConfig parsed = HudNavConfig.fromJson(custom.toJson());
         assertTrue(parsed.enabled);
         assertEquals(HudNavConfig.CROP_FULL_BOTTOM_DOCK, parsed.cropPreset);
         assertEquals(72, parsed.posXPct);
-        assertEquals(18, parsed.posYPct);
-        assertEquals(84, parsed.widthPct);
-        assertEquals(92, parsed.heightPct);
+        assertEquals(-38, parsed.posYPct);
+        assertEquals(100, parsed.widthPct);
+        assertEquals(100, parsed.heightPct);
         assertEquals(135, parsed.mapZoomPct);
         assertEquals(80, parsed.cropFocusYPct);
         assertEquals(95, parsed.opacityPct);
         assertEquals(45, parsed.nightBrightnessPct);
         assertEquals(75, parsed.blackCrush);
         assertEquals(20, parsed.edgeFadePct);
+        assertEquals(296, parsed.widescreenMarginH);
         assertFalse(parsed.autoFadeOnBlindSpot);
     }
 
@@ -88,7 +92,7 @@ public class HudNavTest {
         HudNavConfig fit100 = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 50, 75, 70, 100, 68, 85, 60, 55, 14, true, false, false, false, false);
+                50, 0, 75, 70, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig.ViewportProjection p100 = fit100.computeViewportProjection(true, 800, 480, panelW, panelH);
         assertEquals(1.0f, p100.sourceCrop.width(), 0.01f);
         assertEquals(1.0f, p100.sourceCrop.height(), 0.01f);
@@ -98,7 +102,7 @@ public class HudNavTest {
         HudNavConfig out70 = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 50, 75, 70, 70, 68, 85, 60, 55, 14, true, false, false, false, false);
+                50, 0, 75, 70, 70, 68, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig.ViewportProjection p70 = out70.computeViewportProjection(true, 800, 480, panelW, panelH);
         assertTrue("Expected zoomed-out drawWidth < fit drawWidth", p70.drawWidth < p100.drawWidth);
         assertEquals(800f / 480f, (float) p70.drawWidth / (float) p70.drawHeight, 0.02f);
@@ -107,11 +111,11 @@ public class HudNavTest {
         HudNavConfig topFocus = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 50, 75, 70, 200, 15, 85, 60, 55, 14, true, false, false, false, false);
+                50, 0, 75, 70, 200, 15, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig bottomFocus = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 50, 75, 70, 200, 85, 85, 60, 55, 14, true, false, false, false, false);
+                50, 0, 75, 70, 200, 85, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig.ViewportProjection pTop = topFocus.computeViewportProjection(true, 800, 480, panelW, panelH);
         HudNavConfig.ViewportProjection pBot = bottomFocus.computeViewportProjection(true, 800, 480, panelW, panelH);
         assertEquals(panelW, pTop.drawWidth);
@@ -120,11 +124,23 @@ public class HudNavTest {
         assertEquals((float) panelW / (float) panelH, mappedAspect, 0.02f);
         assertTrue("Expected vertical pan when cropFocusYPct increases", pBot.sourceCrop.top > pTop.sourceCrop.top + 0.15f);
 
-        // 4. Widescreen 1280x720 cluster stream (height_margin=240) trims top/bottom 120px to 1280x480 (2.67:1)!
-        HudNavConfig.ViewportProjection pWide = fit100.computeViewportProjection(true, 1280, 720, panelW, panelH);
-        assertTrue("Expected top >= 0.16, got " + pWide.sourceCrop.top, pWide.sourceCrop.top >= 0.16f);
-        assertTrue("Expected bottom <= 0.84, got " + pWide.sourceCrop.bottom, pWide.sourceCrop.bottom <= 0.84f);
-        assertEquals(1280f / 480f, (float) pWide.drawWidth / (float) pWide.drawHeight, 0.03f);
+        // 4. Exact 3.0:1 panoramic 1280x720 cluster stream (height_margin=296 -> 1280x424 active strip)
+        // fills full 1440x480 Display 3 edge-to-edge at 100% zoom with ZERO vertical cropping!
+        HudNavConfig fullHud = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, 0, 100, 100, 100, 68, 85, 60, 55, 8, false, false, false, false, false, 296);
+        HudNavConfig.HudRect fullRect = fullHud.computeHudRect(1440, 480);
+        assertEquals(1440, fullRect.width);
+        assertEquals(480, fullRect.height);
+        assertEquals(0, fullRect.left);
+        assertEquals(0, fullRect.top);
+        HudNavConfig.ViewportProjection pWide = fullHud.computeViewportProjection(true, 1280, 720, fullRect.width, fullRect.height);
+        assertEquals(148f / 720f, pWide.sourceCrop.top, 0.002f);
+        assertEquals(572f / 720f, pWide.sourceCrop.bottom, 0.002f);
+        assertEquals(1440, pWide.drawWidth);
+        assertTrue("Expected full-height panoramic fill >= 475px, got " + pWide.drawHeight, pWide.drawHeight >= 475);
+        assertEquals(1280f / 424f, (float) pWide.drawWidth / (float) pWide.drawHeight, 0.03f);
     }
 
     @Test
@@ -144,26 +160,47 @@ public class HudNavTest {
     }
 
     @Test
-    public void hudPlacementStaysInsideDisplay3BoundsForAllGranularSliders() {
-        for (int x : new int[]{0, 25, 50, 75, 100}) {
-            for (int y : new int[]{0, 50, 100}) {
-                for (int w : new int[]{20, 48, 75, 95}) {
-                    for (int h : new int[]{30, 74, 98}) {
-                        HudNavConfig cfg = new HudNavConfig(
-                                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
-                                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                                x, y, w, h, 68, 85, 60, 55, 14, true, false, true, true, false);
-                        HudNavConfig.HudRect r = cfg.computeHudRect(1440, 480);
-                        assertTrue(r.left >= 0);
-                        assertTrue(r.top >= 0);
-                        assertTrue(r.width >= 160);
-                        assertTrue(r.height >= 100);
-                        assertTrue(r.left + r.width <= 1440);
-                        assertTrue(r.top + r.height <= 480);
-                    }
-                }
-            }
+    public void signedVerticalPositionShiftsSmoothlyAt100And76Height() {
+        // At 100% height (480px): 0 = centered (top=0), -100 = -240, -50 = -120, +50 = +120, +100 = +240
+        int[] ys = {-100, -50, 0, 50, 100};
+        int[] expected100 = {-240, -120, 0, 120, 240};
+        for (int i = 0; i < ys.length; i++) {
+            HudNavConfig cfg = new HudNavConfig(
+                    true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                    HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                    50, ys[i], 100, 100, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
+            HudNavConfig.HudRect r = cfg.computeHudRect(1440, 480);
+            assertEquals(1440, r.width);
+            assertEquals(480, r.height);
+            assertEquals(expected100[i], r.top);
         }
+
+        // At 76% height (365px): centerTop = (480 - 365) / 2 = 57; -50 -> 57 - 120 = -63; +50 -> 57 + 120 = 177
+        HudNavConfig mid76 = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, 0, 54, 76, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
+        HudNavConfig up76 = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, -50, 54, 76, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
+        HudNavConfig down76 = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, 50, 54, 76, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
+        HudNavConfig.HudRect rMid = mid76.computeHudRect(1440, 480);
+        HudNavConfig.HudRect rUp = up76.computeHudRect(1440, 480);
+        HudNavConfig.HudRect rDown = down76.computeHudRect(1440, 480);
+        assertEquals(rMid.top - 120, rUp.top);
+        assertEquals(rMid.top + 120, rDown.top);
+        assertTrue(rMid.left >= 0 && rMid.left + rMid.width <= 1440);
+    }
+
+    @Test
+    public void bottomEdgeFadeStaysGentleOrZeroToKeepCarArrowBright() {
+        assertEquals(0f, HudNavWindow.computeBottomFadePx(0, 0f), 0.001f);
+        assertEquals(0f, HudNavWindow.computeBottomFadePx(8, 38f), 0.001f);
+        assertEquals(35f, HudNavWindow.computeBottomFadePx(20, 100f), 0.01f);
     }
 
     @Test
@@ -210,7 +247,7 @@ public class HudNavTest {
     }
 
     @Test
-    public void protocolPreambleAndPacketsRoundTripAndRejectBadMagic() throws Exception {
+    public void protocolPreambleAndPacketsRoundTripIncludingTypeStopAndRejectBadMagic() throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream dos = new DataOutputStream(baos);
         HudNavProtocol.writePreamble(dos);
@@ -218,6 +255,7 @@ public class HudNavTest {
         HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_AUTH, auth);
         byte[] frame = new byte[]{0, 0, 0, 1, 0x65, 0x42};
         HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_VIDEO_FRAME, frame);
+        HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_STOP, new byte[0]);
 
         DataInputStream dis = new DataInputStream(new ByteArrayInputStream(baos.toByteArray()));
         HudNavProtocol.readAndVerifyPreamble(dis);
@@ -227,6 +265,9 @@ public class HudNavTest {
         HudNavProtocol.Packet p2 = HudNavProtocol.readPacket(dis);
         assertEquals(HudNavProtocol.TYPE_VIDEO_FRAME, p2.type);
         assertArrayEquals(frame, p2.payload);
+        HudNavProtocol.Packet p3 = HudNavProtocol.readPacket(dis);
+        assertEquals(HudNavProtocol.TYPE_STOP, p3.type);
+        assertEquals(0, p3.payload.length);
 
         try {
             HudNavProtocol.readAndVerifyPreamble(

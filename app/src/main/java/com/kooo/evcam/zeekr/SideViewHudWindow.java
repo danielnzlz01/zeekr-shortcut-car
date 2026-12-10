@@ -369,33 +369,64 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
                 detach();
                 return;
             }
-            try {
-                int theme = presentationTheme();
-                Presentation p = theme == 0 ? new Presentation(getContext(), display)
-                        : new Presentation(getContext(), display, theme);
-                geometryNoted = false;
-                FrameLayout frame = new FrameLayout(p.getContext());
-                frame.setBackgroundColor(0);
-                frame.addView(this, new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                p.setContentView(frame);
-                Window window = p.getWindow();
-                if (window != null) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-                            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-                    window.setBackgroundDrawable(new ColorDrawable(0));
-                    placeWindow(window);
+            boolean[] tryOverlayModes = cluster() ? new boolean[]{false} : new boolean[]{true, false};
+            Throwable lastAttachErr = null;
+            for (boolean useOverlayType : tryOverlayModes) {
+                Presentation p = null;
+                FrameLayout frame = null;
+                try {
+                    int theme = presentationTheme();
+                    p = theme == 0 ? new Presentation(getContext(), display)
+                            : new Presentation(getContext(), display, theme);
+                    geometryNoted = false;
+                    frame = new FrameLayout(p.getContext());
+                    frame.setBackgroundColor(0);
+                    if (getParent() instanceof ViewGroup) {
+                        ((ViewGroup) getParent()).removeView(this);
+                    }
+                    frame.addView(this, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    p.setContentView(frame);
+                    Window window = p.getWindow();
+                    if (window != null) {
+                        if (useOverlayType) {
+                            window.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+                        }
+                        window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                        window.setBackgroundDrawable(new ColorDrawable(0));
+                        placeWindow(window);
+                    }
+                    presentation = p;
+                    root = frame;
+                    attached = true;
+                    applyWindowAlpha();
+                    syncCanvas();
+                    p.show();
+                    if (!cluster()) {
+                        BlackBox.note("盲区画面（HUD）窗口挂载模式：" + (useOverlayType ? "overlay" : "default"));
+                    }
+                    lastAttachErr = null;
+                    break;
+                } catch (Throwable t) {
+                    lastAttachErr = t;
+                    AppLog.w(TAG, (cluster() ? "仪表" : "HUD") + " 窗口添加失败 ("
+                            + (useOverlayType ? "overlay" : "default") + ", 屏 " + display.getDisplayId() + "): " + t);
+                    if (frame != null) {
+                        try { frame.removeView(this); } catch (Throwable ignored) {}
+                    }
+                    if (p != null) {
+                        try { p.dismiss(); } catch (Throwable ignored) {}
+                    }
+                    presentation = null;
+                    root = null;
+                    attached = false;
                 }
-                presentation = p;
-                root = frame;
-                attached = true;
-                applyWindowAlpha();
-                syncCanvas();
-                p.show();
-            } catch (Throwable t) {
-                AppLog.e(TAG, (cluster() ? "仪表" : "HUD") + " 窗口添加失败（屏 " + display.getDisplayId() + "）", t);
+            }
+            if (lastAttachErr != null) {
+                AppLog.e(TAG, (cluster() ? "仪表" : "HUD") + " 窗口添加失败（屏 " + display.getDisplayId() + "）", lastAttachErr);
                 detach();
                 return;
             }

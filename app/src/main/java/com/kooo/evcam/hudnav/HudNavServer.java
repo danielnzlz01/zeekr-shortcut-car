@@ -51,11 +51,14 @@ public final class HudNavServer implements ScreenState.Listener {
 
     private static final String TAG = "HudNavServer";
     private static final String TELEMETRY_USER = "hud-nav";
+    static final int CLIENT_SO_TIMEOUT_MS = 4_500;
+    private static final long CONFIG_SAVE_DEBOUNCE_MS = 500L;
 
     private static final Object LOCK = new Object();
     private static volatile HudNavServer instance;
 
     private final Context appCtx;
+    private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private volatile boolean listening;
     private volatile long generation;
     private volatile ServerSocket serverSocket;
@@ -64,11 +67,21 @@ public final class HudNavServer implements ScreenState.Listener {
     private volatile boolean sideViewActive;
     private volatile boolean nightMode;
     private volatile boolean telemetryAcquired;
+    private volatile HudNavConfig pendingSaveConfig;
+    private final Runnable debouncedSaveConfig = this::flushPendingConfigSaveOnMain;
 
     private final Telemetry.Listener dayNightListener = this::onReadings;
 
     private HudNavServer(Context appCtx) {
         this.appCtx = appCtx.getApplicationContext();
+    }
+
+    private void flushPendingConfigSaveOnMain() {
+        HudNavConfig cfg = pendingSaveConfig;
+        if (cfg != null) {
+            pendingSaveConfig = null;
+            HudNavConfig.save(appCtx, cfg);
+        }
     }
 
     public static void install(Application app) {
@@ -105,6 +118,22 @@ public final class HudNavServer implements ScreenState.Listener {
         stopListening();
     }
 
+    private void scheduleConfigSave(HudNavConfig cfg) {
+        if (cfg == null) return;
+        pendingSaveConfig = cfg;
+        mainHandler.removeCallbacks(debouncedSaveConfig);
+        mainHandler.postDelayed(debouncedSaveConfig, CONFIG_SAVE_DEBOUNCE_MS);
+    }
+
+    private void flushPendingConfigSave() {
+        mainHandler.removeCallbacks(debouncedSaveConfig);
+        HudNavConfig cfg = pendingSaveConfig;
+        if (cfg != null) {
+            pendingSaveConfig = null;
+            HudNavConfig.save(appCtx, cfg);
+        }
+    }
+
     private void startListening() {
         final long gen;
         synchronized (LOCK) {
@@ -131,6 +160,7 @@ public final class HudNavServer implements ScreenState.Listener {
             w = activeWindow;
             activeWindow = null;
         }
+        flushPendingConfigSave();
         releaseDayNightTelemetry();
         closeQuietly(cs);
         closeQuietly(ss);
@@ -180,11 +210,17 @@ public final class HudNavServer implements ScreenState.Listener {
 
     private void handleClientReplaced(Socket client, long gen) {
         Socket prev;
+        HudNavWindow prevWindow;
         synchronized (LOCK) {
             prev = activeClient;
             activeClient = client;
+            prevWindow = activeWindow;
+            activeWindow = null;
         }
         closeQuietly(prev);
+        if (prevWindow != null) {
+            prevWindow.detachSync(1_000L);
+        }
         Thread t = new Thread(() -> serveClient(client, gen), "hud-nav-client");
         t.setDaemon(true);
         t.start();
@@ -195,7 +231,7 @@ public final class HudNavServer implements ScreenState.Listener {
         final Object outLock = new Object();
         try {
             socket.setTcpNoDelay(true);
-            socket.setSoTimeout(15_000);
+            socket.setSoTimeout(CLIENT_SO_TIMEOUT_MS);
             DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 64 * 1024));
             final java.io.DataOutputStream out = new java.io.DataOutputStream(
                     new java.io.BufferedOutputStream(socket.getOutputStream(), 4096));
@@ -234,6 +270,16 @@ public final class HudNavServer implements ScreenState.Listener {
                 return;
             }
 
+            // Synchronously detach any lingering previous window on main thread BEFORE attaching a new one.
+            HudNavWindow stale;
+            synchronized (LOCK) {
+                stale = activeWindow;
+                activeWindow = null;
+            }
+            if (stale != null) {
+                stale.detachSync(1_000L);
+            }
+
             // CRITICAL: ViewGroup / TextureView MUST be constructed on the Android main thread.
             window = createWindowOnMain(hudDisplay, sendStatus);
             if (window == null) {
@@ -244,29 +290,32 @@ public final class HudNavServer implements ScreenState.Listener {
             window.updateConfig(persistedCfg);
             window.setNight(nightMode);
             window.setSideViewActive(sideViewActive);
-            window.attach();
 
             synchronized (LOCK) {
                 if (!listening || gen != generation || activeClient != socket) {
                     window.detach();
+                    window = null;
                     return;
                 }
-                HudNavWindow old = activeWindow;
                 activeWindow = window;
-                if (old != null && old != window) {
-                    old.detach();
-                }
             }
+            window.attach();
             acquireDayNightTelemetry();
             BlackBox.note("HUD AR导航：OpenZeekr 本地 Wi-Fi 流已认证连接");
             sendStatus.onStatus("auth ok -> attaching Display " + hudDisplay.getDisplayId());
 
-            while (listening && gen == generation && !socket.isClosed()) {
+            boolean stoppedCleanly = false;
+            while (!stoppedCleanly && listening && gen == generation && !socket.isClosed()) {
                 HudNavProtocol.Packet pkt = HudNavProtocol.readPacket(in);
                 switch (pkt.type) {
+                    case HudNavProtocol.TYPE_STOP: {
+                        AppLog.i(TAG, "OpenZeekr HUD stream received TYPE_STOP -> detaching immediately");
+                        stoppedCleanly = true;
+                        break;
+                    }
                     case HudNavProtocol.TYPE_CONFIG: {
                         HudNavConfig cfg = HudNavConfig.fromJson(pkt.payloadUtf8());
-                        HudNavConfig.save(appCtx, cfg);
+                        scheduleConfigSave(cfg);
                         window.updateConfig(cfg);
                         break;
                     }
@@ -307,6 +356,7 @@ public final class HudNavServer implements ScreenState.Listener {
         } catch (Throwable t) {
             AppLog.w(TAG, "OpenZeekr HUD client error", t);
         } finally {
+            flushPendingConfigSave();
             closeQuietly(socket);
             boolean shouldReleaseTel = false;
             synchronized (LOCK) {

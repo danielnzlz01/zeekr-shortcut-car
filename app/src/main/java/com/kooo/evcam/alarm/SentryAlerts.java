@@ -218,6 +218,8 @@ public final class SentryAlerts implements Telemetry.Listener {
         /** 亮起的那一刻（系统时间）：正文里写它。 */
         private final long atMs;
         private boolean photoDone;
+        /** True when dark surround recording was inactive so no photo could be captured. */
+        private boolean darkRecordingInactive;
         /** 环视那一张存在哪；没拍到是 null。 */
         private File surround;
         private final Runnable photoTimeout = () -> {
@@ -264,7 +266,8 @@ public final class SentryAlerts implements Telemetry.Listener {
             SentryDeterrence.onConfirmedTrigger(app, trigger);
             if (!AlertStore.of(app).picture() || !canTakePhoto) {
                 if (!canTakePhoto) {
-                    BlackBox.note("哨兵提醒：熄屏持续录制未在录，仅发文字提醒（不开相机）");
+                    darkRecordingInactive = true;
+                    BlackBox.note("哨兵提醒：熄屏持续录制未在录 (recordingInDark=false)，仅发文字提醒（不开相机）");
                 }
                 photoDone = true;
                 send();
@@ -329,6 +332,9 @@ public final class SentryAlerts implements Telemetry.Listener {
             String alertTags = isAlarm
                     ? com.kooo.evcam.alarm.ntfy.NtfyRequest.TAGS_ALARM
                     : com.kooo.evcam.alarm.ntfy.NtfyRequest.TAGS_ALERT;
+            String textOnlyTags = darkRecordingInactive
+                    ? alertTags + ",no_photo,dark_rec_off"
+                    : alertTags + ",no_photo";
             int priority = isAlarm
                     ? com.kooo.evcam.alarm.ntfy.NtfyRequest.PRIORITY_MAX
                     : com.kooo.evcam.alarm.ntfy.NtfyRequest.PRIORITY;
@@ -349,7 +355,7 @@ public final class SentryAlerts implements Telemetry.Listener {
                     // 做不成图的原因 picture 自己记进黑匣子
                     byte[] jpeg = photo == null ? null : picture(photo, straighten, fov, projection, dvrWatermark);
                     if (jpeg == null) {
-                        result = channel.sendText(title, body, alertTags, priority);
+                        result = channel.sendText(title, body, textOnlyTags, priority);
                     } else {
                         result = channel.sendPhoto(title, body, jpeg, alertTags, photoName, priority);
                         if (result.ok) {

@@ -123,4 +123,31 @@ public class OfflineAutoSentryTest {
         assertEquals("Work", parsed.get(1).name);
         assertEquals(50, parsed.get(1).radiusM);
     }
+
+    @Test
+    public void preArmsStandbyBeforeDarkReleaseWhenUnloadingOutsideTrustedZones() {
+        OfflineAutoSentry.Input trunkOpenOutside = new OfflineAutoSentry.Input(
+                0f, "P", true, false, 0,
+                37.7850, -122.4194, 10f, 1_000L, null, null, null);
+        // Too early (< 10 s dark) -> wait
+        assertEquals(false, OfflineAutoSentry.shouldPreArmStandbyBeforeDarkRelease(
+                trunkOpenOutside, true, Collections.singletonList(HOME), 3_000L));
+        // At 12 s dark (before CameraKeeper 30 s HOLD_MS) -> pre-arm Standby (1)!
+        assertTrue(OfflineAutoSentry.shouldPreArmStandbyBeforeDarkRelease(
+                trunkOpenOutside, true, Collections.singletonList(HOME), 12_000L));
+
+        // Inside Trusted Zone -> NEVER pre-arm!
+        OfflineAutoSentry.Input trunkOpenHome = new OfflineAutoSentry.Input(
+                0f, "P", true, false, 0,
+                37.7750, -122.4194, 10f, 1_000L, null, null, null);
+        assertEquals(false, OfflineAutoSentry.shouldPreArmStandbyBeforeDarkRelease(
+                trunkOpenHome, true, Collections.singletonList(HOME), 12_000L));
+
+        // Front seat still occupied -> NEVER pre-arm!
+        OfflineAutoSentry.Input seatOccupied = new OfflineAutoSentry.Input(
+                0f, "P", true, true, 0,
+                37.7850, -122.4194, 10f, 1_000L, null, null, null);
+        assertEquals(false, OfflineAutoSentry.shouldPreArmStandbyBeforeDarkRelease(
+                seatOccupied, true, Collections.singletonList(HOME), 12_000L));
+    }
 }
