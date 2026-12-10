@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.24-alpha] - 2026-12-09
+
+- Wider Windshield AR-HUD Zoom-Out & Panoramic Stream Support (`HudNavConfig` / `HudNavWindow`): expanded `mapZoomPct` down to `60%` (up to `220%`), anchored `100%` to full uncropped map visibility via `computeViewportProjection` (tightly sizing and feathering `TextureView` to rendered bounds so zooming out leaves clean transparent glass with zero edge streaking), and added automatic letterbox trimming (`1280x480` active strip) for widescreen `1280x720` cluster streams.
+
 ## [4.25.5.23-alpha] - 2026-12-09
 
 - Unstretched Panoramic Windshield AR-HUD & Instant First Frame (`HudNavConfig` / `HudNavWindow`): replaced independent axis scaling with exact 1:1 uniform pixel-aspect projection (`computeUniformCropRect`) so expanding Projection width or height widens the Waze map without stretching, added uniform `mapZoomPct` (100–180%) and working vertical pan (`cropFocusYPct`) on the clean `800x480` cluster stream, cached early IDR keyframes to replay immediately when Display 3's surface becomes ready (plus `postInvalidate()` on layout), and removed unused HUD telemetry pill overlays.
