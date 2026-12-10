@@ -80,38 +80,51 @@ public class HudNavTest {
     }
 
     @Test
-    public void uniformCropPreservesExactOneToOneAspectAndPansClusterVertically() {
-        // Wide panoramic HUD viewport (1080x340, 3.18:1) displaying 800x480 (1.67:1) Waze cluster feed:
-        // must keep exact 1:1 pixel aspect ratio (zero stretch) and allow vertical panning via cropFocusYPct.
+    public void uniformCropPreservesExactOneToOneAspectAndSupportsZoomOutAndWidescreen() {
+        int panelW = 1080;
+        int panelH = 340;
+
+        // 1. Zoom 100% shows 100% of uncropped 800x480 at exact 1:1 ratio (567x340 centered inside 1080x340).
+        HudNavConfig fit100 = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, 50, 75, 70, 100, 68, 85, 60, 55, 14, true, false, false, false, false);
+        HudNavConfig.ViewportProjection p100 = fit100.computeViewportProjection(true, 800, 480, panelW, panelH);
+        assertEquals(1.0f, p100.sourceCrop.width(), 0.01f);
+        assertEquals(1.0f, p100.sourceCrop.height(), 0.01f);
+        assertEquals(800f / 480f, (float) p100.drawWidth / (float) p100.drawHeight, 0.02f);
+
+        // 2. Zoom 70% zooms out cleanly smaller than panel (zero crop, exact 1:1 ratio).
+        HudNavConfig out70 = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, 50, 75, 70, 70, 68, 85, 60, 55, 14, true, false, false, false, false);
+        HudNavConfig.ViewportProjection p70 = out70.computeViewportProjection(true, 800, 480, panelW, panelH);
+        assertTrue("Expected zoomed-out drawWidth < fit drawWidth", p70.drawWidth < p100.drawWidth);
+        assertEquals(800f / 480f, (float) p70.drawWidth / (float) p70.drawHeight, 0.02f);
+
+        // 3. Zoom 200% expands to fill full panoramic width (1080x340) at exact 1:1 ratio & pans vertically!
         HudNavConfig topFocus = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 50, 75, 70, 100, 15, 85, 60, 55, 14, true, false, false, false, false);
+                50, 50, 75, 70, 200, 15, 85, 60, 55, 14, true, false, false, false, false);
         HudNavConfig bottomFocus = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 50, 75, 70, 100, 85, 85, 60, 55, 14, true, false, false, false, false);
+                50, 50, 75, 70, 200, 85, 85, 60, 55, 14, true, false, false, false, false);
+        HudNavConfig.ViewportProjection pTop = topFocus.computeViewportProjection(true, 800, 480, panelW, panelH);
+        HudNavConfig.ViewportProjection pBot = bottomFocus.computeViewportProjection(true, 800, 480, panelW, panelH);
+        assertEquals(panelW, pTop.drawWidth);
+        assertEquals(panelH, pTop.drawHeight);
+        float mappedAspect = (pTop.sourceCrop.width() * 800f) / (pTop.sourceCrop.height() * 480f);
+        assertEquals((float) panelW / (float) panelH, mappedAspect, 0.02f);
+        assertTrue("Expected vertical pan when cropFocusYPct increases", pBot.sourceCrop.top > pTop.sourceCrop.top + 0.15f);
 
-        int viewW = 1080;
-        int viewH = 340;
-        HudNavConfig.CropRectF cTop = topFocus.computeUniformCropRect(true, 800, 480, viewW, viewH);
-        HudNavConfig.CropRectF cBot = bottomFocus.computeUniformCropRect(true, 800, 480, viewW, viewH);
-
-        // Source pixels mapped into viewW x viewH must have exact same aspect ratio as viewW/viewH.
-        float mappedAspect = (cTop.width() * 800f) / (cTop.height() * 480f);
-        assertEquals((float) viewW / (float) viewH, mappedAspect, 0.01f);
-        assertEquals(1.0f, cTop.width(), 0.001f);
-        assertTrue("Expected vertical pan when cropFocusYPct increases", cBot.top > cTop.top + 0.15f);
-
-        // Zooming to 140% must shrink visible source region uniformly while preserving 1:1 pixel aspect.
-        HudNavConfig zoomed = new HudNavConfig(
-                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
-                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 50, 54, 76, 140, 68, 85, 60, 55, 14, true, false, false, false, false);
-        HudNavConfig.CropRectF cZoom = zoomed.computeUniformCropRect(true, 800, 480, 778, 365);
-        float zoomAspect = (cZoom.width() * 800f) / (cZoom.height() * 480f);
-        assertEquals(778f / 365f, zoomAspect, 0.01f);
-        assertTrue("Expected zoomed width < 0.75, got " + cZoom.width(), cZoom.width() < 0.75f);
+        // 4. Widescreen 1280x720 cluster stream (height_margin=240) trims top/bottom 120px to 1280x480 (2.67:1)!
+        HudNavConfig.ViewportProjection pWide = fit100.computeViewportProjection(true, 1280, 720, panelW, panelH);
+        assertTrue("Expected top >= 0.16, got " + pWide.sourceCrop.top, pWide.sourceCrop.top >= 0.16f);
+        assertTrue("Expected bottom <= 0.84, got " + pWide.sourceCrop.bottom, pWide.sourceCrop.bottom <= 0.84f);
+        assertEquals(1280f / 480f, (float) pWide.drawWidth / (float) pWide.drawHeight, 0.03f);
     }
 
     @Test

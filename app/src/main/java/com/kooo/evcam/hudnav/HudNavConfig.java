@@ -236,7 +236,7 @@ public final class HudNavConfig {
         this.posYPct = clampInt(posYPct, 0, 100);
         this.widthPct = clampInt(widthPct, 20, 95);
         this.heightPct = clampInt(heightPct, 30, 98);
-        this.mapZoomPct = clampInt(mapZoomPct, 100, 180);
+        this.mapZoomPct = clampInt(mapZoomPct, 60, 220);
         this.cropFocusYPct = clampInt(cropFocusYPct, 0, 100);
         this.opacityPct = clampInt(opacityPct, 30, 100);
         this.nightBrightnessPct = clampInt(nightBrightnessPct, 20, 100);
@@ -395,17 +395,81 @@ public final class HudNavConfig {
         return new CropRectF(left, top, right, bottom);
     }
 
+    /** Exact rendered bounds inside the HUD panel plus 1:1 source crop rectangle. */
+    public static final class ViewportProjection {
+        public final int drawLeft;
+        public final int drawTop;
+        public final int drawWidth;
+        public final int drawHeight;
+        public final CropRectF sourceCrop;
+
+        public ViewportProjection(int drawLeft, int drawTop, int drawWidth, int drawHeight, CropRectF sourceCrop) {
+            this.drawLeft = drawLeft;
+            this.drawTop = drawTop;
+            this.drawWidth = drawWidth;
+            this.drawHeight = drawHeight;
+            this.sourceCrop = sourceCrop;
+        }
+    }
+
     /**
-     * Exact 1:1 aspect-preserving normalized crop rect for rendering a {@code srcWidth x srcHeight}
-     * H.264 video stream (e.g. {@code 800x480} clean Waze cluster stream or {@code 1920x1080} main
-     * fallback) into a {@code viewWidth x viewHeight} HUD panel with zero horizontal or vertical
-     * stretching.
+     * Exact 1:1 aspect-preserving viewport projection supporting zoom-out ({@code 60..99%}),
+     * full uncropped fit ({@code 100%}), and panoramic zoom-in ({@code 101..220%}).
      *
-     * <p>Expanding {@link #widthPct} or {@link #heightPct} widens/expands the viewport uniformly
-     * instead of distorting the map. {@link #mapZoomPct} (100..180%) zooms in uniformly, and
-     * {@link #cropFocusYPct} (0..100%) smoothly pans vertically whenever the viewport or zoom crops
-     * vertically (on both cluster {@code 800x480} and main streams).</p>
+     * <p>When receiving a widescreen {@code 1280x720} cluster stream with Android Auto
+     * {@code height_margin = 240} ({@code 120px} top + {@code 120px} bottom), automatically trims
+     * the letterbox bands to the active {@code 1280x480} ({@code 2.67:1}) panoramic Waze strip.</p>
      */
+    public ViewportProjection computeViewportProjection(
+            boolean fromCluster,
+            int srcWidth,
+            int srcHeight,
+            int panelWidth,
+            int panelHeight
+    ) {
+        CropRectF base;
+        if (fromCluster) {
+            if (srcWidth == 1280 && srcHeight == 720) {
+                // Trim 120px top + 120px bottom AA height_margin=240 letterbox -> true 1280x480 (2.67:1).
+                base = new CropRectF(0f, 120f / 720f, 1f, 600f / 720f);
+            } else {
+                base = new CropRectF(0f, 0f, 1f, 1f);
+            }
+        } else {
+            base = computeMainSafeBounds();
+        }
+        int safePanelW = Math.max(1, panelWidth);
+        int safePanelH = Math.max(1, panelHeight);
+        if (srcWidth <= 0 || srcHeight <= 0) {
+            return new ViewportProjection(0, 0, safePanelW, safePanelH, base);
+        }
+
+        float activeW = base.width() * srcWidth;
+        float activeH = base.height() * srcHeight;
+        // Anchor 100% zoom at contain-fit so 100% shows 100% of Waze's rendered side streets and
+        // height with zero cropping; <100% zooms out cleanly; >100% expands uniformly to fill wide strips.
+        float containScale = Math.min(safePanelW / activeW, safePanelH / activeH);
+        float zoom = Math.max(0.60f, Math.min(2.20f, mapZoomPct / 100f));
+        float scale = containScale * zoom;
+
+        float virtW = activeW * scale;
+        float virtH = activeH * scale;
+        int drawW = Math.min(safePanelW, Math.max(1, Math.round(virtW)));
+        int drawH = Math.min(safePanelH, Math.max(1, Math.round(virtH)));
+        int drawLeft = Math.max(0, (safePanelW - drawW) / 2);
+        int drawTop = Math.max(0, (safePanelH - drawH) / 2);
+
+        float visW = Math.min(base.width(), Math.max(0.05f, (drawW / scale) / srcWidth));
+        float visH = Math.min(base.height(), Math.max(0.05f, (drawH / scale) / srcHeight));
+
+        float slackX = Math.max(0f, base.width() - visW);
+        float slackY = Math.max(0f, base.height() - visH);
+        float left = base.left + slackX * 0.5f;
+        float top = base.top + slackY * (cropFocusYPct / 100f);
+        return new ViewportProjection(drawLeft, drawTop, drawW, drawH, new CropRectF(left, top, left + visW, top + visH));
+    }
+
+    /** Delegates to {@link #computeViewportProjection} for exact 1:1 source crop math. */
     public CropRectF computeUniformCropRect(
             boolean fromCluster,
             int srcWidth,
@@ -413,37 +477,7 @@ public final class HudNavConfig {
             int viewWidth,
             int viewHeight
     ) {
-        CropRectF base = fromCluster
-                ? new CropRectF(0f, 0f, 1f, 1f)
-                : computeMainSafeBounds();
-        if (srcWidth <= 0 || srcHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) {
-            return base;
-        }
-        float srcAspect = (float) srcWidth / (float) srcHeight;
-        float cropAspect = (base.width() * srcWidth) / (base.height() * srcHeight);
-        float viewAspect = (float) viewWidth / (float) viewHeight;
-        float zoom = Math.max(1f, mapZoomPct / 100f);
-
-        float visW;
-        float visH;
-        if (viewAspect >= cropAspect) {
-            // Panoramic viewport wider than source crop: match full base width (divided by zoom)
-            // and derive exact 1:1 height so circles & streets stay undistorted.
-            visW = base.width() / zoom;
-            visH = visW * srcAspect / viewAspect;
-        } else {
-            // Narrower/taller viewport: match full base height (divided by zoom) and derive 1:1 width.
-            visH = base.height() / zoom;
-            visW = visH * viewAspect / srcAspect;
-        }
-        visW = Math.min(base.width(), Math.max(0.05f, visW));
-        visH = Math.min(base.height(), Math.max(0.05f, visH));
-
-        float slackX = Math.max(0f, base.width() - visW);
-        float slackY = Math.max(0f, base.height() - visH);
-        float left = base.left + slackX * 0.5f;
-        float top = base.top + slackY * (cropFocusYPct / 100f);
-        return new CropRectF(left, top, left + visW, top + visH);
+        return computeViewportProjection(fromCluster, srcWidth, srcHeight, viewWidth, viewHeight).sourceCrop;
     }
 
     /** Safe uncropped map bounds inside Android Auto main screen (trims AA rail & right card). */

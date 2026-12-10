@@ -612,14 +612,26 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         }
     }
 
+    private boolean isClusterVideoSource() {
+        return telemetry.isFromCluster()
+                || (cachedWidth <= 960 && cachedHeight <= 600)
+                || (cachedWidth == 1280 && cachedHeight == 720);
+    }
+
+    private HudNavConfig.ViewportProjection computeCurrentProjection(int hudW, int hudH) {
+        HudNavConfig.HudRect panel = config.computeHudRect(hudW, hudH);
+        return config.computeViewportProjection(
+                isClusterVideoSource(), cachedWidth, cachedHeight, panel.width, panel.height);
+    }
+
     private void applyCropTransform() {
         int tw = textureView.getWidth();
         int th = textureView.getHeight();
         if (tw <= 0 || th <= 0) return;
-        boolean fromCluster = telemetry.isFromCluster()
-                || (cachedWidth <= 960 && cachedHeight <= 600);
-        HudNavConfig.CropRectF crop = config.computeUniformCropRect(
-                fromCluster, cachedWidth, cachedHeight, tw, th);
+        int hudW = getWidth() > 0 ? getWidth() : 1440;
+        int hudH = getHeight() > 0 ? getHeight() : 480;
+        HudNavConfig.ViewportProjection proj = computeCurrentProjection(hudW, hudH);
+        HudNavConfig.CropRectF crop = proj.sourceCrop;
         float sx = 1f / crop.width();
         float sy = 1f / crop.height();
         cropMatrix.reset();
@@ -631,10 +643,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         super.onMeasure(widthSpec, heightSpec);
-        HudNavConfig.HudRect rect = config.computeHudRect(getMeasuredWidth(), getMeasuredHeight());
+        HudNavConfig.ViewportProjection proj = computeCurrentProjection(getMeasuredWidth(), getMeasuredHeight());
         textureView.measure(
-                MeasureSpec.makeMeasureSpec(Math.max(1, rect.width), MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(Math.max(1, rect.height), MeasureSpec.EXACTLY)
+                MeasureSpec.makeMeasureSpec(Math.max(1, proj.drawWidth), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(Math.max(1, proj.drawHeight), MeasureSpec.EXACTLY)
         );
     }
 
@@ -672,12 +684,14 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private void drawMapPanel(Canvas canvas, HudNavConfig.HudRect rect) {
-        int w = rect.width;
-        int h = rect.height;
+        HudNavConfig.ViewportProjection proj = config.computeViewportProjection(
+                isClusterVideoSource(), cachedWidth, cachedHeight, rect.width, rect.height);
+        int w = proj.drawWidth;
+        int h = proj.drawHeight;
         if (w <= 0 || h <= 0) return;
 
         int outer = canvas.save();
-        canvas.translate(rect.left, rect.top);
+        canvas.translate(rect.left + proj.drawLeft, rect.top + proj.drawTop);
         canvas.clipRect(0, 0, w, h);
         // Never draw an opaque Color.BLACK rectangle: keep pure transparent alpha (0x00000000)
         // so there is zero dark/gray box on the AR-HUD backlight in garages or night driving.
