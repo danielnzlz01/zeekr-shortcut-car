@@ -661,6 +661,28 @@ public class SnapshotCommandsTest {
                 true, false, pushedAt + 40_000L, pushedAt, pushedAt + 60_000L));
     }
 
+    @Test
+    public void wakeReconnectAndParkSnapRetryGatesBehaveDeterministically() {
+        long t0 = 200_000L;
+        // Dead thread -> refresh() starts a new one directly, no force-stop needed
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldForceReconnectOnWake(false, false, 0L, t0));
+        // Alive thread stuck in backoff sleep -> always force reconnect on wake
+        assertTrue(SnapshotCommands.shouldForceReconnectOnWake(true, true, t0 - 1_000L, t0));
+        // Alive thread with no recorded activity yet -> force reconnect
+        assertTrue(SnapshotCommands.shouldForceReconnectOnWake(true, false, 0L, t0));
+        // Alive thread with recent keepalive/message (< 15s) -> keep healthy stream untouched
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldForceReconnectOnWake(true, false, t0 - 14_999L, t0));
+        // Alive thread quiet >= 15s (potentially half-open after sleep) -> force reconnect
+        assertTrue(SnapshotCommands.shouldForceReconnectOnWake(true, false, t0 - 15_000L, t0));
+
+        // park_snap single retry gate
+        assertTrue(SnapshotCommands.shouldRetryParkSnap(false, true, true, false));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryParkSnap(true, true, true, false));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryParkSnap(false, false, true, false));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryParkSnap(false, true, false, false));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryParkSnap(false, true, true, true));
+    }
+
     private static byte[] buildMinimalValidWav(int samples) {
         int dataBytes = samples * 2;
         java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);

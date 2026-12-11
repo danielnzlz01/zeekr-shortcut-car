@@ -42,6 +42,8 @@ public class KeepAliveWorker extends Worker {
         AppLog.d(TAG, "应用进程保持活跃");
         // 睡醒后一秒内必跑到这里（平台笔记 §3.6）：按开机自启动的规矩恢复核心程序（规格 §2.5）
         com.kooo.evcam.recovery.Recovery.restore(getApplicationContext(), "keep-alive-task");
+        // Fork: also reconcile ScreenState/Telemetry and nudge ntfy command stream for non-BT drives
+        com.kooo.evcam.alarm.SnapshotCommands.wakeFromKeepAlive(getApplicationContext());
         return Result.success();
     }
 }
