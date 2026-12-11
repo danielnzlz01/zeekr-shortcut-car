@@ -59,7 +59,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     private static final String TAG = "HudNavWindow";
     private static final String MIME_AVC = "video/avc";
-    static final long VIDEO_SILENCE_MS = 4_000L;
+    static final long VIDEO_SILENCE_MS = 6_000L;
 
     /** Single active Display 3 Presentation invariant (touched strictly on main thread). */
     private static Presentation activeDisplay3Presentation;
@@ -87,6 +87,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private boolean night;
     private boolean sideViewActive;
     private boolean hasVideoFrames;
+    private boolean hasTelemetry;
     private volatile boolean released;
 
     private HudNavConfig config = HudNavConfig.defaults();
@@ -234,10 +235,17 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         if (tel == null) return;
         mainHandler.post(() -> {
             if (released) return;
-            boolean srcChanged = this.telemetry.isFromCluster() != tel.isFromCluster();
+            boolean prevCluster = isClusterVideoSource();
             boolean navChanged = this.telemetry.navActive != tel.navActive;
             this.telemetry = tel;
-            if (srcChanged) {
+            this.hasTelemetry = true;
+            // Live telemetry heartbeats confirm AA projection is still alive even when Waze's
+            // VFR encoder sends zero delta frames while parked or stopped at a red light.
+            if (hasVideoFrames) {
+                armVideoSilenceWatchdogOnMain();
+            }
+            if (prevCluster != isClusterVideoSource()) {
+                requestLayout();
                 applyCropTransform();
             }
             if (navChanged || !hasVideoFrames) {
@@ -313,7 +321,11 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             cachedCodecConfig = copy;
             if (dimChanged) {
                 cachedKeyframeAu = null;
-                mainHandler.post(this::applyCropTransform);
+                mainHandler.post(() -> {
+                    if (released) return;
+                    requestLayout();
+                    applyCropTransform();
+                });
             }
             emitStatus("video config rx " + w + "x" + h + " (" + copy.length + "B)");
             if (decoderSurface != null && decoderSurface.isValid()) {
@@ -750,8 +762,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private boolean isClusterVideoSource() {
-        return telemetry.isFromCluster()
-                || (cachedWidth <= 960 && cachedHeight <= 600)
+        if (hasTelemetry) {
+            return telemetry.isFromCluster();
+        }
+        return (cachedWidth <= 960 && cachedHeight <= 600)
                 || (cachedWidth == 1280 && cachedHeight == 720);
     }
 
