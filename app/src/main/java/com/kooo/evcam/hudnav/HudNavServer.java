@@ -64,6 +64,7 @@ public final class HudNavServer implements ScreenState.Listener {
     private volatile ServerSocket serverSocket;
     private volatile Socket activeClient;
     private volatile HudNavWindow activeWindow;
+    private volatile HudNavWindow.StatusCallback activeStatusCallback;
     private volatile boolean sideViewActive;
     private volatile boolean nightMode;
     private volatile boolean telemetryAcquired;
@@ -74,6 +75,20 @@ public final class HudNavServer implements ScreenState.Listener {
 
     private HudNavServer(Context appCtx) {
         this.appCtx = appCtx.getApplicationContext();
+    }
+
+    /**
+     * Pushes a lightweight status line (e.g. {@code auto_sentry=standby}) over the currently
+     * authenticated OpenZeekr HUD TCP link if one is open; no-op when disconnected.
+     */
+    public static void pushStatus(String msg) {
+        if (msg == null || msg.isEmpty()) return;
+        HudNavServer srv = instance;
+        if (srv == null) return;
+        HudNavWindow.StatusCallback cb = srv.activeStatusCallback;
+        if (cb != null) {
+            cb.onStatus(msg);
+        }
     }
 
     private void flushPendingConfigSaveOnMain() {
@@ -298,6 +313,7 @@ public final class HudNavServer implements ScreenState.Listener {
                     return;
                 }
                 activeWindow = window;
+                activeStatusCallback = sendStatus;
             }
             window.attach();
             acquireDayNightTelemetry();
@@ -362,6 +378,7 @@ public final class HudNavServer implements ScreenState.Listener {
             synchronized (LOCK) {
                 if (activeClient == socket) {
                     activeClient = null;
+                    activeStatusCallback = null;
                 }
                 if (window != null && activeWindow == window) {
                     activeWindow = null;

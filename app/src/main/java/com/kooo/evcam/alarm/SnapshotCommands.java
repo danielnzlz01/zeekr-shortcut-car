@@ -917,6 +917,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
         Integer sentry = readSentryModeLive(r, access);
         if (sentry != null) o.addProperty("sentry", sentry);
+        if (com.kooo.evcam.automation.OfflineAutoSentry.isManualOffForCurrentPark()) {
+            o.addProperty("autoSentryManualOff", true);
+        }
         String ign = ignitionLabel(r, access);
         if (ign != null && !ign.isEmpty()) {
             o.addProperty("ign", ign);
