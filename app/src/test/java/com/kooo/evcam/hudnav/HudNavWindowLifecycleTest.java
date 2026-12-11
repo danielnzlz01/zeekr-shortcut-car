@@ -38,7 +38,7 @@ public class HudNavWindowLifecycleTest {
     }
 
     @Test
-    public void videoSilenceWatchdogHidesOverlayAfterFourSeconds() {
+    public void videoSilenceWatchdogHidesOverlayAfterSixSecondsWithoutHeartbeats() {
         Context ctx = RuntimeEnvironment.getApplication();
         DisplayManager dm = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
         Display display = dm.getDisplay(Display.DEFAULT_DISPLAY);
@@ -47,12 +47,14 @@ public class HudNavWindowLifecycleTest {
         w.triggerVideoFrameReceivedForTest();
         assertTrue(w.hasVideoFramesForTest());
 
-        // Still visible at 3.5 s
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(3_500, TimeUnit.MILLISECONDS);
+        // Telemetry heartbeats keep parked VFR maps alive past 6s
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(4_000, TimeUnit.MILLISECONDS);
+        w.updateTelemetry(HudNavTelemetry.empty());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(4_000, TimeUnit.MILLISECONDS);
         assertTrue(w.hasVideoFramesForTest());
 
-        // Silence watchdog triggers at 4.0 s -> clears hasVideoFrames so frozen frame cannot linger
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS);
+        // True silence (no frames AND no heartbeats) hides after 6.0 s so ghost maps never linger
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(2_200, TimeUnit.MILLISECONDS);
         assertFalse(w.hasVideoFramesForTest());
         w.detachSync(500);
     }

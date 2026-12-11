@@ -51,7 +51,7 @@ public final class HudNavServer implements ScreenState.Listener {
 
     private static final String TAG = "HudNavServer";
     private static final String TELEMETRY_USER = "hud-nav";
-    static final int CLIENT_SO_TIMEOUT_MS = 4_500;
+    static final int CLIENT_SO_TIMEOUT_MS = 6_000;
     private static final long CONFIG_SAVE_DEBOUNCE_MS = 500L;
 
     private static final Object LOCK = new Object();
