@@ -15,8 +15,10 @@ import android.os.SystemClock;
 import com.kooo.evcam.UserExit;
 import com.kooo.evcam.blackbox.BlackBox;
 import com.kooo.evcam.button.CarMoves;
+import com.kooo.evcam.hudnav.HudNavServer;
 import com.kooo.evcam.screen.ScreenState;
 import com.kooo.evcam.telemetry.Readings;
+import com.kooo.evcam.telemetry.Sentry;
 import com.kooo.evcam.telemetry.Signal;
 import com.kooo.evcam.telemetry.Telemetry;
 import com.kooo.evcam.telemetry.VehicleState;
@@ -26,17 +28,19 @@ import java.util.Locale;
 
 /**
  * Offline Car-Side Auto-Sentry running 100% locally on the head unit — works in zero-signal
- * underground parking garages even when neither phone nor car has mobile data:
+ * underground parking garages and for any driver:
  * <ol>
  *   <li>Syncs {@code autoSentry.enabled} and {@code autoSentry.trustedZones} from OpenZeekr via {@code car_cfg}.</li>
- *   <li>While driving/awake, caches the last valid head-unit GPS fix (≤ 100 m accuracy) so entering an
- *       underground garage preserves the building entrance coordinates for up to 15 minutes.</li>
- *   <li>When the driver exits and the center screen turns off ({@link ScreenState.Listener#onScreenOff}),
- *       checks after +3 s (with retries at +12 s and +25 s for walk-away lock / trunk closing) that the
- *       car is parked in {@code P}, all doors/trunk/frunk are closed, no front seats are occupied, and
- *       the car is outside all Trusted Areas, then calls {@link CarMoves#sentryOnIfLocked()} over ECARX.</li>
- *   <li>Cancelled immediately if {@link #onScreenOn} fires (driver returns), and never re-arms twice
- *       within the same dark session.</li>
+ *   <li>While driving/awake, continuously caches valid head-unit GPS fixes (≤ 100 m accuracy) so
+ *       underground garages retain the building entrance coordinates for up to 60 minutes.</li>
+ *   <li>The instant the gear transitions from any non-Park gear ({@code D/R/N/...}) to {@code P}
+ *       outside all Trusted Areas, enables Sentry Mode Standby ({@code VSTD = 1}) immediately via
+ *       {@link CarMoves#sentryOnIfLocked()} and pushes {@code auto_sentry=standby} over the active
+ *       HUD link so OpenZeekr caches the pre-armed state before Bluetooth disconnects.</li>
+ *   <li>Zeekr's native BCM keeps Standby quiet while seated/unloading, arms {@code 1 -> 2} when
+ *       the car locks, and resets {@code 1 -> 0} on the next drive. If the driver manually turns
+ *       Sentry OFF on the screen while in {@code P}, records {@code manualOffThisPark} so neither
+ *       car nor phone Layer-2 re-arms it behind the driver's back.</li>
  * </ol>
  */
 public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.Listener {
@@ -45,18 +49,16 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
     static final long MAX_LIVE_GPS_AGE_MS = 60_000L;
     /** 60-minute entrance GPS window so circling a full multi-level underground garage stays valid. */
     static final long MAX_CACHED_GPS_AGE_MS = 60 * 60_000L;
+    /** Single retry delay when instantaneous non-P -> P sees no GPS fix yet. */
+    static final long GPS_RETRY_DELAY_MS = 3_000L;
     private static final long GPS_PERSIST_MIN_INTERVAL_MS = 15_000L;
-    /** Retry ladder up to 15 min while dark & waiting for trunk/frunk/door unloading to finish. */
-    static final long[] CHECK_DELAYS_MS = {
-            3_000L, 12_000L, 25_000L, 45_000L,
-            90_000L, 180_000L, 300_000L, 480_000L, 660_000L, 900_000L
-    };
-    private static final long EDGE_RECHECK_DELAY_MS = 3_000L;
+    /** Grace period after writing VSTD=1 before reading VSTD=0 counts as an explicit manual OFF. */
+    static final long MANUAL_OFF_GRACE_MS = 2_500L;
 
     public enum Action {
         DISABLED,
         ALREADY_ARMED,
-        WAIT_SETTLE,
+        NOT_PARKED,
         SKIP_TRUSTED_ZONE,
         SKIP_NO_GPS,
         ARM_NOW
@@ -74,10 +76,7 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
 
     /** Pure input snapshot for unit-testable Offline Auto-Sentry decisions. */
     public static final class Input {
-        public final float speedKmh;
         public final String gear;
-        public final boolean anyDoorOrLidOpen;
-        public final boolean frontSeatOccupied;
         public final Integer sentryCode;
         public final Double liveLat;
         public final Double liveLon;
@@ -87,14 +86,10 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
         public final Double cachedLon;
         public final Long cachedAgeMs;
 
-        public Input(float speedKmh, String gear, boolean anyDoorOrLidOpen, boolean frontSeatOccupied,
-                     Integer sentryCode,
+        public Input(String gear, Integer sentryCode,
                      Double liveLat, Double liveLon, Float liveAccuracyM, Long liveAgeMs,
                      Double cachedLat, Double cachedLon, Long cachedAgeMs) {
-            this.speedKmh = speedKmh;
             this.gear = gear == null ? "" : gear;
-            this.anyDoorOrLidOpen = anyDoorOrLidOpen;
-            this.frontSeatOccupied = frontSeatOccupied;
             this.sentryCode = sentryCode;
             this.liveLat = liveLat;
             this.liveLon = liveLon;
@@ -106,50 +101,43 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
         }
     }
 
+    /** Pure transition detector: fires strictly on any non-P gear (D/R/N/...) -> P. */
+    public static boolean isDriveToParkTransition(String prevGear, String currentGear) {
+        if (prevGear == null || currentGear == null) return false;
+        String prev = prevGear.trim();
+        String cur = currentGear.trim();
+        if (prev.isEmpty() || cur.isEmpty()) return false;
+        return !"P".equalsIgnoreCase(prev) && "P".equalsIgnoreCase(cur);
+    }
+
     /** Pure decision function (unit-tested in {@code OfflineAutoSentryTest}). */
     public static Decision decide(Input in, boolean enabled, List<CarConfigStore.TrustedZone> zones) {
         if (!enabled) {
             return new Decision(Action.DISABLED, "disabled");
         }
+        if (in == null || !"P".equalsIgnoreCase(in.gear.trim())) {
+            return new Decision(Action.NOT_PARKED, "gear=" + (in == null ? "" : in.gear));
+        }
         if (in.sentryCode != null && in.sentryCode >= 1 && in.sentryCode <= 4) {
             return new Decision(Action.ALREADY_ARMED, "sentry=" + in.sentryCode);
         }
-        boolean parked = "P".equalsIgnoreCase(in.gear) || (in.gear.isEmpty() && in.speedKmh < 1.0f);
-        if (!parked || in.speedKmh >= 1.0f) {
-            return new Decision(Action.WAIT_SETTLE, "not parked (gear=" + in.gear + ")");
-        }
-        if (in.anyDoorOrLidOpen) {
-            return new Decision(Action.WAIT_SETTLE, "door/trunk/frunk open");
-        }
-        if (in.frontSeatOccupied) {
-            return new Decision(Action.WAIT_SETTLE, "front seat occupied");
-        }
-        // Prefer fresh live head-unit GPS; fall back to cached pre-garage entrance GPS (<= 60 min)
         return evaluateZones(in, zones);
     }
 
-    /**
-     * Pure helper: when the driver stepped out ({@code !frontSeatOccupied}) outside all Trusted
-     * Areas and is still unloading the trunk/frunk/doors ({@code anyDoorOrLidOpen}) after
-     * {@code >= 10 s} in dark mode, pre-arming Sentry Standby ({@code 1}) BEFORE
-     * {@code ChannelRules.HOLD_MS} (30 s) keeps {@code CameraKeeper} dark surround recording alive
-     * continuously across 1–5 min trunk unloading (Zeekr BCM then arms {@code 1 -> 2} on lock).
-     */
-    static final long STANDBY_PREARM_MIN_DARK_MS = 10_000L;
-
-    public static boolean shouldPreArmStandbyBeforeDarkRelease(
-            Input in,
-            boolean enabled,
-            List<CarConfigStore.TrustedZone> zones,
-            long elapsedDarkMs
+    /** Pure helper: true when Sentry flipped back to OFF (0) after we armed Standby in P. */
+    public static boolean isManualOffObserved(
+            boolean armedThisPark,
+            String currentGear,
+            Integer sentryCode,
+            long elapsedSinceArmedMs
     ) {
-        if (!enabled || in == null) return false;
-        if (elapsedDarkMs < STANDBY_PREARM_MIN_DARK_MS) return false;
-        if (in.sentryCode != null && in.sentryCode >= 1 && in.sentryCode <= 4) return false;
-        boolean parked = "P".equalsIgnoreCase(in.gear) || (in.gear.isEmpty() && in.speedKmh < 1.0f);
-        if (!parked || in.speedKmh >= 1.0f) return false;
-        if (in.frontSeatOccupied || !in.anyDoorOrLidOpen) return false;
-        return evaluateZones(in, zones).action == Action.ARM_NOW;
+        if (!armedThisPark || currentGear == null || !"P".equalsIgnoreCase(currentGear.trim())) {
+            return false;
+        }
+        if (elapsedSinceArmedMs < MANUAL_OFF_GRACE_MS) {
+            return false;
+        }
+        return sentryCode != null && sentryCode == Sentry.OFF;
     }
 
     private static Decision evaluateZones(Input in, List<CarConfigStore.TrustedZone> zones) {
@@ -219,18 +207,19 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
         return inst;
     }
 
+    private static final String TELEMETRY_USER = "offline_auto_sentry";
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private Context app;
     private boolean installed;
+    private boolean gpsAcquired;
     private boolean listeningTelemetry;
-    private boolean handledThisDark;
-    private boolean awaitingSettle;
-    private boolean edgeRecheckQueued;
-    private boolean standbyPreArmedThisDark;
-    private int currentAttemptIdx;
-    private int darkSessionGen;
-    private long darkSinceElapsedMs;
+    private String lastGear = "";
+    private int parkTriggerGen;
     private long lastGpsSavedWallMs;
+    private volatile boolean armedThisPark;
+    private volatile long armedAtElapsedMs;
+    private volatile boolean manualOffThisPark;
 
     private OfflineAutoSentry() {
     }
@@ -257,14 +246,18 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
         });
     }
 
-    private static final String TELEMETRY_USER = "offline_auto_sentry";
-    private boolean gpsAcquired;
+    /** True when the driver explicitly turned Sentry OFF while in P after auto-standby armed it. */
+    public static boolean isManualOffForCurrentPark() {
+        OfflineAutoSentry inst = instance;
+        return inst != null && inst.manualOffThisPark;
+    }
 
-    /**
-     * Stay subscribed to {@link Telemetry} while awake (caching valid entrance GPS) AND while
-     * dark-but-unhandled (so closing a trunk/frunk/door after 5+ min of unloading fires an
-     * immediate re-check). Detaches immediately once handled or Android goes to sleep.
-     */
+    /** True when OfflineAutoSentry armed Standby (1) during the current Park session. */
+    public static boolean isStandbyArmedForCurrentPark() {
+        OfflineAutoSentry inst = instance;
+        return inst != null && inst.armedThisPark;
+    }
+
     private void reconcileTelemetryListener() {
         if (app == null) return;
         boolean enabled = CarConfigStore.of(app).offlineAutoSentryEnabled() && !UserExit.isExited(app);
@@ -277,13 +270,18 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
                 Telemetry.get().release(TELEMETRY_USER);
             }
         }
-        boolean want = enabled && (!ScreenState.dark() || (!handledThisDark && !ScreenState.androidOff()));
+        boolean want = enabled && !ScreenState.dark();
         if (want == listeningTelemetry) return;
         listeningTelemetry = want;
         if (want) {
             Telemetry.get().addListener(this);
-            if (!ScreenState.dark()) {
-                captureValidGpsIfAvailable();
+            captureValidGpsIfAvailable();
+            Readings r = Telemetry.get().readings();
+            if (r != null) {
+                String g = r.text(Signal.GEAR);
+                if (g != null && !g.trim().isEmpty()) {
+                    lastGear = g.trim();
+                }
             }
         } else {
             Telemetry.get().removeListener(this);
@@ -292,74 +290,130 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
 
     @Override
     public void onScreenOn() {
-        main.post(() -> {
-            darkSessionGen++;
-            handledThisDark = false;
-            awaitingSettle = false;
-            edgeRecheckQueued = false;
-            standbyPreArmedThisDark = false;
-            darkSinceElapsedMs = 0L;
-            currentAttemptIdx = 0;
-            main.removeCallbacksAndMessages(null);
-            reconcileTelemetryListener();
-        });
+        main.post(this::reconcileTelemetryListener);
     }
 
     @Override
     public void onScreenOff() {
         main.post(() -> {
             if (app == null || UserExit.isExited(app)) return;
-            // Snapshot any last live GPS fix right before Parked stops GPS!
+            // Snapshot last valid live GPS before Parked pauses GPS; no dark-mode retry timers needed!
             captureValidGpsIfAvailable();
-            if (!CarConfigStore.of(app).offlineAutoSentryEnabled()) {
-                handledThisDark = true;
-                reconcileTelemetryListener();
-                return;
-            }
-            darkSessionGen++;
-            handledThisDark = false;
-            awaitingSettle = false;
-            edgeRecheckQueued = false;
-            standbyPreArmedThisDark = false;
-            darkSinceElapsedMs = SystemClock.elapsedRealtime();
-            currentAttemptIdx = 0;
             reconcileTelemetryListener();
-            final int gen = darkSessionGen;
-            scheduleAttempt(gen, 0);
         });
     }
 
     @Override
     public void onReadingsChanged(Readings readings) {
         main.post(() -> {
-            if (app == null || UserExit.isExited(app)) return;
-            if (!ScreenState.dark()) {
-                captureValidGpsIfAvailable();
-                return;
+            if (app == null || UserExit.isExited(app) || ScreenState.dark()) return;
+            captureValidGpsIfAvailable();
+            if (readings == null) return;
+
+            String curGear = readings.text(Signal.GEAR);
+            curGear = curGear == null ? "" : curGear.trim();
+            if (!curGear.isEmpty()) {
+                if (isDriveToParkTransition(lastGear, curGear)) {
+                    lastGear = curGear;
+                    onEnteredParkFromDrive();
+                    return;
+                }
+                if (!"P".equalsIgnoreCase(curGear)) {
+                    // Left Park -> clear any prior Park-session flags & pending GPS retry.
+                    parkTriggerGen++;
+                    armedThisPark = false;
+                    manualOffThisPark = false;
+                }
+                lastGear = curGear;
             }
-            // While dark and waiting for a trunk/frunk/door/seat to settle, react immediately when
-            // all closures are closed and front seats clear — even if unloading took > 5 minutes.
-            if (awaitingSettle && !handledThisDark && !edgeRecheckQueued && readings != null) {
-                boolean anyOpen = Boolean.TRUE.equals(readings.bool(Signal.DOOR_DRIVER))
-                        || Boolean.TRUE.equals(readings.bool(Signal.DOOR_PASSENGER))
-                        || Boolean.TRUE.equals(readings.bool(Signal.DOOR_REAR_LEFT))
-                        || Boolean.TRUE.equals(readings.bool(Signal.DOOR_REAR_RIGHT))
-                        || Boolean.TRUE.equals(readings.bool(Signal.DOOR_TRUNK))
-                        || Boolean.TRUE.equals(readings.bool(Signal.DOOR_FRUNK));
-                boolean frontSeat = Boolean.TRUE.equals(readings.bool(Signal.SEAT_DRIVER))
-                        || Boolean.TRUE.equals(readings.bool(Signal.SEAT_PASSENGER));
-                if (!anyOpen && !frontSeat) {
-                    edgeRecheckQueued = true;
-                    final int gen = darkSessionGen;
-                    final int idx = Math.min(currentAttemptIdx, CHECK_DELAYS_MS.length - 1);
-                    BlackBox.note("OfflineAutoSentry: trunk/door/seat cleared while dark -> checking in 3 s");
-                    main.postDelayed(() -> {
-                        edgeRecheckQueued = false;
-                        runAttempt(gen, idx);
-                    }, EDGE_RECHECK_DELAY_MS);
+
+            // Detect explicit manual Sentry OFF on the center screen while staying in P.
+            if (armedThisPark && !manualOffThisPark && "P".equalsIgnoreCase(lastGear)) {
+                Integer sentryCode = Sentry.forDecisions(readings.code(Signal.SENTRY_MODE));
+                long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - armedAtElapsedMs);
+                if (isManualOffObserved(armedThisPark, lastGear, sentryCode, elapsed)) {
+                    manualOffThisPark = true;
+                    armedThisPark = false;
+                    BlackBox.noteImportant("OfflineAutoSentry: driver manually turned Sentry OFF in P -> respecting override");
+                    HudNavServer.pushStatus("auto_sentry=manual_off");
                 }
             }
         });
+    }
+
+    private void onEnteredParkFromDrive() {
+        parkTriggerGen++;
+        armedThisPark = false;
+        manualOffThisPark = false;
+        final int gen = parkTriggerGen;
+        evaluateAndArmOnPark(gen, false);
+    }
+
+    private void evaluateAndArmOnPark(int gen, boolean isGpsRetry) {
+        if (app == null || gen != parkTriggerGen || UserExit.isExited(app)) return;
+        CarConfigStore cfg = CarConfigStore.of(app);
+        if (!cfg.offlineAutoSentryEnabled()) return;
+
+        captureValidGpsIfAvailable();
+        Readings r = Telemetry.get().readings();
+        com.kooo.evcam.telemetry.CarAccess access = Telemetry.get().carAccess();
+        VehicleState vst = Telemetry.get().latest();
+        long nowElapsed = SystemClock.elapsedRealtime();
+        long nowWall = System.currentTimeMillis();
+
+        String gear = (r != null && r.text(Signal.GEAR) != null) ? r.text(Signal.GEAR).trim() : lastGear;
+        Integer sentryCode = readSentryDecisionLive(r, access);
+
+        Double liveLat = vst != null ? vst.latitude : null;
+        Double liveLon = vst != null ? vst.longitude : null;
+        Float liveAcc = vst != null ? vst.positionAccuracy : null;
+        Long liveAge = (vst != null && vst.positionAt != null) ? Math.max(0L, nowElapsed - vst.positionAt) : null;
+
+        long cachedAt = cfg.lastValidGpsAtMs();
+        Double cachedLat = cachedAt > 0L ? cfg.lastValidGpsLat() : null;
+        Double cachedLon = cachedAt > 0L ? cfg.lastValidGpsLon() : null;
+        Long cachedAge = cachedAt > 0L ? Math.max(0L, nowWall - cachedAt) : null;
+
+        Input in = new Input(gear, sentryCode, liveLat, liveLon, liveAcc, liveAge, cachedLat, cachedLon, cachedAge);
+        Decision d = decide(in, true, cfg.trustedZones());
+
+        switch (d.action) {
+            case DISABLED:
+            case NOT_PARKED:
+                return;
+            case ALREADY_ARMED:
+                armedThisPark = true;
+                armedAtElapsedMs = nowElapsed;
+                BlackBox.note("OfflineAutoSentry: already armed on P (" + d.detail + ")");
+                HudNavServer.pushStatus("auto_sentry=standby");
+                return;
+            case SKIP_TRUSTED_ZONE:
+                BlackBox.noteImportant("OfflineAutoSentry: skipped on P — " + d.detail);
+                HudNavServer.pushStatus("auto_sentry=trusted_skip");
+                return;
+            case SKIP_NO_GPS:
+                if (!isGpsRetry) {
+                    BlackBox.note("OfflineAutoSentry: no GPS on P -> single retry in 3 s");
+                    main.postDelayed(() -> evaluateAndArmOnPark(gen, true), GPS_RETRY_DELAY_MS);
+                } else {
+                    BlackBox.noteImportant("OfflineAutoSentry: skipped on P — " + d.detail);
+                }
+                return;
+            case ARM_NOW:
+                BlackBox.noteImportant("OfflineAutoSentry: non-P -> P outside zones -> arming Standby (" + d.detail + ")");
+                CarMoves.runRemote(app, "offline_auto_sentry_park", CarMoves.sentryOnIfLocked(), (res, detail) -> {
+                    if (gen != parkTriggerGen) return;
+                    if (res == CarMoves.Result.DONE) {
+                        armedThisPark = true;
+                        armedAtElapsedMs = SystemClock.elapsedRealtime();
+                        BlackBox.noteImportant("OfflineAutoSentry: Sentry Standby (1) armed instantly on P (" + detail + ")");
+                        HudNavServer.pushStatus("auto_sentry=standby");
+                    } else {
+                        BlackBox.noteImportant("OfflineAutoSentry: arm on P returned " + res + " (" + detail + ")");
+                    }
+                });
+                return;
+        }
     }
 
     private void captureValidGpsIfAvailable() {
@@ -382,49 +436,6 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
         CarConfigStore.of(app).recordLastValidGps(vst.latitude, vst.longitude, nowWall);
     }
 
-    private void scheduleAttempt(int gen, int idx) {
-        if (idx >= CHECK_DELAYS_MS.length) {
-            // Exhausted timed retries — stop polling if still dark, but keep event listener until sleep.
-            return;
-        }
-        currentAttemptIdx = idx;
-        long delayMs = idx == 0
-                ? CHECK_DELAYS_MS[0]
-                : (CHECK_DELAYS_MS[idx] - CHECK_DELAYS_MS[idx - 1]);
-        main.postDelayed(() -> runAttempt(gen, idx), Math.max(1_000L, delayMs));
-    }
-
-    private void finishDarkSession() {
-        handledThisDark = true;
-        awaitingSettle = false;
-        edgeRecheckQueued = false;
-        reconcileTelemetryListener();
-    }
-
-    private static boolean readDoorOpenLive(Readings r, com.kooo.evcam.telemetry.CarAccess access, Signal signal) {
-        if (access != null) {
-            Integer raw = signal.zone != 0 ? access.read(signal.id, signal.zone) : access.read(signal.id);
-            Object decoded = signal.decode(raw);
-            if (decoded instanceof Boolean) {
-                return (Boolean) decoded;
-            }
-        }
-        return r != null && Boolean.TRUE.equals(r.bool(signal));
-    }
-
-    private static boolean readSeatOccupiedLive(Readings r, com.kooo.evcam.telemetry.CarAccess access, Signal signal) {
-        if (access != null) {
-            Integer raw = signal.kind == Signal.Kind.SENSOR_EVENT
-                    ? access.sensorEvent(signal.id)
-                    : (signal.zone != 0 ? access.read(signal.id, signal.zone) : access.read(signal.id));
-            Object decoded = signal.decode(raw);
-            if (decoded instanceof Boolean) {
-                return (Boolean) decoded;
-            }
-        }
-        return r != null && Boolean.TRUE.equals(r.bool(signal));
-    }
-
     private static Integer readSentryDecisionLive(Readings r, com.kooo.evcam.telemetry.CarAccess access) {
         if (access != null) {
             Integer raw = access.read(Signal.SENTRY_MODE.id);
@@ -433,120 +444,9 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
             }
             Object decoded = Signal.SENTRY_MODE.decode(raw);
             if (decoded instanceof Integer) {
-                return com.kooo.evcam.telemetry.Sentry.forDecisions((Integer) decoded);
+                return Sentry.forDecisions((Integer) decoded);
             }
         }
-        return r != null ? com.kooo.evcam.telemetry.Sentry.forDecisions(r.code(Signal.SENTRY_MODE)) : null;
-    }
-
-    private void runAttempt(int gen, int idx) {
-        if (app == null || gen != darkSessionGen || handledThisDark || !ScreenState.dark() || UserExit.isExited(app)) {
-            return;
-        }
-        if (ScreenState.androidOff()) {
-            finishDarkSession();
-            return;
-        }
-        CarConfigStore cfg = CarConfigStore.of(app);
-        if (!cfg.offlineAutoSentryEnabled()) {
-            finishDarkSession();
-            return;
-        }
-        Readings r = Telemetry.get().readings();
-        com.kooo.evcam.telemetry.CarAccess access = Telemetry.get().carAccess();
-        VehicleState vst = Telemetry.get().latest();
-        long nowElapsed = SystemClock.elapsedRealtime();
-        long nowWall = System.currentTimeMillis();
-
-        float speedKmh = 0f;
-        String gear = "";
-        if (r != null) {
-            Float spd = r.number(Signal.SPEED);
-            if (spd != null) speedKmh = spd;
-            String g = r.text(Signal.GEAR);
-            if (g != null) gear = g;
-        }
-        boolean anyOpen = readDoorOpenLive(r, access, Signal.DOOR_DRIVER)
-                || readDoorOpenLive(r, access, Signal.DOOR_PASSENGER)
-                || readDoorOpenLive(r, access, Signal.DOOR_REAR_LEFT)
-                || readDoorOpenLive(r, access, Signal.DOOR_REAR_RIGHT)
-                || readDoorOpenLive(r, access, Signal.DOOR_TRUNK)
-                || readDoorOpenLive(r, access, Signal.DOOR_FRUNK);
-        boolean frontSeat = readSeatOccupiedLive(r, access, Signal.SEAT_DRIVER)
-                || readSeatOccupiedLive(r, access, Signal.SEAT_PASSENGER);
-        Integer sentryCode = readSentryDecisionLive(r, access);
-
-        Double liveLat = vst != null ? vst.latitude : null;
-        Double liveLon = vst != null ? vst.longitude : null;
-        Float liveAcc = vst != null ? vst.positionAccuracy : null;
-        Long liveAge = (vst != null && vst.positionAt != null) ? Math.max(0L, nowElapsed - vst.positionAt) : null;
-
-        long cachedAt = cfg.lastValidGpsAtMs();
-        Double cachedLat = cachedAt > 0L ? cfg.lastValidGpsLat() : null;
-        Double cachedLon = cachedAt > 0L ? cfg.lastValidGpsLon() : null;
-        Long cachedAge = cachedAt > 0L ? Math.max(0L, nowWall - cachedAt) : null;
-
-        Input in = new Input(speedKmh, gear, anyOpen, frontSeat, sentryCode,
-                liveLat, liveLon, liveAcc, liveAge, cachedLat, cachedLon, cachedAge);
-        List<CarConfigStore.TrustedZone> zones = cfg.trustedZones();
-        Decision d = decide(in, true, zones);
-
-        switch (d.action) {
-            case DISABLED:
-            case ALREADY_ARMED:
-                finishDarkSession();
-                BlackBox.note("OfflineAutoSentry: " + d.action + " (" + d.detail + ")");
-                return;
-            case SKIP_TRUSTED_ZONE:
-            case SKIP_NO_GPS:
-                finishDarkSession();
-                BlackBox.noteImportant("OfflineAutoSentry: skipped — " + d.detail);
-                return;
-            case WAIT_SETTLE: {
-                long elapsedDarkMs = darkSinceElapsedMs > 0L ? Math.max(0L, nowElapsed - darkSinceElapsedMs) : 0L;
-                if (!standbyPreArmedThisDark
-                        && shouldPreArmStandbyBeforeDarkRelease(in, true, zones, elapsedDarkMs)) {
-                    standbyPreArmedThisDark = true;
-                    BlackBox.noteImportant("OfflineAutoSentry: pre-arming Sentry Standby (1) while unloading ("
-                            + d.detail + ") so CameraKeeper dark recording stays alive");
-                    CarMoves.runRemote(app, "offline_auto_sentry_standby", CarMoves.sentryOnIfLocked(), (res, detail) -> {
-                        if (gen != darkSessionGen || !ScreenState.dark()) return;
-                        if (res == CarMoves.Result.DONE) {
-                            finishDarkSession();
-                            BlackBox.noteImportant("OfflineAutoSentry: Sentry Standby pre-armed (" + detail + ")");
-                        } else {
-                            standbyPreArmedThisDark = false;
-                            awaitingSettle = true;
-                            BlackBox.note("OfflineAutoSentry: standby pre-arm returned " + res + " (" + detail + ") -> retrying");
-                            scheduleAttempt(gen, idx + 1);
-                        }
-                    });
-                    return;
-                }
-                awaitingSettle = true;
-                BlackBox.note("OfflineAutoSentry: waiting (" + d.detail + "), retry #" + (idx + 1));
-                scheduleAttempt(gen, idx + 1);
-                return;
-            }
-            case ARM_NOW:
-                awaitingSettle = false;
-                BlackBox.noteImportant("OfflineAutoSentry: arming Sentry locally (" + d.detail + ")");
-                CarMoves.runRemote(app, "offline_auto_sentry", CarMoves.sentryOnIfLocked(), (res, detail) -> {
-                    if (gen != darkSessionGen || !ScreenState.dark()) return;
-                    if (res == CarMoves.Result.DONE) {
-                        finishDarkSession();
-                        BlackBox.noteImportant("OfflineAutoSentry: Sentry armed locally (" + detail + ")");
-                    } else if ((res == CarMoves.Result.NO_CHANGE || res == CarMoves.Result.UNAVAILABLE)
-                            && idx + 1 < CHECK_DELAYS_MS.length) {
-                        awaitingSettle = true;
-                        BlackBox.note("OfflineAutoSentry: retryable result " + res + " (" + detail + ") -> retry #" + (idx + 1));
-                        scheduleAttempt(gen, idx + 1);
-                    } else {
-                        finishDarkSession();
-                        BlackBox.note("OfflineAutoSentry: finished with " + res + " (" + detail + ")");
-                    }
-                });
-                return;
-        }
+        return r != null ? Sentry.forDecisions(r.code(Signal.SENTRY_MODE)) : null;
     }
 }
