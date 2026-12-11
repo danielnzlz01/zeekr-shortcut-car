@@ -472,13 +472,15 @@ public final class HudNavConfig {
     }
 
     /**
-     * Exact 1:1 aspect-preserving viewport projection supporting zoom-out ({@code 60..99%}),
-     * full uncropped fit ({@code 100%}), and panoramic zoom-in ({@code 101..220%}).
+     * Exact 1:1 aspect-preserving viewport projection supporting edge-to-edge fill ({@code 100%}),
+     * zoom-out ({@code 60..99%}), and zoom-in ({@code 101..220%}).
      *
      * <p>When receiving a widescreen {@code 1280x720} cluster stream with Android Auto
      * {@code height_margin} (default {@code 296} = {@code 148px} top + {@code 148px} bottom),
      * automatically trims the letterbox bands to the active {@code 1280x424} ({@code 3.02:1})
-     * panoramic Waze strip matching Zeekr 7X Display 3 ({@code 1440x480} = {@code 3.0:1}).</p>
+     * panoramic Waze strip matching Zeekr 7X Display 3 ({@code 1440x480} = {@code 3.0:1}).
+     * Accepts {@code 700..768} height so 32-aligned Qualcomm decoder heights ({@code 736}) never
+     * silently drop the widescreen margin.</p>
      */
     public ViewportProjection computeViewportProjection(
             boolean fromCluster,
@@ -489,9 +491,12 @@ public final class HudNavConfig {
     ) {
         CropRectF base;
         if (fromCluster) {
-            if (srcWidth == 1280 && srcHeight == 720 && widescreenMarginH > 0) {
+            if (srcWidth >= 1200 && srcHeight >= 700 && srcHeight <= 768 && widescreenMarginH > 0) {
                 float halfMargin = Math.min(320f, widescreenMarginH) / 2f;
-                base = new CropRectF(0f, halfMargin / 720f, 1f, (720f - halfMargin) / 720f);
+                float denom = (float) srcHeight;
+                float top = halfMargin / denom;
+                float bottom = Math.max(top + 0.10f, (denom - halfMargin) / denom);
+                base = new CropRectF(0f, top, 1f, bottom);
             } else {
                 base = new CropRectF(0f, 0f, 1f, 1f);
             }
@@ -506,11 +511,13 @@ public final class HudNavConfig {
 
         float activeW = base.width() * srcWidth;
         float activeH = base.height() * srcHeight;
-        // Anchor 100% zoom at contain-fit so 100% shows 100% of Waze's rendered side streets and
-        // height with zero cropping; <100% zooms out cleanly; >100% expands uniformly to fill wide strips.
-        float containScale = Math.min(safePanelW / activeW, safePanelH / activeH);
+        // Anchor 100% zoom at cover-fit (Math.max) so the map ALWAYS fills the chosen Width x Height
+        // box edge-to-edge with 1:1 unstretched pixels — including wide top strips like 100% x 70%
+        // (1440x336) — without forcing the driver to crank Zoom up to eliminate side gaps.
+        // <100% still zooms out cleanly; >100% zooms in further inside the panel.
+        float coverScale = Math.max(safePanelW / activeW, safePanelH / activeH);
         float zoom = Math.max(0.60f, Math.min(2.20f, mapZoomPct / 100f));
-        float scale = containScale * zoom;
+        float scale = coverScale * zoom;
 
         float virtW = activeW * scale;
         float virtH = activeH * scale;
