@@ -9,6 +9,7 @@ package com.kooo.evcam.hudnav;
 
 import android.app.Presentation;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
@@ -22,6 +23,7 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
+import java.util.Locale;
 import android.graphics.drawable.ColorDrawable;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
@@ -110,6 +112,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             AppLog.i(TAG, "HUD video silence watchdog (" + VIDEO_SILENCE_MS + " ms) -> hiding stale frame");
         }
     };
+
+    private String lastLoggedProjSignature = "";
+    private boolean frameBoundsSampledForSource = false;
+    private final Runnable sampleFrameBoundsTask = this::sampleFrameBoundsOnMain;
 
     // Decoder state (touched exclusively on decodeExec)
     private Surface decoderSurface;
@@ -245,8 +251,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                 armVideoSilenceWatchdogOnMain();
             }
             if (prevCluster != isClusterVideoSource()) {
+                frameBoundsSampledForSource = false;
                 requestLayout();
                 applyCropTransform();
+                scheduleFrameBoundsSampleOnMain();
             }
             if (navChanged || !hasVideoFrames) {
                 applyVisibilityAndAlpha();
@@ -279,6 +287,13 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         mainHandler.removeCallbacks(videoSilenceWatchdog);
         if (!released) {
             mainHandler.postDelayed(videoSilenceWatchdog, VIDEO_SILENCE_MS);
+        }
+    }
+
+    private void scheduleFrameBoundsSampleOnMain() {
+        mainHandler.removeCallbacks(sampleFrameBoundsTask);
+        if (!released && !frameBoundsSampledForSource) {
+            mainHandler.postDelayed(sampleFrameBoundsTask, 1_200L);
         }
     }
 
@@ -323,8 +338,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                 cachedKeyframeAu = null;
                 mainHandler.post(() -> {
                     if (released) return;
+                    frameBoundsSampledForSource = false;
                     requestLayout();
                     applyCropTransform();
+                    scheduleFrameBoundsSampleOnMain();
                 });
             }
             emitStatus("video config rx " + w + "x" + h + " (" + copy.length + "B)");
@@ -508,17 +525,31 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                             applyVisibilityAndAlpha();
                         }
                         armVideoSilenceWatchdogOnMain();
+                        scheduleFrameBoundsSampleOnMain();
                         invalidate();
                     });
                 }
             } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 MediaFormat f = c.getOutputFormat();
-                int w = f.containsKey(MediaFormat.KEY_WIDTH) ? f.getInteger(MediaFormat.KEY_WIDTH) : cachedWidth;
-                int h = f.containsKey(MediaFormat.KEY_HEIGHT) ? f.getInteger(MediaFormat.KEY_HEIGHT) : cachedHeight;
+                int[] dims = extractVisibleDimensions(f, cachedWidth, cachedHeight);
+                int w = dims[0];
+                int h = dims[1];
+                int rawW = f.containsKey(MediaFormat.KEY_WIDTH) ? f.getInteger(MediaFormat.KEY_WIDTH) : w;
+                int rawH = f.containsKey(MediaFormat.KEY_HEIGHT) ? f.getInteger(MediaFormat.KEY_HEIGHT) : h;
                 if (w > 0 && h > 0) {
+                    boolean changed = (cachedWidth != w || cachedHeight != h);
                     cachedWidth = w;
                     cachedHeight = h;
-                    mainHandler.post(this::applyCropTransform);
+                    emitStatus("format " + w + "x" + h
+                            + ((rawW != w || rawH != h) ? " (raw " + rawW + "x" + rawH + ")" : ""));
+                    mainHandler.post(() -> {
+                        if (released) return;
+                        if (changed) {
+                            requestLayout();
+                        }
+                        applyCropTransform();
+                        scheduleFrameBoundsSampleOnMain();
+                    });
                 }
             } else {
                 break;
@@ -690,6 +721,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     private void detachOnMain() {
         mainHandler.removeCallbacks(videoSilenceWatchdog);
+        mainHandler.removeCallbacks(sampleFrameBoundsTask);
         Presentation p = presentation;
         FrameLayout frame = root;
         presentation = null;
@@ -766,7 +798,99 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             return telemetry.isFromCluster();
         }
         return (cachedWidth <= 960 && cachedHeight <= 600)
-                || (cachedWidth == 1280 && cachedHeight == 720);
+                || (cachedWidth >= 1200 && cachedHeight >= 700 && cachedHeight <= 768);
+    }
+
+    /**
+     * Reads visible video dimensions from a {@link MediaFormat}, preferring the H.264 crop rect
+     * ({@code crop-right - crop-left + 1} x {@code crop-bottom - crop-top + 1}) so Qualcomm
+     * 32-aligned slice heights (e.g. {@code 736} for {@code 720p}) never corrupt crop math.
+     */
+    static int[] extractVisibleDimensions(MediaFormat f, int fallbackW, int fallbackH) {
+        if (f == null) return new int[]{fallbackW, fallbackH};
+        int w = fallbackW;
+        int h = fallbackH;
+        if (f.containsKey("crop-left") && f.containsKey("crop-right")) {
+            int cw = f.getInteger("crop-right") - f.getInteger("crop-left") + 1;
+            if (cw > 0) w = cw;
+        } else if (f.containsKey(MediaFormat.KEY_WIDTH)) {
+            int kw = f.getInteger(MediaFormat.KEY_WIDTH);
+            if (kw > 0) w = kw;
+        }
+        if (f.containsKey("crop-top") && f.containsKey("crop-bottom")) {
+            int ch = f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1;
+            if (ch > 0) h = ch;
+        } else if (f.containsKey(MediaFormat.KEY_HEIGHT)) {
+            int kh = f.getInteger(MediaFormat.KEY_HEIGHT);
+            if (kh > 0) h = kh;
+        }
+        return new int[]{w, h};
+    }
+
+    /**
+     * Pure helper measuring the non-black pixel bounding box of a raw decoded video frame so
+     * diagnostics can verify whether Gearhead/Waze filled the active strip or added side bars.
+     */
+    static String measureActiveFrameBounds(int[] pixels, int w, int h) {
+        if (pixels == null || w <= 0 || h <= 0 || pixels.length < w * h) {
+            return "invalid";
+        }
+        int minX = w;
+        int maxX = -1;
+        int minY = h;
+        int maxY = -1;
+        for (int y = 0; y < h; y++) {
+            int row = y * w;
+            for (int x = 0; x < w; x++) {
+                int argb = pixels[row + x];
+                int r = (argb >> 16) & 0xFF;
+                int g = (argb >> 8) & 0xFF;
+                int b = argb & 0xFF;
+                if (r >= 12 || g >= 12 || b >= 12) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) {
+            return "empty";
+        }
+        int x0Pct = Math.round((minX * 100f) / w);
+        int x1Pct = Math.round(((maxX + 1) * 100f) / w);
+        int y0Pct = Math.round((minY * 100f) / h);
+        int y1Pct = Math.round(((maxY + 1) * 100f) / h);
+        return String.format(Locale.US, "x=%d..%d%% y=%d..%d%% (%dx%d)", x0Pct, x1Pct, y0Pct, y1Pct, w, h);
+    }
+
+    private void sampleFrameBoundsOnMain() {
+        if (released || frameBoundsSampledForSource || !hasVideoFrames || !textureView.isAvailable()) {
+            return;
+        }
+        Bitmap bmp = null;
+        try {
+            final int sw = 160;
+            final int sh = 90;
+            bmp = textureView.getBitmap(sw, sh);
+            if (bmp == null) return;
+            int bw = bmp.getWidth();
+            int bh = bmp.getHeight();
+            int[] px = new int[bw * bh];
+            bmp.getPixels(px, 0, bw, 0, 0, bw, bh);
+            frameBoundsSampledForSource = true;
+            String src = isClusterVideoSource() ? "cluster" : "main";
+            emitStatus("frame bounds [" + src + " " + cachedWidth + "x" + cachedHeight + "] "
+                    + measureActiveFrameBounds(px, bw, bh));
+        } catch (Throwable ignored) {
+        } finally {
+            if (bmp != null) {
+                try {
+                    bmp.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     private HudNavConfig.ViewportProjection computeCurrentProjection(int hudW, int hudH) {
@@ -781,7 +905,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         if (tw <= 0 || th <= 0) return;
         int hudW = getWidth() > 0 ? getWidth() : 1440;
         int hudH = getHeight() > 0 ? getHeight() : 480;
-        HudNavConfig.ViewportProjection proj = computeCurrentProjection(hudW, hudH);
+        boolean cluster = isClusterVideoSource();
+        HudNavConfig.HudRect panel = config.computeHudRect(hudW, hudH);
+        HudNavConfig.ViewportProjection proj = config.computeViewportProjection(
+                cluster, cachedWidth, cachedHeight, panel.width, panel.height);
         HudNavConfig.CropRectF crop = proj.sourceCrop;
         float sx = 1f / crop.width();
         float sy = 1f / crop.height();
@@ -789,6 +916,20 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         cropMatrix.setScale(sx, sy);
         cropMatrix.postTranslate(-crop.left * tw * sx, -crop.top * th * sy);
         textureView.setTransform(cropMatrix);
+
+        String sig = String.format(Locale.US,
+                "proj src=%s %dx%d panel=%dx%d -> draw=%dx%d (tv=%dx%d) crop=%.2f..%.2f,%.2f..%.2f mH=%d z=%d%%",
+                cluster ? "cluster" : "main",
+                cachedWidth, cachedHeight,
+                panel.width, panel.height,
+                proj.drawWidth, proj.drawHeight,
+                tw, th,
+                crop.left, crop.right, crop.top, crop.bottom,
+                config.widescreenMarginH, config.mapZoomPct);
+        if (!sig.equals(lastLoggedProjSignature)) {
+            lastLoggedProjSignature = sig;
+            emitStatus(sig);
+        }
     }
 
     @Override
