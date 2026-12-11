@@ -86,9 +86,61 @@ public class AutoSunshadeTest {
     }
 
     @Test
-    public void neverActsWhenTargetPhoneNotConnected() {
+    public void actsForAnyDriverWithoutBluetoothPhone() {
         SolarTimes.Evaluation evening = SolarTimes.evaluate(at(2026, 12, 1, 20, 0), LAT, LON, CDMX, 0, 0);
-        assertEquals(AutoSunshade.Action.NONE, AutoSunshade.evaluate(evening, false, "", "").action);
+        // Works even when no Bluetooth phone is connected (e.g. another family member driving)
+        assertEquals(AutoSunshade.Action.OPEN, AutoSunshade.evaluate(evening, false, "", "").action);
+        assertEquals(AutoSunshade.Action.OPEN, AutoSunshade.evaluate(evening, "", "").action);
+
+        SolarTimes.Evaluation morning = SolarTimes.evaluate(at(2026, 12, 2, 10, 0), LAT, LON, CDMX, 0, 0);
+        assertEquals(AutoSunshade.Action.CLOSE, AutoSunshade.evaluate(morning, false, "2026-12-01", "").action);
+        assertEquals(AutoSunshade.Action.CLOSE, AutoSunshade.evaluate(morning, "2026-12-01", "").action);
+    }
+
+    @Test
+    public void multiDayCoveredGarageAndCloudyDayOpenCloseOnNextSunnyDrive() {
+        // 1. Opened Night Dec 9, parked in covered garage all Dec 10, driven out morning Dec 11 -> CLOSE!
+        SolarTimes.Evaluation dec11Morning = SolarTimes.evaluate(at(2026, 12, 11, 10, 0), LAT, LON, CDMX, 0, 0);
+        AutoSunshade.Decision multiDay = AutoSunshade.evaluate(dec11Morning, "2026-12-09", "2026-12-09");
+        assertEquals(AutoSunshade.Action.CLOSE, multiDay.action);
+        assertEquals("2026-12-11", multiDay.cycleKey);
+        // Once closed on Dec 11 -> Dec 12 morning with no new open -> NONE (0 wear)
+        SolarTimes.Evaluation dec12Morning = SolarTimes.evaluate(at(2026, 12, 12, 10, 0), LAT, LON, CDMX, 0, 0);
+        assertEquals(AutoSunshade.Action.NONE, AutoSunshade.evaluate(dec12Morning, "2026-12-09", "2026-12-11").action);
+
+        // 2. Cloudy-Day Open on Dec 10 records opened="2026-12-10" & closed="2026-12-10":
+        //    - Rest of Dec 10 daytime -> stays OPEN (NONE)
+        SolarTimes.Evaluation dec10Afternoon = SolarTimes.evaluate(at(2026, 12, 10, 15, 0), LAT, LON, CDMX, 0, 0);
+        assertEquals(AutoSunshade.Action.NONE, AutoSunshade.evaluate(dec10Afternoon, "2026-12-10", "2026-12-10").action);
+        //    - Night of Dec 10 -> already open, no redundant OPEN (NONE)
+        SolarTimes.Evaluation dec10Night = SolarTimes.evaluate(at(2026, 12, 10, 20, 0), LAT, LON, CDMX, 0, 0);
+        assertEquals(AutoSunshade.Action.NONE, AutoSunshade.evaluate(dec10Night, "2026-12-10", "2026-12-10").action);
+        //    - Next sunny morning Dec 11 -> closes automatically!
+        AutoSunshade.Decision afterCloudy = AutoSunshade.evaluate(dec11Morning, "2026-12-10", "2026-12-10");
+        assertEquals(AutoSunshade.Action.CLOSE, afterCloudy.action);
+        assertEquals("2026-12-11", afterCloudy.cycleKey);
+    }
+
+    @Test
+    public void staleCachedGpsDoesNotBlockDrivingCloseWhileMovingAndLivePositionSkipsWear() {
+        long now = 1_750_000_000_000L;
+        // Fresh cached GPS (< 3 min) -> trusted even while moving
+        assertTrue(AutoSunshade.shouldTrustCachedGpsForDrivingDefer(now - 60_000L, now, 30f));
+        // Stale overnight GPS (> 3 min) while parked/crawling in garage -> still trusted
+        assertTrue(AutoSunshade.shouldTrustCachedGpsForDrivingDefer(now - 3600_000L, now, 5f));
+        assertTrue(AutoSunshade.shouldTrustCachedGpsForDrivingDefer(now - 3600_000L, now, null));
+        // Stale overnight GPS while actively driving >= 15 km/h -> stop deferring!
+        assertFalse(AutoSunshade.shouldTrustCachedGpsForDrivingDefer(now - 3600_000L, now, 25f));
+        // Missing timestamp -> never trusted
+        assertFalse(AutoSunshade.shouldTrustCachedGpsForDrivingDefer(0L, now, 0f));
+
+        // Live ECARX sunshade step skip (1=closed, 26=open)
+        assertTrue(AutoSunshade.isShadeAlreadyInTargetState(AutoSunshade.Action.CLOSE, 1));
+        assertFalse(AutoSunshade.isShadeAlreadyInTargetState(AutoSunshade.Action.CLOSE, 26));
+        assertFalse(AutoSunshade.isShadeAlreadyInTargetState(AutoSunshade.Action.CLOSE, 13));
+        assertTrue(AutoSunshade.isShadeAlreadyInTargetState(AutoSunshade.Action.OPEN, 26));
+        assertFalse(AutoSunshade.isShadeAlreadyInTargetState(AutoSunshade.Action.OPEN, 1));
+        assertFalse(AutoSunshade.isShadeAlreadyInTargetState(AutoSunshade.Action.OPEN, null));
     }
 
     @Test
@@ -137,8 +189,14 @@ public class AutoSunshadeTest {
         assertEquals(AutoSunshade.Action.NONE,
                 AutoSunshade.evaluateParkedAwake(morning, false, false, "2026-12-01", "", false, null).action);
 
-        // No night trip opened shade -> NONE
+        // Already closed after prior night's open (no new night trip) -> NONE
         assertEquals(AutoSunshade.Action.NONE,
+                AutoSunshade.evaluateParkedAwake(morning, false, true, "2026-11-30", "2026-12-01", false, null).action);
+        // Never opened at all -> NONE
+        assertEquals(AutoSunshade.Action.NONE,
+                AutoSunshade.evaluateParkedAwake(morning, false, true, "", "", false, null).action);
+        // Unclosed open from earlier night (multi-day covered stay then parked outdoors) -> CLOSE!
+        assertEquals(AutoSunshade.Action.CLOSE,
                 AutoSunshade.evaluateParkedAwake(morning, false, true, "2026-11-30", "", false, null).action);
 
         // Inside Covered Trusted Area with skipCoveredZones=true -> NONE
@@ -173,10 +231,10 @@ public class AutoSunshadeTest {
         assertEquals(AutoSunshade.Action.NONE,
                 AutoSunshade.evaluateParkedAwake(morning, false, true, "2026-12-01", "", true, "Home Garage").action);
 
-        // Later at 10:00 AM, owner gets in car inside Home Garage (moving car to open trunk) ->
+        // Later at 10:00 AM, any driver gets in car inside Home Garage (moving car to open trunk) ->
         // evaluate wants CLOSE, but shouldDeferDrivingClose defers while still inside covered zone!
         SolarTimes.Evaluation daytimeDrive = SolarTimes.evaluate(at(2026, 12, 2, 10, 0), LAT, LON, CDMX, 0, 0);
-        AutoSunshade.Decision driveClose = AutoSunshade.evaluate(daytimeDrive, true, "2026-12-01", "");
+        AutoSunshade.Decision driveClose = AutoSunshade.evaluate(daytimeDrive, "2026-12-01", "");
         assertEquals(AutoSunshade.Action.CLOSE, driveClose.action);
         assertEquals("2026-12-02", driveClose.cycleKey);
         assertTrue(AutoSunshade.shouldDeferDrivingClose(driveClose.action, true, "Home Garage"));
