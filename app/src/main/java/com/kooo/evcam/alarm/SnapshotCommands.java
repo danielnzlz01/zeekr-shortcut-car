@@ -89,7 +89,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     static final long STREAM_BACKOFF_DRIVING_MAX_MS = 10_000L;
     static final long STREAM_BACKOFF_PARKED_MAX_MS = 30_000L;
     static final long STREAM_BACKOFF_HTTP_MAX_MS = 60_000L;
+    static final long STREAM_STALE_WAKE_MS = 15_000L;
+    static final long STREAM_ERR_LOG_COOLDOWN_MS = 60_000L;
     static final long PARK_SNAP_DELAY_MS = 5_000L;
+    static final long PARK_SNAP_RETRY_DELAY_MS = 5_000L;
     static final long PARK_SNAP_MIN_SCREEN_ON_MS = 15_000L;
     static final long PARK_SNAP_COOLDOWN_MS = 60_000L;
     static final int PARK_SNAP_LOGS_LIMIT = 3;
@@ -1132,10 +1135,15 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private volatile long streamGeneration;
     private volatile Thread streamThread;
     private volatile HttpURLConnection activeConnection;
+    private volatile long lastStreamActivityMs = 0L;
+    private volatile boolean streamInBackoff = false;
+    private volatile boolean streamHadError = false;
+    private volatile long lastStreamErrLogAtMs = 0L;
     private long lastScreenOnAtMs = 0L;
     private long lastParkSnapPushAtMs = 0L;
     private long lastPushedTripId = -1L;
     private long lastPushedChargeId = -1L;
+    private boolean wasDrivingObserved = false;
     private final Runnable parkSnapRunnable = this::publishParkSnapshotOnMain;
 
     private SnapshotCommands() {
@@ -1173,9 +1181,22 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     /**
      * Called by {@link CarBtWakeReceiver} when a paired phone connects over Bluetooth:
-     * ensures hooks are installed and starts the {@code ntfy} command stream promptly if eligible.
+     * ensures hooks are installed and forces a fresh {@code ntfy} command stream if stale/backing off.
      */
     public static void wakeFromBluetooth(Context context) {
+        wakeInternal(context, false);
+    }
+
+    /**
+     * Called by {@link com.kooo.evcam.KeepAliveWorker} after deep-sleep wake (including non-BT drives
+     * where another family member drives the car): safely reconciles {@link ScreenState}/{@link Telemetry}
+     * on the main thread and nudges the {@code ntfy} command stream promptly if eligible.
+     */
+    public static void wakeFromKeepAlive(Context context) {
+        wakeInternal(context, true);
+    }
+
+    private static void wakeInternal(Context context, boolean refreshScreenAndTelemetry) {
         if (context == null) {
             return;
         }
@@ -1189,13 +1210,53 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 Telemetry.get().addListener(inst);
                 CameraKeeper.get(appCtx).addListener(inst);
             }
+            if (refreshScreenAndTelemetry) {
+                try {
+                    ScreenState.refresh();
+                } catch (RuntimeException ignored) {
+                }
+            }
             if (!ScreenState.dark() && inst.lastScreenOnAtMs == 0L) {
                 inst.lastScreenOnAtMs = SystemClock.elapsedRealtime();
             }
             inst.seedParkLogCursorIfNeeded();
             inst.registerNetworkCallbackIfNeeded(appCtx);
-            inst.refresh();
+            inst.forceReconnectIfStaleOnMain();
+            if (refreshScreenAndTelemetry) {
+                try {
+                    Telemetry.get().reconcileNow(false, () -> inst.main.post(inst::forceReconnectIfStaleOnMain));
+                } catch (RuntimeException ignored) {
+                }
+            }
         });
+    }
+
+    /**
+     * Pure gate deciding whether a wake signal ({@code onScreenOn}, {@code wakeFromBluetooth},
+     * or {@code wakeFromKeepAlive}) should replace an already-alive SSE stream thread that may be
+     * stuck in a 55 s half-open read after deep sleep or sleeping in exponential backoff.
+     */
+    static boolean shouldForceReconnectOnWake(boolean threadAlive, boolean inBackoff,
+                                              long lastActivityMs, long nowMs) {
+        if (!threadAlive) {
+            return false;
+        }
+        if (inBackoff) {
+            return true;
+        }
+        if (lastActivityMs <= 0L || nowMs < lastActivityMs) {
+            return true;
+        }
+        return (nowMs - lastActivityMs) >= STREAM_STALE_WAKE_MS;
+    }
+
+    /**
+     * Pure gate deciding whether a failed {@code park_snap} publish should be retried once after
+     * {@link #PARK_SNAP_RETRY_DELAY_MS} (handles transient eSIM handoffs right as the car parks).
+     */
+    static boolean shouldRetryParkSnap(boolean firstAttemptOk, boolean screenStillDark,
+                                       boolean ready, boolean exited) {
+        return !firstAttemptOk && screenStillDark && ready && !exited;
     }
 
     /**
@@ -1462,6 +1523,23 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         });
     }
 
+    private void forceReconnectIfStaleOnMain() {
+        if (!canListenNow()) {
+            refresh();
+            return;
+        }
+        Thread cur = streamThread;
+        if (shouldForceReconnectOnWake(
+                cur != null && cur.isAlive(),
+                streamInBackoff,
+                lastStreamActivityMs,
+                SystemClock.elapsedRealtime())) {
+            BlackBox.note("远程抓拍：唤醒时重建指令通道连接");
+            stopStream();
+        }
+        refresh();
+    }
+
     private void refresh() {
         if (!canListenNow()) {
             stopStream();
@@ -1480,6 +1558,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             return;
         }
         long gen = ++streamGeneration;
+        lastStreamActivityMs = 0L;
+        streamInBackoff = false;
         Thread t = new Thread(() -> runStreamLoop(gen), "SnapshotCmdStream");
         t.setDaemon(true);
         streamThread = t;
@@ -1489,6 +1569,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private void stopStream() {
         streamGeneration++;
+        lastStreamActivityMs = 0L;
+        streamInBackoff = false;
         HttpURLConnection conn = activeConnection;
         activeConnection = null;
         if (conn != null) {
@@ -1506,9 +1588,19 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
     }
 
+    private void noteStreamErrorThrottled(String reason) {
+        long now = SystemClock.elapsedRealtime();
+        if (lastStreamErrLogAtMs == 0L || now < lastStreamErrLogAtMs
+                || (now - lastStreamErrLogAtMs) >= STREAM_ERR_LOG_COOLDOWN_MS) {
+            lastStreamErrLogAtMs = now;
+            BlackBox.note("远程抓拍：指令通道断开（" + reason + "），等待重连");
+        }
+    }
+
     private void runStreamLoop(long gen) {
         long backoffMs = STREAM_BACKOFF_INITIAL_MS;
         while (gen == streamGeneration && !Thread.currentThread().isInterrupted()) {
+            streamInBackoff = false;
             AlertStore store = AlertStore.of(app);
             String url = NtfyRequest.commandStreamUrl(store.server(), store.topic());
             if (url.isEmpty() || !canListenNow()) {
@@ -1530,10 +1622,16 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 int code = conn.getResponseCode();
                 if (code == 200) {
                     backoffMs = STREAM_BACKOFF_INITIAL_MS;
+                    lastStreamActivityMs = SystemClock.elapsedRealtime();
+                    if (streamHadError) {
+                        streamHadError = false;
+                        BlackBox.note("远程抓拍：指令通道已恢复连接");
+                    }
                     try (BufferedReader reader = new BufferedReader(
                             new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                         String line;
                         while (gen == streamGeneration && (line = reader.readLine()) != null) {
+                            lastStreamActivityMs = SystemClock.elapsedRealtime();
                             CommandSpec spec = CommandSpec.parseNdjsonLine(line, System.currentTimeMillis() / 1000L);
                             if (spec != null) {
                                 main.post(() -> handleCommandOnMain(spec));
@@ -1543,11 +1641,15 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     cleanEof = true;
                 } else {
                     httpError = true;
+                    streamHadError = true;
+                    noteStreamErrorThrottled("HTTP " + code);
                 }
             } catch (IOException | RuntimeException e) {
                 if (gen != streamGeneration) {
                     break;
                 }
+                streamHadError = true;
+                noteStreamErrorThrottled(e.getClass().getSimpleName());
             } finally {
                 if (activeConnection == conn) {
                     activeConnection = null;
@@ -1562,11 +1664,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             if (gen != streamGeneration) break;
             boolean activeDrivingOrAwake = (!Parked.is() && !ScreenState.dark()) || isDrivingNow();
             backoffMs = nextReconnectDelayMs(backoffMs, cleanEof, httpError, activeDrivingOrAwake);
+            streamInBackoff = true;
             try {
                 Thread.sleep(backoffMs);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 break;
+            } finally {
+                streamInBackoff = false;
             }
         }
     }
@@ -2616,6 +2721,29 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         parkSnapshotStatusTags(),
                         NtfyRequest.PRIORITY_MIN
                 );
+                boolean retried = false;
+                if (shouldRetryParkSnap(
+                        statusRes.ok,
+                        ScreenState.dark(),
+                        AlertStore.of(ctx).ready(),
+                        UserExit.isExited(ctx))) {
+                    try {
+                        Thread.sleep(PARK_SNAP_RETRY_DELAY_MS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    if (ScreenState.dark() && AlertStore.of(ctx).ready() && !UserExit.isExited(ctx)) {
+                        retried = true;
+                        statusJson = buildCurrentLiveStatusJson(cfgStore);
+                        statusRes = AlertStore.of(ctx).channel().sendText(
+                                "Park status snapshot",
+                                statusJson,
+                                parkSnapshotStatusTags(),
+                                NtfyRequest.PRIORITY_MIN
+                        );
+                    }
+                }
                 long curTripId = com.kooo.evcam.automation.TripChargeRecorder.latestTripId(ctx);
                 long curChargeId = com.kooo.evcam.automation.TripChargeRecorder.latestChargeId(ctx);
                 long prevTrip = Math.max(0L, lastPushedTripId);
@@ -2626,7 +2754,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         prevTrip, prevCharge, curTripId, curChargeId)) {
                     String logsJson = com.kooo.evcam.automation.TripChargeRecorder.buildSyncJson(
                             ctx, prevTrip, prevCharge, PARK_SNAP_LOGS_LIMIT);
-                    AlertChannel.Result logsRes = channel.sendText(
+                    AlertChannel.Result logsRes = AlertStore.of(ctx).channel().sendText(
                             "Park trip & charge sync",
                             logsJson,
                             parkSnapshotLogsTags(),
@@ -2641,25 +2769,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     lastPushedTripId = curTripId;
                     lastPushedChargeId = curChargeId;
                 }
-                BlackBox.note("离车快照：status=" + statusRes.ok + " logs=" + logsSent);
+                BlackBox.note("离车快照：status=" + statusRes.ok
+                        + (retried ? "(retry)" : "")
+                        + (statusRes.ok ? "" : " err=" + statusRes.kind)
+                        + " logs=" + logsSent);
             } catch (Throwable t) {
                 AppLog.w(TAG, "Park snapshot push failed: " + t.getMessage());
             }
         });
     }
 
-    // ================================================================= 状态监听回调
-
-    @Override
-    public void onScreenOn() {
-        main.removeCallbacks(parkSnapRunnable);
-        lastScreenOnAtMs = SystemClock.elapsedRealtime();
-        seedParkLogCursorIfNeeded();
-        refresh();
-    }
-
-    @Override
-    public void onScreenOff() {
+    private void scheduleParkSnapshotIfEligible() {
         main.removeCallbacks(parkSnapRunnable);
         if (app != null && shouldPublishParkSnapshot(
                 AlertStore.of(app).ready(),
@@ -2669,11 +2789,38 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 SystemClock.elapsedRealtime())) {
             main.postDelayed(parkSnapRunnable, PARK_SNAP_DELAY_MS);
         }
+    }
+
+    // ================================================================= 状态监听回调
+
+    @Override
+    public void onScreenOn() {
+        main.removeCallbacks(parkSnapRunnable);
+        lastScreenOnAtMs = SystemClock.elapsedRealtime();
+        seedParkLogCursorIfNeeded();
+        forceReconnectIfStaleOnMain();
+    }
+
+    @Override
+    public void onScreenOff() {
+        wasDrivingObserved = false;
+        scheduleParkSnapshotIfEligible();
         refresh();
     }
 
     @Override
     public void onReadingsChanged(Readings readings) {
+        boolean driving = isDrivingNow();
+        if (driving) {
+            wasDrivingObserved = true;
+            main.removeCallbacks(parkSnapRunnable);
+            if (lastScreenOnAtMs == 0L) {
+                lastScreenOnAtMs = SystemClock.elapsedRealtime();
+            }
+        } else if (wasDrivingObserved && ScreenState.dark()) {
+            wasDrivingObserved = false;
+            scheduleParkSnapshotIfEligible();
+        }
         refresh();
     }
 
