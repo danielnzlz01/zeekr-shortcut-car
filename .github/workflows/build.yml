@@ -9,10 +9,13 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    # sync-upstream.yml already runs unit tests, builds the APK, and publishes the release in one run
+  # Runs JVM/Robolectric unit tests in parallel with the release APK build.
+  # Publish job below requires BOTH test AND build-apk to pass.
+  test:
+    name: Unit Tests
     if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -27,20 +30,26 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          # 默认会装模拟器，我们只是编译 APK 用不到它；
-          # 而且它下载失败过一次（Error on ZipFile unknown archive），
-          # 白白多一个失败点。Gradle 会自行拉取真正需要的 SDK 组件。
           packages: ''
+
+      - name: Cache Robolectric Maven artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts', 'gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-m2-${{ runner.os }}-
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # 纯 JVM 单元测试：合成流几何拆分与相机选择逻辑
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --parallel --build-cache --stacktrace -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8"
 
       - name: Upload test report
         if: always()
@@ -50,7 +59,6 @@ jobs:
           path: app/build/reports/tests/
           if-no-files-found: ignore
 
-      # 单元测试画出来的界面图（Robolectric 原生绘图）：不上车也能逐页看界面改动
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -60,8 +68,40 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  build-apk:
+    name: Build Release APK
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      apk_path: ${{ steps.apk.outputs.path }}
+      version: ${{ steps.apk.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
       - name: Build release APK
-        run: ./gradlew assembleRelease --stacktrace
+        run: ./gradlew assembleRelease --parallel --build-cache --stacktrace -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8"
 
       - name: Rename APK
         id: apk
@@ -76,9 +116,6 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           ls -lh "$OUT"
 
-      # 打 tag 时自动发布 Release，车机/手机可直接下载安装
-      # Release 正文由 CHANGELOG.md 里对应版本的小节自动生成，
-      # 这样每个版本的说明就是它自己的改动，而不是每次都一样的模板。
       - name: Build release notes
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -89,14 +126,34 @@ jobs:
           echo "----- release notes -----"
           cat RELEASE_NOTES.md
 
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: car-release-bundle
+          path: |
+            ${{ steps.apk.outputs.path }}
+            RELEASE_NOTES.md
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [test, build-apk]
+    if: github.actor != 'github-actions[bot]' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: car-release-bundle
+
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ steps.apk.outputs.path }}
-          # 带后缀的（-alpha / -beta）是测试版；1.0.0 这种不带后缀的是正式版，显示为 Latest
-          prerelease: ${{ contains(steps.apk.outputs.version, '-') }}
-          # Publish non-draft release so in-app Check for updates on the head unit can download it directly
+          files: ${{ needs.build-apk.outputs.apk_path }}
+          prerelease: ${{ contains(needs.build-apk.outputs.version, '-') }}
           draft: false
-          name: ${{ steps.apk.outputs.version }}
+          name: ${{ needs.build-apk.outputs.version }}
           body_path: RELEASE_NOTES.md
