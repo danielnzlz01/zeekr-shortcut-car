@@ -257,6 +257,9 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
         });
     }
 
+    private static final String TELEMETRY_USER = "offline_auto_sentry";
+    private boolean gpsAcquired;
+
     /**
      * Stay subscribed to {@link Telemetry} while awake (caching valid entrance GPS) AND while
      * dark-but-unhandled (so closing a trunk/frunk/door after 5+ min of unloading fires an
@@ -265,6 +268,15 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
     private void reconcileTelemetryListener() {
         if (app == null) return;
         boolean enabled = CarConfigStore.of(app).offlineAutoSentryEnabled() && !UserExit.isExited(app);
+        if (enabled != gpsAcquired) {
+            gpsAcquired = enabled;
+            if (enabled) {
+                // Acquire live GPS while awake/driving (Telemetry.setParked pauses GPS when parked)
+                Telemetry.get().acquire(app, TELEMETRY_USER);
+            } else {
+                Telemetry.get().release(TELEMETRY_USER);
+            }
+        }
         boolean want = enabled && (!ScreenState.dark() || (!handledThisDark && !ScreenState.androidOff()));
         if (want == listeningTelemetry) return;
         listeningTelemetry = want;

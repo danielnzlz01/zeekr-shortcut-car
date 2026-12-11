@@ -472,15 +472,17 @@ public final class HudNavConfig {
     }
 
     /**
-     * Exact 1:1 aspect-preserving viewport projection supporting edge-to-edge fill ({@code 100%}),
-     * zoom-out ({@code 60..99%}), and zoom-in ({@code 101..220%}).
+     * Viewport projection supporting edge-to-edge fill ({@code 100%}), zoom-out ({@code 60..99%}),
+     * and zoom-in ({@code 101..220%}).
      *
-     * <p>When receiving a widescreen {@code 1280x720} cluster stream with Android Auto
-     * {@code height_margin} (default {@code 296} = {@code 148px} top + {@code 148px} bottom),
-     * automatically trims the letterbox bands to the active {@code 1280x424} ({@code 3.02:1})
-     * panoramic Waze strip matching Zeekr 7X Display 3 ({@code 1440x480} = {@code 3.0:1}).
-     * Accepts {@code 700..768} height so 32-aligned Qualcomm decoder heights ({@code 736}) never
-     * silently drop the widescreen margin.</p>
+     * <p>For {@code fromCluster}: Waze/Maps cluster projection draws full-frame ({@code 0..100%}
+     * height — top turn banner at {@code y~0.03..0.16}, car arrow at {@code y~0.70..0.82}, bottom
+     * ETA/km/min banner at {@code y~0.85..0.97}) even when Android Auto SDR carries
+     * {@code height_margin=296}. Furthermore, Zeekr 7X Display 3 ({@code 1440x480}) optically
+     * compresses horizontally to ~{@code 2.3:1} on the windshield. Mapping full {@code 0..1 x 0..1}
+     * across {@code panelWidth x panelHeight} at {@code 100%} zoom therefore fills Display 3
+     * edge-to-edge while keeping BOTH banners and the navigation arrow 100% visible with natural
+     * proportions on glass.</p>
      */
     public ViewportProjection computeViewportProjection(
             boolean fromCluster,
@@ -489,34 +491,34 @@ public final class HudNavConfig {
             int panelWidth,
             int panelHeight
     ) {
-        CropRectF base;
-        if (fromCluster) {
-            if (srcWidth >= 1200 && srcHeight >= 700 && srcHeight <= 768 && widescreenMarginH > 0) {
-                float halfMargin = Math.min(320f, widescreenMarginH) / 2f;
-                float denom = (float) srcHeight;
-                float top = halfMargin / denom;
-                float bottom = Math.max(top + 0.10f, (denom - halfMargin) / denom);
-                base = new CropRectF(0f, top, 1f, bottom);
-            } else {
-                base = new CropRectF(0f, 0f, 1f, 1f);
-            }
-        } else {
-            base = computeMainSafeBounds();
-        }
         int safePanelW = Math.max(1, panelWidth);
         int safePanelH = Math.max(1, panelHeight);
+        float zoom = Math.max(0.60f, Math.min(2.20f, mapZoomPct / 100f));
+
+        if (fromCluster) {
+            if (zoom < 1.0f) {
+                int drawW = Math.max(1, Math.round(safePanelW * zoom));
+                int drawH = Math.max(1, Math.round(safePanelH * zoom));
+                int drawLeft = Math.max(0, (safePanelW - drawW) / 2);
+                int drawTop = Math.max(0, (safePanelH - drawH) / 2);
+                return new ViewportProjection(drawLeft, drawTop, drawW, drawH, new CropRectF(0f, 0f, 1f, 1f));
+            }
+            float visW = Math.min(1f, Math.max(0.10f, 1f / zoom));
+            float visH = Math.min(1f, Math.max(0.10f, 1f / zoom));
+            float left = (1f - visW) * 0.5f;
+            float top = (1f - visH) * (cropFocusYPct / 100f);
+            return new ViewportProjection(0, 0, safePanelW, safePanelH,
+                    new CropRectF(left, top, left + visW, top + visH));
+        }
+
+        CropRectF base = computeMainSafeBounds();
         if (srcWidth <= 0 || srcHeight <= 0) {
             return new ViewportProjection(0, 0, safePanelW, safePanelH, base);
         }
 
         float activeW = base.width() * srcWidth;
         float activeH = base.height() * srcHeight;
-        // Anchor 100% zoom at cover-fit (Math.max) so the map ALWAYS fills the chosen Width x Height
-        // box edge-to-edge with 1:1 unstretched pixels — including wide top strips like 100% x 70%
-        // (1440x336) — without forcing the driver to crank Zoom up to eliminate side gaps.
-        // <100% still zooms out cleanly; >100% zooms in further inside the panel.
         float coverScale = Math.max(safePanelW / activeW, safePanelH / activeH);
-        float zoom = Math.max(0.60f, Math.min(2.20f, mapZoomPct / 100f));
         float scale = coverScale * zoom;
 
         float virtW = activeW * scale;
