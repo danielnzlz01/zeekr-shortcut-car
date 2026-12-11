@@ -1606,7 +1606,7 @@
 
     <string name="auto_sunshade_group">自动遮阳帘（蓝牙 + 日落）</string>
     <string name="auto_sunshade_title">自动遮阳帘</string>
-    <string name="auto_sunshade_summary_off">离线运行：日落后连上手机蓝牙打开一次，日出后关闭一次</string>
+    <string name="auto_sunshade_summary_off">离线运行：日落后行车自动打开一次（不限手机），日出后关闭一次</string>
     <string name="auto_sunshade_summary_on">日出 %1$s · 日落 %2$s</string>
     <string name="auto_sunshade_summary_on_status">日出 %1$s · 日落 %2$s · %3$s</string>
     <string name="auto_sunshade_phone_title">目标手机蓝牙</string>

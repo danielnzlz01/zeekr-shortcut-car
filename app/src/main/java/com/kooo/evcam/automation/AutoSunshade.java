@@ -27,8 +27,11 @@ import com.kooo.evcam.UserExit;
 import com.kooo.evcam.blackbox.BlackBox;
 import com.kooo.evcam.button.CarMoves;
 import com.kooo.evcam.camera.CameraKeeper;
+import com.kooo.evcam.camera.ChannelFacts;
 import com.kooo.evcam.screen.Parked;
 import com.kooo.evcam.screen.ScreenState;
+import com.kooo.evcam.telemetry.CarAccess;
+import com.kooo.evcam.telemetry.CarNames;
 import com.kooo.evcam.telemetry.Readings;
 import com.kooo.evcam.telemetry.Sentry;
 import com.kooo.evcam.telemetry.Signal;
@@ -44,24 +47,26 @@ import java.util.TimeZone;
 import java.util.TreeSet;
 
 /**
- * Offline in-car Bluetooth Auto Sunshade:
+ * Offline in-car Auto Sunshade (driver-agnostic, no Bluetooth phone required):
  * <ul>
- *   <li>Opens the sunroof shade <b>once</b> per night when the target phone connects after sunset
- *       — OR immediately if sunset arrives while the phone is already connected (driving).</li>
+ *   <li>Opens the sunroof shade <b>once</b> per night whenever the car is awake/driving after sunset
+ *       — OR immediately if sunset arrives while driving.</li>
  *   <li>Subsequent trips during the same night do nothing (0 extra motor cycles when car is set
  *       to keep sunshade state on key-fob lock).</li>
- *   <li>If the phone never connects between sunset and sunrise, the shade never opens.</li>
- *   <li>Closes <b>once</b> after sunrise — while driving across sunrise, on the first daytime
- *       trip, <b>or autonomously while parked if the head unit is awake in Sentry Mode</b>
- *       (skipping synced Covered Trusted Areas) — ONLY if a night trip opened it during the ending
- *       night cycle.</li>
- *   <li>Works 100% offline (zero mobile data; NOAA solar math + cached car GPS), even in
- *       underground parking garages, in Drive (D), or when the phone has no Wi-Fi/data.</li>
+ *   <li>If nobody drives between sunset and sunrise, the shade never opens (protected by
+ *       {@link ScreenState#dark()}/{@link Parked#is()} against remote wakes/pre-climate).</li>
+ *   <li>Closes <b>once</b> after sunrise — while driving across sunrise, on the next daytime trip
+ *       (including multi-day covered-garage stays and prior Cloudy-Day Opens), <b>or autonomously
+ *       while parked if the head unit is awake in Sentry Mode</b> (skipping synced Covered Trusted
+ *       Areas) — whenever an auto-open hasn't been closed yet.</li>
+ *   <li>Acquires live {@link Telemetry} GPS while awake/driving (auto-paused by {@link Parked}
+ *       when parked) so leaving a covered home garage triggers immediate close for any driver.</li>
  * </ul>
  */
 public final class AutoSunshade implements ScreenState.Listener, Telemetry.Listener {
 
-    /** Check connected Bluetooth phones every 3 s while the car screen is lit. */
+    private static final String TELEMETRY_USER = "auto_sunshade";
+    /** Check sunshade state / covered-zone exit every 3 s while awake or driving. */
     private static final long POLL_MS = 3_000L;
     /** Minimum gap between sunshade actuation attempts (avoids motor chatter on retries). */
     private static final long RETRY_COOLDOWN_MS = 30_000L;
@@ -69,9 +74,13 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private static final long PARKED_EVAL_THROTTLE_MS = 30_000L;
     /** Minimum gap between Android LocationManager fallback refreshes when Telemetry GPS is unavailable. */
     private static final long ANDROID_LOC_REFRESH_MS = 60_000L;
+    /** Max cached-GPS age trusted to defer a driving close inside a covered zone while moving. */
+    static final long DRIVING_CACHED_GPS_MAX_AGE_MS = 3 * 60_000L;
+    /** Speed threshold (km/h) indicating the car is actively driving away from a garage. */
+    static final float DRIVING_MOVING_SPEED_KMH = 15.0f;
     private static final int MAX_RETRIES_PER_CYCLE = 2;
 
-    /** System hidden BT profile IDs for car-side phone calls (HFP client) and audio (A2DP sink). */
+    /** System hidden BT profile IDs kept for optional diagnostics / backwards compatibility. */
     private static final int PROFILE_HEADSET_CLIENT = 16;
     private static final int PROFILE_A2DP_SINK = 11;
 
@@ -159,10 +168,12 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 store.markNightOpened(solar.nightKey);
                 store.setLastStatus("Opened (remote) " + nowClock);
             } else if (open) {
-                // Daytime remote open (e.g. OpenZeekr Cloudy-Day Open) satisfies any pending
-                // overnight sunrise close so local offline catch-up does not close it upon
-                // leaving a covered garage on a cloudy day.
+                // Daytime remote open (e.g. OpenZeekr Cloudy-Day Open):
+                // 1) markDayClosed(dayKey) so today's daytime loop keeps it open, AND
+                // 2) markNightOpened(dayKey) so tonight doesn't double-open AND tomorrow morning
+                //    automatically closes it when sunny/driving!
                 store.markDayClosed(solar.dayKey);
+                store.markNightOpened(solar.dayKey);
                 store.setLastStatus("Opened (cloudy/remote) " + nowClock);
                 INSTANCE.cancelParkedSunrise();
             }
@@ -170,30 +181,50 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     }
 
     /**
-     * Pure decision rule (unit-tested in {@code AutoSunshadeTest}):
+     * Pure persistence check: true when an auto-open ({@code lastOpenedNightKey}) occurred on or
+     * after the most recent recorded close day ({@code lastClosedDayKey}), covering both normal
+     * overnight opens, multi-day covered-garage stays, and prior-day Cloudy-Day Opens.
+     */
+    public static boolean hasUnclosedOpen(String lastOpenedNightKey, String lastClosedDayKey) {
+        String opened = lastOpenedNightKey == null ? "" : lastOpenedNightKey.trim();
+        if (opened.isEmpty()) {
+            return false;
+        }
+        String closed = lastClosedDayKey == null ? "" : lastClosedDayKey.trim();
+        return closed.isEmpty() || opened.compareTo(closed) >= 0;
+    }
+
+    /**
+     * Pure driver-agnostic decision rule (unit-tested in {@code AutoSunshadeTest}):
      * <ul>
-     *   <li>Night + phone connected + not yet opened this night -&gt; {@link Action#OPEN}</li>
-     *   <li>Day + phone connected + opened during the ending night + not yet closed today -&gt; {@link Action#CLOSE}</li>
+     *   <li>Night + awake/driving in car + not yet opened this night -&gt; {@link Action#OPEN}</li>
+     *   <li>Day + awake/driving in car + an unclosed auto-open exists + not yet closed today -&gt; {@link Action#CLOSE}</li>
      *   <li>Otherwise -&gt; {@link Action#NONE}</li>
      * </ul>
      */
-    public static Decision evaluate(SolarTimes.Evaluation solar, boolean phoneConnected,
+    public static Decision evaluate(SolarTimes.Evaluation solar,
                                     String lastOpenedNightKey, String lastClosedDayKey) {
-        if (solar == null || !phoneConnected) {
+        if (solar == null) {
             return new Decision(Action.NONE, "");
         }
-        String opened = lastOpenedNightKey == null ? "" : lastOpenedNightKey;
-        String closed = lastClosedDayKey == null ? "" : lastClosedDayKey;
+        String opened = lastOpenedNightKey == null ? "" : lastOpenedNightKey.trim();
+        String closed = lastClosedDayKey == null ? "" : lastClosedDayKey.trim();
         if (solar.isNight) {
             if (!solar.nightKey.equals(opened)) {
                 return new Decision(Action.OPEN, solar.nightKey);
             }
             return new Decision(Action.NONE, "");
         }
-        if (solar.endingNightKey.equals(opened) && !solar.dayKey.equals(closed)) {
+        if (hasUnclosedOpen(opened, closed) && !solar.dayKey.equals(closed)) {
             return new Decision(Action.CLOSE, solar.dayKey);
         }
         return new Decision(Action.NONE, "");
+    }
+
+    /** Backwards-compatible overload (driver-agnostic: {@code phoneConnected} is no longer required). */
+    public static Decision evaluate(SolarTimes.Evaluation solar, boolean phoneConnected,
+                                    String lastOpenedNightKey, String lastClosedDayKey) {
+        return evaluate(solar, lastOpenedNightKey, lastClosedDayKey);
     }
 
     /**
@@ -212,13 +243,44 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     }
 
     /**
+     * Pure guard: avoid letting a stale overnight cached GPS coordinate (e.g. Home Garage) defer
+     * daytime closing indefinitely while the car is already actively driving away without a fresh
+     * satellite fix yet.
+     */
+    static boolean shouldTrustCachedGpsForDrivingDefer(long gpsAtMs, long nowWallMs, Float speedKmh) {
+        if (gpsAtMs <= 0L || nowWallMs < gpsAtMs) {
+            return false;
+        }
+        long ageMs = nowWallMs - gpsAtMs;
+        if (ageMs <= DRIVING_CACHED_GPS_MAX_AGE_MS) {
+            return true;
+        }
+        // If car is stationary / crawling inside a garage with weak GPS, still trust cached zone;
+        // once actively moving >= 15 km/h with stale GPS, stop deferring.
+        return speedKmh == null || speedKmh < DRIVING_MOVING_SPEED_KMH;
+    }
+
+    /** Pure check: true when the live ECARX sunshade step already matches the desired open/close state. */
+    static boolean isShadeAlreadyInTargetState(Action action, Integer liveShadeStep) {
+        if (action == null || liveShadeStep == null || liveShadeStep < 1 || liveShadeStep > 26) {
+            return false;
+        }
+        if (action == Action.CLOSE) {
+            return liveShadeStep == 1;
+        }
+        if (action == Action.OPEN) {
+            return liveShadeStep == 26;
+        }
+        return false;
+    }
+
+    /**
      * Pure decision rule for autonomous parked-awake sunrise close while Sentry Mode keeps the
      * head unit awake (unit-tested in {@code AutoSunshadeTest}):
      * <ul>
      *   <li>Never opens while parked (only closes after sunrise).</li>
      *   <li>Requires head unit awake ({@code !androidOff}) and Sentry/dark-recording active.</li>
-     *   <li>Requires a night trip to have opened the shade during {@code endingNightKey} and no
-     *       close recorded yet for {@code dayKey}.</li>
+     *   <li>Requires an unclosed auto-open and no close recorded yet for {@code dayKey}.</li>
      *   <li>Skips when {@code skipCoveredZones} is enabled and the car is inside a synced Covered
      *       Trusted Area.</li>
      * </ul>
@@ -233,9 +295,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (solar == null || androidOff || !sentryAwake || solar.isNight) {
             return new Decision(Action.NONE, "");
         }
-        String opened = lastOpenedNightKey == null ? "" : lastOpenedNightKey;
-        String closed = lastClosedDayKey == null ? "" : lastClosedDayKey;
-        if (!solar.endingNightKey.equals(opened) || solar.dayKey.equals(closed)) {
+        String opened = lastOpenedNightKey == null ? "" : lastOpenedNightKey.trim();
+        String closed = lastClosedDayKey == null ? "" : lastClosedDayKey.trim();
+        if (!hasUnclosedOpen(opened, closed) || solar.dayKey.equals(closed)) {
             return new Decision(Action.NONE, "");
         }
         if (skipCoveredZones && insideCoveredZoneName != null && !insideCoveredZoneName.trim().isEmpty()) {
@@ -244,7 +306,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         return new Decision(Action.CLOSE, solar.dayKey);
     }
 
-    /** Pure phone-matching rule: empty targetMac matches any connected non-LE phone. */
+    /** Pure phone-matching rule (kept for compatibility / diagnostics). */
     public static boolean matchesTargetPhone(String targetMac, Set<String> connectedMacs,
                                              boolean anyProfileConnected) {
         String target = targetMac == null ? "" : targetMac.trim();
@@ -265,6 +327,23 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         return anyProfileConnected;
     }
 
+    private boolean isDrivingNow() {
+        try {
+            return ChannelFacts.drivingNow();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * True when a human is awake in the car ({@code !ScreenState.dark() && !Parked.is()}) OR the
+     * vehicle is actively driving ({@code !ScreenState.androidOff() && isDrivingNow()}). Remote
+     * pre-climate / Sentry wakes while parked always return false.
+     */
+    private boolean isAwakeInCar() {
+        return (!ScreenState.dark() && !Parked.is()) || (!ScreenState.androidOff() && isDrivingNow());
+    }
+
     private void reconcile() {
         if (app == null) {
             return;
@@ -273,10 +352,10 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         boolean want = store.enabled() && !UserExit.isExited(app);
         if (want == watching) {
             if (want) {
-                if (ScreenState.dark() || Parked.is()) {
-                    scheduleParkedSunriseIfNeeded();
-                } else {
+                if (isAwakeInCar()) {
                     scheduleCheck();
+                } else {
+                    scheduleParkedSunriseIfNeeded();
                 }
             }
             return;
@@ -284,14 +363,17 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         watching = want;
         if (want) {
             Telemetry.get().addListener(this);
-            BlackBox.note("自动遮阳帘：已开启（本地蓝牙 + 哨兵日出兜底）");
-            if (ScreenState.dark() || Parked.is()) {
-                scheduleParkedSunriseIfNeeded();
-            } else {
+            // Acquire live GPS while awake/driving (Telemetry.setParked pauses GPS when parked)
+            Telemetry.get().acquire(app, TELEMETRY_USER);
+            BlackBox.note("自动遮阳帘：已开启（全驾驶者离线太阳时 + 哨兵日出兜底）");
+            if (isAwakeInCar()) {
                 scheduleCheck();
+            } else {
+                scheduleParkedSunriseIfNeeded();
             }
         } else {
             Telemetry.get().removeListener(this);
+            Telemetry.get().release(TELEMETRY_USER);
             main.removeCallbacks(pollTask);
             main.removeCallbacks(transitionTask);
             cancelParkedSunrise();
@@ -312,10 +394,12 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     @Override
     public void onScreenOff() {
         main.post(() -> {
-            main.removeCallbacks(pollTask);
-            main.removeCallbacks(transitionTask);
-            if (watching) {
-                scheduleParkedSunriseIfNeeded();
+            if (!isAwakeInCar()) {
+                main.removeCallbacks(pollTask);
+                main.removeCallbacks(transitionTask);
+                if (watching) {
+                    scheduleParkedSunriseIfNeeded();
+                }
             }
         });
     }
@@ -325,8 +409,14 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (!watching || app == null) {
             return;
         }
-        if (!ScreenState.dark() && !Parked.is()) {
+        if (isAwakeInCar()) {
             cacheLatestGpsIfAvailable();
+            if (parkedSunriseTargetWallMs > 0L) {
+                main.post(this::scheduleCheck);
+            } else if (ScreenState.dark() || Parked.is()) {
+                // Background-restarted drive (drivingNow=true while ScreenState still dark): ensure poll loop runs!
+                main.post(this::evaluateAndAct);
+            }
             return;
         }
         if (ScreenState.androidOff()) {
@@ -370,7 +460,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (!watching || app == null || ScreenState.androidOff()) {
             return;
         }
-        if (!ScreenState.dark() && !Parked.is()) {
+        if (isAwakeInCar()) {
             return;
         }
         AutoSunshadeStore store = AutoSunshadeStore.of(app);
@@ -378,7 +468,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return;
         }
         String opened = store.lastOpenedNightKey();
-        if (opened.isEmpty()) {
+        String closed = store.lastClosedDayKey();
+        if (!hasUnclosedOpen(opened, closed)) {
             return;
         }
         long nowMs = System.currentTimeMillis();
@@ -386,15 +477,11 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
                 store.sunriseOffsetMin(), store.sunsetOffsetMin());
         if (!solar.isNight) {
-            if (solar.endingNightKey.equals(opened)
-                    && !solar.dayKey.equals(store.lastClosedDayKey())
+            if (!solar.dayKey.equals(closed)
                     && !solar.dayKey.equals(store.lastParkedSkippedDayKey())
                     && isSentryAwakeForParkedClose()) {
                 onParkedSunriseDue();
             }
-            return;
-        }
-        if (!solar.nightKey.equals(opened)) {
             return;
         }
         long targetWallMs = solar.nextTransitionMs + 1_500L;
@@ -412,7 +499,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (!watching || app == null || inFlight || ScreenState.androidOff()) {
             return;
         }
-        if (!ScreenState.dark() && !Parked.is()) {
+        if (isAwakeInCar()) {
             return;
         }
         AutoSunshadeStore store = AutoSunshadeStore.of(app);
@@ -433,10 +520,10 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         boolean sentryAwake = isSentryAwakeForParkedClose();
         CarConfigStore carCfg = CarConfigStore.of(app);
         boolean skipCovered = carCfg.sunshadeSkipCoveredZones();
-        String coveredZone = skipCovered ? resolveInsideCoveredZone(carCfg, store) : null;
+        String coveredZone = skipCovered ? resolveInsideCoveredZone(carCfg, store, false) : null;
 
         if (sentryAwake && skipCovered && coveredZone != null
-                && solar.endingNightKey.equals(store.lastOpenedNightKey())
+                && hasUnclosedOpen(store.lastOpenedNightKey(), store.lastClosedDayKey())
                 && !solar.dayKey.equals(store.lastClosedDayKey())) {
             // Record ONLY parked skip (not markDayClosed) so leaving the covered garage for a
             // daytime drive still triggers the missed sunrise close!
@@ -457,6 +544,13 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (decision.action != Action.CLOSE) {
             return;
         }
+        if (isShadeAlreadyInTargetState(decision.action, readLiveSunshadeStep())) {
+            String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
+            store.markDayClosed(decision.cycleKey);
+            store.setLastStatus("Already closed " + nowClock);
+            BlackBox.note("自动遮阳帘：停车日出检查发现已关闭，跳过动作 (" + decision.cycleKey + ")");
+            return;
+        }
 
         long elapsed = SystemClock.elapsedRealtime();
         if (decision.cycleKey.equals(retryCycleKey)) {
@@ -474,7 +568,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
 
         inFlight = true;
         lastAttemptElapsedMs = elapsed;
-        BlackBox.note("自动遮阳帘：停车哨兵日出到达，离线关闭昨夜打开的遮阳帘 (" + decision.cycleKey + ")");
+        BlackBox.note("自动遮阳帘：停车哨兵日出到达，离线关闭未关闭的遮阳帘 (" + decision.cycleKey + ")");
         CarMoves.runRemote(app, "auto_sunshade_parked_close", CarMoves.sunshade(false), (res, detail) -> main.post(() -> {
             inFlight = false;
             String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
@@ -490,14 +584,15 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 BlackBox.noteImportant("自动遮阳帘：停车离线关闭失败 " + res
                         + (detail == null ? "" : " " + detail));
                 if (retryCount < MAX_RETRIES_PER_CYCLE && watching && !ScreenState.androidOff()
-                        && (ScreenState.dark() || Parked.is())) {
+                        && !isAwakeInCar()) {
                     main.postDelayed(parkedSunriseTask, RETRY_COOLDOWN_MS + 1_000L);
                 }
             }
         }));
     }
 
-    private String resolveInsideCoveredZone(CarConfigStore carCfg, AutoSunshadeStore sunStore) {
+    private String resolveInsideCoveredZone(CarConfigStore carCfg, AutoSunshadeStore sunStore,
+                                            boolean forDriving) {
         List<CarConfigStore.TrustedZone> zones = carCfg.trustedZones();
         if (zones.isEmpty()) {
             return null;
@@ -510,19 +605,48 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         double lastLat = carCfg.lastValidGpsLat();
         double lastLon = carCfg.lastValidGpsLon();
         if (SolarTimes.isValidCoordinate(lastLat, lastLon)) {
-            return CarConfigStore.matchCoveredZone(lastLat, lastLon, zones);
+            if (!forDriving || shouldTrustCachedGpsForDrivingDefer(
+                    carCfg.lastValidGpsAtMs(),
+                    System.currentTimeMillis(),
+                    st != null ? st.speedKmh : null)) {
+                return CarConfigStore.matchCoveredZone(lastLat, lastLon, zones);
+            }
+            return null;
         }
-        if (sunStore.hasCoords()) {
+        if (!forDriving && sunStore.hasCoords()) {
             return CarConfigStore.matchCoveredZone(sunStore.lat(), sunStore.lon(), zones);
         }
         return null;
+    }
+
+    private static Integer readLiveSunshadeStep() {
+        try {
+            CarAccess access = Telemetry.get().carAccess();
+            if (access != null) {
+                Integer step = access.read(Signal.SUNROOF_SHADE.id, CarNames.sunroofShadeWindow());
+                if (step == null) {
+                    step = access.read(Signal.SUNROOF_SHADE.id, CarNames.zone(CarNames.ALL));
+                }
+                if (step == null) {
+                    step = access.read(Signal.SUNROOF_SHADE.id);
+                }
+                if (step != null && step >= 1 && step <= 26) {
+                    return step;
+                }
+            }
+            Readings r = Telemetry.get().readings();
+            Integer cached = r != null ? r.code(Signal.SUNROOF_SHADE) : null;
+            return (cached != null && cached >= 1 && cached <= 26) ? cached : null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private void scheduleCheck() {
         main.removeCallbacks(pollTask);
         main.removeCallbacks(transitionTask);
         cancelParkedSunrise();
-        if (!watching || ScreenState.dark() || Parked.is()) {
+        if (!watching || !isAwakeInCar()) {
             return;
         }
         pollTick();
@@ -530,7 +654,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     }
 
     private void onSolarTransition() {
-        if (!watching || ScreenState.dark() || Parked.is()) {
+        if (!watching || !isAwakeInCar()) {
             return;
         }
         BlackBox.note("自动遮阳帘：日出/日落时刻到达，立即检查");
@@ -540,7 +664,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
 
     private void scheduleNextSolarTransition() {
         main.removeCallbacks(transitionTask);
-        if (!watching || app == null || ScreenState.dark() || Parked.is()) {
+        if (!watching || app == null || !isAwakeInCar()) {
             return;
         }
         AutoSunshadeStore store = AutoSunshadeStore.of(app);
@@ -556,7 +680,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
 
     private void pollTick() {
         main.removeCallbacks(pollTask);
-        if (!watching || ScreenState.dark() || Parked.is()) {
+        if (!watching || !isAwakeInCar()) {
             return;
         }
         cacheLatestGpsIfAvailable();
@@ -565,22 +689,18 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     }
 
     private void evaluateAndAct() {
-        if (!watching || app == null || inFlight || ScreenState.dark() || Parked.is()) {
+        if (!watching || app == null || inFlight || !isAwakeInCar()) {
             return;
         }
         AutoSunshadeStore store = AutoSunshadeStore.of(app);
         if (!store.enabled()) {
             return;
         }
-        boolean connected = isTargetPhoneConnected(app, store.phoneMac());
-        if (!connected) {
-            return;
-        }
         long nowMs = System.currentTimeMillis();
         SolarTimes.Evaluation solar = SolarTimes.evaluate(
                 nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
                 store.sunriseOffsetMin(), store.sunsetOffsetMin());
-        Decision decision = evaluate(solar, true, store.lastOpenedNightKey(), store.lastClosedDayKey());
+        Decision decision = evaluate(solar, store.lastOpenedNightKey(), store.lastClosedDayKey());
         if (decision.action == Action.NONE) {
             lastDeferredCoveredZone = "";
             return;
@@ -588,7 +708,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (decision.action == Action.CLOSE) {
             CarConfigStore carCfg = CarConfigStore.of(app);
             boolean skipCovered = carCfg.sunshadeSkipCoveredZones();
-            String coveredZone = skipCovered ? resolveInsideCoveredZone(carCfg, store) : null;
+            String coveredZone = skipCovered ? resolveInsideCoveredZone(carCfg, store, true) : null;
             if (shouldDeferDrivingClose(decision.action, skipCovered, coveredZone)) {
                 if (!coveredZone.equals(lastDeferredCoveredZone)) {
                     lastDeferredCoveredZone = coveredZone;
@@ -599,6 +719,21 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             }
         }
         lastDeferredCoveredZone = "";
+
+        boolean open = decision.action == Action.OPEN;
+        if (isShadeAlreadyInTargetState(decision.action, readLiveSunshadeStep())) {
+            String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
+            retryCount = 0;
+            if (open) {
+                store.markNightOpened(decision.cycleKey);
+                store.setLastStatus("Already open " + nowClock);
+            } else {
+                store.markDayClosed(decision.cycleKey);
+                store.setLastStatus("Already closed " + nowClock);
+            }
+            BlackBox.note("自动遮阳帘：已在目标位置（" + (open ? "全开" : "全关") + "），跳过动作 (" + decision.cycleKey + ")");
+            return;
+        }
 
         long elapsed = SystemClock.elapsedRealtime();
         if (decision.cycleKey.equals(retryCycleKey)) {
@@ -613,11 +748,10 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             retryCount = 0;
         }
 
-        boolean open = decision.action == Action.OPEN;
         inFlight = true;
         lastAttemptElapsedMs = elapsed;
         String label = open ? "auto_sunshade_open" : "auto_sunshade_close";
-        BlackBox.note("自动遮阳帘：" + (open ? "日落后手机已连，打开遮阳帘" : "日出后关闭昨夜打开的遮阳帘")
+        BlackBox.note("自动遮阳帘：" + (open ? "日落后行车打开遮阳帘" : "日出后关闭遮阳帘")
                 + " (" + decision.cycleKey + ")");
         CarMoves.runRemote(app, label, CarMoves.sunshade(open), (res, detail) -> main.post(() -> {
             inFlight = false;
@@ -663,6 +797,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (st != null && st.latitude != null && st.longitude != null
                 && SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
             store.setCoords(st.latitude, st.longitude);
+            CarConfigStore.of(context).recordLastValidGps(st.latitude, st.longitude, System.currentTimeMillis());
             return true;
         }
         long nowElapsed = SystemClock.elapsedRealtime();
@@ -692,6 +827,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             }
             if (best != null) {
                 store.setCoords(best.getLatitude(), best.getLongitude());
+                long fixWallMs = best.getTime() > 0L ? best.getTime() : System.currentTimeMillis();
+                CarConfigStore.of(context).recordLastValidGps(best.getLatitude(), best.getLongitude(), fixWallMs);
                 return true;
             }
         } catch (RuntimeException ignored) {

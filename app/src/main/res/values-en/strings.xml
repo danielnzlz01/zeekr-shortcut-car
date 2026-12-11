@@ -1598,7 +1598,7 @@
 
     <string name="auto_sunshade_group">Auto Sunshade (BT + Sunset)</string>
     <string name="auto_sunshade_title">Auto Sunshade</string>
-    <string name="auto_sunshade_summary_off">100% offline: opens once after sunset on phone BT connect, closes once after sunrise</string>
+    <string name="auto_sunshade_summary_off">100% offline: opens once after sunset for any driver, closes once after sunrise</string>
     <string name="auto_sunshade_summary_on">Sunrise %1$s · Sunset %2$s</string>
     <string name="auto_sunshade_summary_on_status">Sunrise %1$s · Sunset %2$s · %3$s</string>
     <string name="auto_sunshade_phone_title">Target phone (Bluetooth)</string>

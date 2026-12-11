@@ -171,14 +171,8 @@ final class AutoSunshadeRows {
 
         Preference phone = fragment.findPreference(KEY_PHONE);
         if (phone != null) {
-            phone.setVisible(true);
-            String mac = store.phoneMac();
-            String name = store.phoneName();
-            if (mac.isEmpty()) {
-                phone.setSummary(R.string.auto_sunshade_phone_any);
-            } else {
-                phone.setSummary(name.isEmpty() ? mac : (name + " (" + mac + ")"));
-            }
+            // Driver-agnostic: Auto Sunshade no longer requires a specific Bluetooth phone.
+            phone.setVisible(false);
         }
 
         Preference location = fragment.findPreference(KEY_LOCATION);
