@@ -195,6 +195,18 @@
                 <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
             </intent-filter>
         </receiver>
+
+        <!-- Fork: recover after overnight 03:00 AM cold reboots for any driver (non-wakeup ELAPSED_REALTIME alarm) -->
+        <receiver
+            android:name=".CarWakeAlarmReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="io.github.dts88.zeekrshortcut.ACTION_WAKE_TICK" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

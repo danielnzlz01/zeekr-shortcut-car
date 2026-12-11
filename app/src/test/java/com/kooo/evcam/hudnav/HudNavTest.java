@@ -88,8 +88,8 @@ public class HudNavTest {
         int panelW = 1080;
         int panelH = 340;
 
-        // 1. Zoom 100% fills the full chosen panel (1080x340) edge-to-edge at exact 1:1 ratio
-        // via cover-fit, using cropFocusYPct to frame vertically without forcing the driver to zoom in.
+        // 1. Zoom 100% fills the full chosen panel (1080x340) edge-to-edge showing the ENTIRE
+        // cluster frame (0..1 x 0..1) so top turn banner, car arrow, and bottom ETA banner are all visible!
         HudNavConfig fit100 = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
@@ -97,37 +97,39 @@ public class HudNavTest {
         HudNavConfig.ViewportProjection p100 = fit100.computeViewportProjection(true, 800, 480, panelW, panelH);
         assertEquals(panelW, p100.drawWidth);
         assertEquals(panelH, p100.drawHeight);
-        assertEquals(1.0f, p100.sourceCrop.width(), 0.01f);
-        float mapped100 = (p100.sourceCrop.width() * 800f) / (p100.sourceCrop.height() * 480f);
-        assertEquals((float) panelW / (float) panelH, mapped100, 0.02f);
+        assertEquals(0f, p100.sourceCrop.left, 0.001f);
+        assertEquals(1f, p100.sourceCrop.right, 0.001f);
+        assertEquals(0f, p100.sourceCrop.top, 0.001f);
+        assertEquals(1f, p100.sourceCrop.bottom, 0.001f);
 
-        // 2. Zoom 60% shrinks inside the panel cleanly while preserving exact 1:1 ratio.
+        // 2. Zoom 60% shrinks inside the panel cleanly while keeping the entire cluster frame visible.
         HudNavConfig out60 = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
                 50, 0, 75, 70, 60, 68, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig.ViewportProjection p60 = out60.computeViewportProjection(true, 800, 480, panelW, panelH);
-        assertTrue("Expected zoomed-out drawWidth < cover drawWidth", p60.drawWidth < p100.drawWidth);
-        float mapped60 = (p60.sourceCrop.width() * 800f) / (p60.sourceCrop.height() * 480f);
-        assertEquals((float) p60.drawWidth / (float) p60.drawHeight, mapped60, 0.02f);
+        assertEquals(Math.round(panelW * 0.60f), p60.drawWidth);
+        assertEquals(Math.round(panelH * 0.60f), p60.drawHeight);
+        assertEquals(1f, p60.sourceCrop.width(), 0.001f);
+        assertEquals(1f, p60.sourceCrop.height(), 0.001f);
 
-        // 3. cropFocusYPct pans vertically cleanly on both 100% cover-fit and 200% zoom-in.
+        // 3. cropFocusYPct pans vertically cleanly when zoomed in (>100%).
         HudNavConfig topFocus = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 0, 75, 70, 100, 15, 85, 60, 55, 8, false, false, false, false, false);
+                50, 0, 75, 70, 150, 15, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig bottomFocus = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 0, 75, 70, 100, 85, 85, 60, 55, 8, false, false, false, false, false);
-        HudNavConfig.ViewportProjection pTop = topFocus.computeViewportProjection(true, 800, 480, panelW, panelH);
-        HudNavConfig.ViewportProjection pBot = bottomFocus.computeViewportProjection(true, 800, 480, panelW, panelH);
+                50, 0, 75, 70, 150, 85, 85, 60, 55, 8, false, false, false, false, false);
+        HudNavConfig.ViewportProjection pTop = topFocus.computeViewportProjection(true, 1280, 720, panelW, panelH);
+        HudNavConfig.ViewportProjection pBot = bottomFocus.computeViewportProjection(true, 1280, 720, panelW, panelH);
         assertEquals(panelW, pTop.drawWidth);
         assertEquals(panelH, pTop.drawHeight);
         assertTrue("Expected vertical pan when cropFocusYPct increases", pBot.sourceCrop.top > pTop.sourceCrop.top + 0.15f);
 
-        // 4. Exact 3.0:1 panoramic 1280x720 cluster stream (height_margin=296 -> 1280x424 active strip)
-        // fills full 1440x480 Display 3 edge-to-edge at 100% zoom!
+        // 4. Full HUD (100% x 100% = 1440x480) shows full 1280x720 cluster frame (0..1 x 0..1)
+        // edge-to-edge WITHOUT slicing off the top turn banner or bottom car arrow + ETA banner!
         HudNavConfig fullHud = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
@@ -136,15 +138,15 @@ public class HudNavTest {
         assertEquals(1440, fullRect.width);
         assertEquals(480, fullRect.height);
         HudNavConfig.ViewportProjection pWide = fullHud.computeViewportProjection(true, 1280, 720, fullRect.width, fullRect.height);
-        assertEquals(148f / 720f, pWide.sourceCrop.top, 0.002f);
-        assertEquals(572f / 720f, pWide.sourceCrop.bottom, 0.002f);
+        assertEquals(0f, pWide.sourceCrop.top, 0.001f);
+        assertEquals(1f, pWide.sourceCrop.bottom, 0.001f);
+        assertEquals(0f, pWide.sourceCrop.left, 0.001f);
+        assertEquals(1f, pWide.sourceCrop.right, 0.001f);
         assertEquals(1440, pWide.drawWidth);
         assertEquals(480, pWide.drawHeight);
-        float mappedWide = (pWide.sourceCrop.width() * 1280f) / (pWide.sourceCrop.height() * 720f);
-        assertEquals(3.0f, mappedWide, 0.03f);
 
         // 5. Top Strip (100% width x 70% height = 1440x336) fills FULL 1440px width at 100% zoom
-        // with 100% horizontal FOV (zero horizontal crop, 1:1 unstretched pixels)!
+        // with full cluster frame visible (turn banner + arrow + ETA)!
         HudNavConfig topStrip = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
@@ -156,14 +158,13 @@ public class HudNavTest {
         assertEquals(1440, pStrip.drawWidth);
         assertEquals(336, pStrip.drawHeight);
         assertEquals(1.0f, pStrip.sourceCrop.width(), 0.002f);
-        float mappedStrip = (pStrip.sourceCrop.width() * 1280f) / (pStrip.sourceCrop.height() * 720f);
-        assertEquals(1440f / 336f, mappedStrip, 0.03f);
+        assertEquals(1.0f, pStrip.sourceCrop.height(), 0.002f);
     }
 
     @Test
     public void widescreenMarginSurvives32AlignedDecoderHeightAndFrameBoundsDetectsActiveStrip() {
         // Qualcomm Venus/Iris H.264 decoders can report 32-aligned 736 height for 720p streams:
-        // widescreenMarginH=296 must still apply instead of reverting to 16:9.
+        // cluster projection still fills 1440x480 cleanly with full 0..1 frame visible.
         HudNavConfig fullHud = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
@@ -171,8 +172,8 @@ public class HudNavTest {
         HudNavConfig.ViewportProjection p736 = fullHud.computeViewportProjection(true, 1280, 736, 1440, 480);
         assertEquals(1440, p736.drawWidth);
         assertEquals(480, p736.drawHeight);
-        assertTrue("Expected top letterbox crop > 0.18 on 736p, got " + p736.sourceCrop.top,
-                p736.sourceCrop.top > 0.18f);
+        assertEquals(0f, p736.sourceCrop.top, 0.001f);
+        assertEquals(1f, p736.sourceCrop.bottom, 0.001f);
 
         // Active frame bounds helper: centered 1280x424 letterbox inside 160x90 -> y=21..79%, x=0..100%
         int w = 160;
