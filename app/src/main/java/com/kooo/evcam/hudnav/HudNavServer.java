@@ -66,6 +66,8 @@ public final class HudNavServer implements ScreenState.Listener {
     private volatile HudNavWindow activeWindow;
     private volatile HudNavWindow.StatusCallback activeStatusCallback;
     private volatile boolean sideViewActive;
+    private volatile HudNavConfig.HudRect sideViewLeftRect;
+    private volatile HudNavConfig.HudRect sideViewRightRect;
     private volatile boolean nightMode;
     private volatile boolean telemetryAcquired;
     private volatile HudNavConfig pendingSaveConfig;
@@ -117,9 +119,40 @@ public final class HudNavServer implements ScreenState.Listener {
         HudNavServer srv = instance;
         if (srv == null) return;
         srv.sideViewActive = active;
+        if (!active) {
+            srv.sideViewLeftRect = null;
+            srv.sideViewRightRect = null;
+        }
         HudNavWindow w = srv.activeWindow;
         if (w != null) {
             w.setSideViewActive(active);
+            if (!active) {
+                w.setSideViewCutoutBounds(null, null);
+            }
+        }
+    }
+
+    /**
+     * Called by {@code SideViewHudWindow} with exact Display 3 pixel bounds for any active left
+     * and/or right blind-spot / turn-signal camera panel so {@link HudNavWindow} punches a pure
+     * transparent cutout underneath/over them (SurfaceFlinger Z-order independent).
+     */
+    public static void onSideViewHudBounds(
+            com.kooo.evcam.zeekr.HudPicture.Rect left,
+            com.kooo.evcam.zeekr.HudPicture.Rect right
+    ) {
+        HudNavServer srv = instance;
+        if (srv == null) return;
+        HudNavConfig.HudRect l = (left != null && left.width > 0 && left.height > 0)
+                ? new HudNavConfig.HudRect(left.left, left.top, left.width, left.height) : null;
+        HudNavConfig.HudRect r = (right != null && right.width > 0 && right.height > 0)
+                ? new HudNavConfig.HudRect(right.left, right.top, right.width, right.height) : null;
+        srv.sideViewLeftRect = l;
+        srv.sideViewRightRect = r;
+        srv.sideViewActive = (l != null || r != null);
+        HudNavWindow w = srv.activeWindow;
+        if (w != null) {
+            w.setSideViewCutoutBounds(l, r);
         }
     }
 
@@ -305,6 +338,7 @@ public final class HudNavServer implements ScreenState.Listener {
             window.updateConfig(persistedCfg);
             window.setNight(nightMode);
             window.setSideViewActive(sideViewActive);
+            window.setSideViewCutoutBounds(sideViewLeftRect, sideViewRightRect);
 
             synchronized (LOCK) {
                 if (!listening || gen != generation || activeClient != socket) {

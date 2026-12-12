@@ -100,14 +100,18 @@ public final class HudNavConfig {
     public final int heightPct;
     /** Uniform map zoom 60..220 (%). Higher zooms in cleanly with 1:1 aspect ratio. */
     public final int mapZoomPct;
-    /** Vertical Waze map crop focus 0..100 (68 = centers Waze blue car arrow in lower third). */
+    /** Vertical Waze map crop focus 0..100 (72 = centers Waze blue car arrow in lower third). */
     public final int cropFocusYPct;
+    /** Horizontal no-route main-display pan 0..100 (50 = default centered; ~75 skips left Waze card). */
+    public final int mainPanXPct;
     /** Day opacity 30..100 (%). */
     public final int opacityPct;
     /** Night brightness multiplier 20..100 (%). */
     public final int nightBrightnessPct;
     /** Black-crush / luma-key strength 0..100 tuned for Waze Always Dark (0 = off, 55 = default). */
     public final int blackCrush;
+    /** RGB brightness boost 100..180 (%) applied via GPU ColorMatrix (default 130%). */
+    public final int brightnessBoostPct;
     /** Edge vignette feather 0..30 (%). */
     public final int edgeFadePct;
     /** Legacy flag kept for JSON backward compatibility (SideView now renders strictly in front of HUD). */
@@ -123,6 +127,14 @@ public final class HudNavConfig {
     /** Active vertical letterbox height_margin for 1280x720 widescreen cluster streams (default 296 -> 1280x424 = 3.02:1). */
     public final int widescreenMarginH;
 
+    public static final int DEFAULT_POS_X_PCT = 50;
+    public static final int DEFAULT_POS_Y_PCT = -20;
+    public static final int DEFAULT_WIDTH_PCT = 100;
+    public static final int DEFAULT_HEIGHT_PCT = 80;
+    public static final int DEFAULT_MAP_ZOOM_PCT = 100;
+    public static final int DEFAULT_CROP_FOCUS_Y_PCT = 72;
+    public static final int DEFAULT_MAIN_PAN_X_PCT = 50;
+    public static final int DEFAULT_BRIGHTNESS_BOOST_PCT = 130;
     public static final int DEFAULT_WIDESCREEN_MARGIN_H = 296;
     public static final int DEFAULT_EDGE_FADE_PCT = 8;
 
@@ -151,11 +163,13 @@ public final class HudNavConfig {
                 legacyVertToY(vertical),
                 legacySizeToWidth(size),
                 legacySizeToHeight(size),
-                100,
-                68,
+                DEFAULT_MAP_ZOOM_PCT,
+                DEFAULT_CROP_FOCUS_Y_PCT,
+                DEFAULT_MAIN_PAN_X_PCT,
                 opacityPct,
                 nightBrightnessPct,
                 blackCrush,
+                DEFAULT_BRIGHTNESS_BOOST_PCT,
                 edgeFadePct,
                 autoFadeOnBlindSpot,
                 onlyWhileNavigating,
@@ -197,11 +211,13 @@ public final class HudNavConfig {
                 posYPct,
                 widthPct,
                 heightPct,
-                100,
+                DEFAULT_MAP_ZOOM_PCT,
                 cropFocusYPct,
+                DEFAULT_MAIN_PAN_X_PCT,
                 opacityPct,
                 nightBrightnessPct,
                 blackCrush,
+                DEFAULT_BRIGHTNESS_BOOST_PCT,
                 edgeFadePct,
                 autoFadeOnBlindSpot,
                 onlyWhileNavigating,
@@ -246,9 +262,11 @@ public final class HudNavConfig {
                 heightPct,
                 mapZoomPct,
                 cropFocusYPct,
+                DEFAULT_MAIN_PAN_X_PCT,
                 opacityPct,
                 nightBrightnessPct,
                 blackCrush,
+                DEFAULT_BRIGHTNESS_BOOST_PCT,
                 edgeFadePct,
                 autoFadeOnBlindSpot,
                 onlyWhileNavigating,
@@ -282,6 +300,58 @@ public final class HudNavConfig {
             boolean previewPills,
             int widescreenMarginH
     ) {
+        this(
+                enabled,
+                cropPreset,
+                position,
+                size,
+                vertical,
+                posXPct,
+                posYPct,
+                widthPct,
+                heightPct,
+                mapZoomPct,
+                cropFocusYPct,
+                DEFAULT_MAIN_PAN_X_PCT,
+                opacityPct,
+                nightBrightnessPct,
+                blackCrush,
+                DEFAULT_BRIGHTNESS_BOOST_PCT,
+                edgeFadePct,
+                autoFadeOnBlindSpot,
+                onlyWhileNavigating,
+                showArrivalPill,
+                showCameraAlerts,
+                previewPills,
+                widescreenMarginH
+        );
+    }
+
+    public HudNavConfig(
+            boolean enabled,
+            String cropPreset,
+            String position,
+            String size,
+            String vertical,
+            int posXPct,
+            int posYPct,
+            int widthPct,
+            int heightPct,
+            int mapZoomPct,
+            int cropFocusYPct,
+            int mainPanXPct,
+            int opacityPct,
+            int nightBrightnessPct,
+            int blackCrush,
+            int brightnessBoostPct,
+            int edgeFadePct,
+            boolean autoFadeOnBlindSpot,
+            boolean onlyWhileNavigating,
+            boolean showArrivalPill,
+            boolean showCameraAlerts,
+            boolean previewPills,
+            int widescreenMarginH
+    ) {
         this.enabled = enabled;
         this.cropPreset = sanitizeCrop(cropPreset);
         this.position = sanitizePos(position);
@@ -293,9 +363,11 @@ public final class HudNavConfig {
         this.heightPct = clampInt(heightPct, 30, 100);
         this.mapZoomPct = clampInt(mapZoomPct, 60, 220);
         this.cropFocusYPct = clampInt(cropFocusYPct, 0, 100);
+        this.mainPanXPct = clampInt(mainPanXPct, 0, 100);
         this.opacityPct = clampInt(opacityPct, 30, 100);
         this.nightBrightnessPct = clampInt(nightBrightnessPct, 20, 100);
         this.blackCrush = clampInt(blackCrush, 0, 100);
+        this.brightnessBoostPct = clampInt(brightnessBoostPct, 100, 180);
         this.edgeFadePct = clampInt(edgeFadePct, 0, 30);
         this.autoFadeOnBlindSpot = autoFadeOnBlindSpot;
         this.onlyWhileNavigating = onlyWhileNavigating;
@@ -312,15 +384,17 @@ public final class HudNavConfig {
                 POS_CENTER,
                 SIZE_MEDIUM,
                 VERT_MIDDLE,
-                50,
-                0,
-                54,
-                76,
-                100,
-                68,
+                DEFAULT_POS_X_PCT,
+                DEFAULT_POS_Y_PCT,
+                DEFAULT_WIDTH_PCT,
+                DEFAULT_HEIGHT_PCT,
+                DEFAULT_MAP_ZOOM_PCT,
+                DEFAULT_CROP_FOCUS_Y_PCT,
+                DEFAULT_MAIN_PAN_X_PCT,
                 85,
                 60,
                 55,
+                DEFAULT_BRIGHTNESS_BOOST_PCT,
                 DEFAULT_EDGE_FADE_PCT,
                 false,
                 false,
@@ -367,9 +441,11 @@ public final class HudNavConfig {
                     optInt(o, "heightPct", legacySizeToHeight(sz)),
                     optInt(o, "mapZoomPct", d.mapZoomPct),
                     optInt(o, "cropFocusYPct", d.cropFocusYPct),
+                    optInt(o, "mainPanXPct", d.mainPanXPct),
                     optInt(o, "opacityPct", d.opacityPct),
                     optInt(o, "nightBrightnessPct", d.nightBrightnessPct),
                     optInt(o, "blackCrush", d.blackCrush),
+                    optInt(o, "brightnessBoostPct", d.brightnessBoostPct),
                     optInt(o, "edgeFadePct", d.edgeFadePct),
                     optBool(o, "autoFadeOnBlindSpot", d.autoFadeOnBlindSpot),
                     optBool(o, "onlyWhileNavigating", d.onlyWhileNavigating),
@@ -396,9 +472,11 @@ public final class HudNavConfig {
         o.addProperty("heightPct", heightPct);
         o.addProperty("mapZoomPct", mapZoomPct);
         o.addProperty("cropFocusYPct", cropFocusYPct);
+        o.addProperty("mainPanXPct", mainPanXPct);
         o.addProperty("opacityPct", opacityPct);
         o.addProperty("nightBrightnessPct", nightBrightnessPct);
         o.addProperty("blackCrush", blackCrush);
+        o.addProperty("brightnessBoostPct", brightnessBoostPct);
         o.addProperty("edgeFadePct", edgeFadePct);
         o.addProperty("autoFadeOnBlindSpot", autoFadeOnBlindSpot);
         o.addProperty("onlyWhileNavigating", onlyWhileNavigating);
@@ -414,7 +492,7 @@ public final class HudNavConfig {
      * When {@code fromCluster} is true (clean cluster map video), uses the full frame uncropped.
      * Otherwise trims the Android Auto dock/rail and right-hand Coolwalk card according to
      * {@link #cropPreset}, and positions the vertical slice via {@link #cropFocusYPct} (default
-     * 68 -> top ~0.22, bottom ~0.90 so Waze's blue car arrow sits cleanly in the lower third).
+     * 72 -> centers Waze's blue car arrow in the lower third).
      */
     public CropRectF computeSourceCropRect(boolean fromCluster) {
         if (fromCluster) {
@@ -472,17 +550,20 @@ public final class HudNavConfig {
     }
 
     /**
-     * Viewport projection supporting edge-to-edge fill ({@code 100%}), zoom-out ({@code 60..99%}),
-     * and zoom-in ({@code 101..220%}).
+     * Strictly 1:1 square-pixel viewport projection supporting zoom-out ({@code 60..99%}),
+     * natural fit ({@code 100%}), and uniform zoom-in ({@code 101..220%}).
      *
-     * <p>For {@code fromCluster}: Waze/Maps cluster projection draws full-frame ({@code 0..100%}
-     * height — top turn banner at {@code y~0.03..0.16}, car arrow at {@code y~0.70..0.82}, bottom
-     * ETA/km/min banner at {@code y~0.85..0.97}) even when Android Auto SDR carries
-     * {@code height_margin=296}. Furthermore, Zeekr 7X Display 3 ({@code 1440x480}) optically
-     * compresses horizontally to ~{@code 2.3:1} on the windshield. Mapping full {@code 0..1 x 0..1}
-     * across {@code panelWidth x panelHeight} at {@code 100%} zoom therefore fills Display 3
-     * edge-to-edge while keeping BOTH banners and the navigation arrow 100% visible with natural
-     * proportions on glass.</p>
+     * <p>For {@code fromCluster}: Display 3 ({@code 1440x480}) has true 1:1 square pixels and
+     * Waze renders full {@code 16:9} ({@code 1280x720}) even with {@code height_margin=296}.
+     * At {@code zoom <= 100%}, fit-inside ({@code contain}) preserves the exact source aspect ratio
+     * centered inside {@code panelWidth x panelHeight} with zero horizontal stretch. At
+     * {@code zoom > 100%}, uniform scaling smoothly expands width up to {@code panelWidth} before
+     * cropping vertically around {@link #cropFocusYPct}.</p>
+     *
+     * <p>For {@code !fromCluster} (no-route main-display fallback): preserves 1:1 square pixels,
+     * centers vertically on {@link #cropFocusYPct} (default {@code 72%} for Waze's lower-third
+     * blue car arrow), and pans horizontally via {@link #mainPanXPct} ({@code 50%} = default base,
+     * {@code ~75%} skips Waze's left "Conducir ahora" card {@code x=0.08..0.34}).</p>
      */
     public ViewportProjection computeViewportProjection(
             boolean fromCluster,
@@ -496,31 +577,40 @@ public final class HudNavConfig {
         float zoom = Math.max(0.60f, Math.min(2.20f, mapZoomPct / 100f));
 
         if (fromCluster) {
-            if (zoom < 1.0f) {
-                int drawW = Math.max(1, Math.round(safePanelW * zoom));
-                int drawH = Math.max(1, Math.round(safePanelH * zoom));
-                int drawLeft = Math.max(0, (safePanelW - drawW) / 2);
-                int drawTop = Math.max(0, (safePanelH - drawH) / 2);
-                return new ViewportProjection(drawLeft, drawTop, drawW, drawH, new CropRectF(0f, 0f, 1f, 1f));
+            if (srcWidth <= 0 || srcHeight <= 0) {
+                return new ViewportProjection(0, 0, safePanelW, safePanelH, new CropRectF(0f, 0f, 1f, 1f));
             }
-            float visW = Math.min(1f, Math.max(0.10f, 1f / zoom));
-            float visH = Math.min(1f, Math.max(0.10f, 1f / zoom));
+            float containScale = Math.min((float) safePanelW / srcWidth, (float) safePanelH / srcHeight);
+            float scale = containScale * zoom;
+            float virtW = srcWidth * scale;
+            float virtH = srcHeight * scale;
+            int drawW = Math.min(safePanelW, Math.max(1, Math.round(virtW)));
+            int drawH = Math.min(safePanelH, Math.max(1, Math.round(virtH)));
+            int drawLeft = Math.max(0, (safePanelW - drawW) / 2);
+            int drawTop = Math.max(0, (safePanelH - drawH) / 2);
+
+            float visW = Math.min(1f, Math.max(0.05f, (drawW / scale) / srcWidth));
+            float visH = Math.min(1f, Math.max(0.05f, (drawH / scale) / srcHeight));
             float left = (1f - visW) * 0.5f;
             float top = (1f - visH) * (cropFocusYPct / 100f);
-            return new ViewportProjection(0, 0, safePanelW, safePanelH,
+            return new ViewportProjection(drawLeft, drawTop, drawW, drawH,
                     new CropRectF(left, top, left + visW, top + visH));
         }
 
         CropRectF base = computeMainSafeBounds();
+        CropRectF panned = applyMainPanX(base, mainPanXPct);
         if (srcWidth <= 0 || srcHeight <= 0) {
-            return new ViewportProjection(0, 0, safePanelW, safePanelH, base);
+            return new ViewportProjection(0, 0, safePanelW, safePanelH, panned);
         }
 
-        float activeW = base.width() * srcWidth;
-        float activeH = base.height() * srcHeight;
-        float coverScale = Math.max(safePanelW / activeW, safePanelH / activeH);
+        // Compute scale from the untrimmed base so panning horizontally never causes vertical zoom jumps.
+        float baseActiveW = base.width() * srcWidth;
+        float baseActiveH = base.height() * srcHeight;
+        float coverScale = Math.max(safePanelW / baseActiveW, safePanelH / baseActiveH);
         float scale = coverScale * zoom;
 
+        float activeW = panned.width() * srcWidth;
+        float activeH = panned.height() * srcHeight;
         float virtW = activeW * scale;
         float virtH = activeH * scale;
         int drawW = Math.min(safePanelW, Math.max(1, Math.round(virtW)));
@@ -528,14 +618,53 @@ public final class HudNavConfig {
         int drawLeft = Math.max(0, (safePanelW - drawW) / 2);
         int drawTop = Math.max(0, (safePanelH - drawH) / 2);
 
-        float visW = Math.min(base.width(), Math.max(0.05f, (drawW / scale) / srcWidth));
-        float visH = Math.min(base.height(), Math.max(0.05f, (drawH / scale) / srcHeight));
+        float visW = Math.min(panned.width(), Math.max(0.05f, (drawW / scale) / srcWidth));
+        float visH = Math.min(panned.height(), Math.max(0.05f, (drawH / scale) / srcHeight));
 
-        float slackX = Math.max(0f, base.width() - visW);
-        float slackY = Math.max(0f, base.height() - visH);
-        float left = base.left + slackX * 0.5f;
-        float top = base.top + slackY * (cropFocusYPct / 100f);
+        float slackX = Math.max(0f, panned.width() - visW);
+        float slackY = Math.max(0f, panned.height() - visH);
+        float left = panned.left + slackX * 0.5f;
+        float top = panned.top + slackY * (cropFocusYPct / 100f);
         return new ViewportProjection(drawLeft, drawTop, drawW, drawH, new CropRectF(left, top, left + visW, top + visH));
+    }
+
+    /**
+     * Applies horizontal pan ({@code 0..100}) to the no-route main-display bounds:
+     * <ul>
+     *   <li>{@code 50%} keeps {@code base} unchanged ({@code 0.08..0.66} for {@code split_left_rail}).</li>
+     *   <li>{@code 50..75%} trims Waze's left "Conducir ahora" card ({@code +0.26} -> {@code 0.34..0.66}).</li>
+     *   <li>{@code 75..100%} slides further right toward full-screen map bounds ({@code up to 0.96}).</li>
+     *   <li>{@code 0..50%} trims the right edge inward to pan left.</li>
+     * </ul>
+     */
+    static CropRectF applyMainPanX(CropRectF base, int panXPct) {
+        int p = clampInt(panXPct, 0, 100);
+        if (p == 50) {
+            return base;
+        }
+        final float maxScreenRight = 0.96f;
+        final float leftCardTrim = Math.min(0.26f, Math.max(0f, base.width() - 0.24f));
+        float left = base.left;
+        float right = base.right;
+        if (p > 50 && p <= 75) {
+            float t = (p - 50) / 25f;
+            left = base.left + leftCardTrim * t;
+        } else if (p > 75) {
+            float t = (p - 75) / 25f;
+            float baseTrimmedLeft = base.left + leftCardTrim;
+            float targetRight = Math.max(base.right, maxScreenRight);
+            float targetLeft = Math.min(targetRight - 0.36f, baseTrimmedLeft + 0.22f);
+            left = baseTrimmedLeft + (targetLeft - baseTrimmedLeft) * t;
+            right = base.right + (targetRight - base.right) * t;
+        } else {
+            // p < 50: trim right edge inward so horizontal center shifts left monotonically
+            float t = (50 - p) / 50f;
+            float minRight = Math.min(base.right, base.left + Math.max(0.26f, base.width() - leftCardTrim));
+            right = base.right - (base.right - minRight) * t;
+        }
+        left = Math.max(0f, Math.min(0.90f, left));
+        right = Math.max(left + 0.10f, Math.min(0.98f, right));
+        return new CropRectF(left, base.top, right, base.bottom);
     }
 
     /** Delegates to {@link #computeViewportProjection} for exact 1:1 source crop math. */
@@ -614,32 +743,44 @@ public final class HudNavConfig {
         return Math.max(0.15f, Math.min(1f, base));
     }
 
-    /**
-     * Builds a 4x5 Android {@code ColorMatrix} array that crushes Waze Always-Dark map backgrounds
-     * (dark slate ~RGB 28,38,52) to pure transparent glass ({@code ARGB 0,0,0,0}) via hardware GPU
-     * luma-keying in row 4 while boosting contrast and color vividness on the cyan/purple route
-     * line, streets, traffic, and street names.
-     *
-     * <p>Strength 0 returns the identity matrix (no alpha keying). Strength 55 (default) sets a
-     * black/alpha floor of ~55/255 so Waze dark land &amp; parks become 100% transparent glass with
-     * zero black square on the windshield.</p>
-     */
+    /** Backward-compatible 1-arg overload delegating to {@link #buildBlackCrushMatrix(int, int)} at 100% boost. */
     public static float[] buildBlackCrushMatrix(int strength) {
+        return buildBlackCrushMatrix(strength, 100);
+    }
+
+    /**
+     * Builds a 4x5 Android {@code ColorMatrix} array that keys Waze Always-Dark land/parks
+     * (dark slate ~RGB 28,38,52 and parks ~36,48,58) cleanly to transparent glass ({@code alpha = 0})
+     * via hardware GPU luma-keying in row 4 while keeping streets ({@code RGB >= 65}) 100% opaque
+     * and lifting RGB luminance by {@code brightnessBoostPct} ({@code 100..180%}, default {@code 130%}).
+     *
+     * <p>When {@code strength == 0}, skips alpha keying while still applying {@code brightnessBoostPct}
+     * to RGB gain rows (returning the identity matrix when {@code strength == 0 && boost == 100}).</p>
+     */
+    public static float[] buildBlackCrushMatrix(int strength, int brightnessBoostPct) {
         int s = clampInt(strength, 0, 100);
+        float boost = clampInt(brightnessBoostPct, 100, 180) / 100f;
         if (s == 0) {
             return new float[]{
-                    1f, 0f, 0f, 0f, 0f,
-                    0f, 1f, 0f, 0f, 0f,
-                    0f, 0f, 1f, 0f, 0f,
-                    0f, 0f, 0f, 1f, 0f
+                    boost, 0f,    0f,    0f, 0f,
+                    0f,    boost, 0f,    0f, 0f,
+                    0f,    0f,    boost, 0f, 0f,
+                    0f,    0f,    0f,    1f, 0f
             };
         }
         float norm = s / 100f;
-        // Black/alpha floor in [0..255]: at s=55 -> floor = 55 (keys Waze dark land ~RGB 28,38,52
-        // and parks ~36,48,58 cleanly to RGBA(0,0,0,0) while keeping streets & cyan route solid).
-        float floor = 100f * norm;
-        float gain = 1f + 0.85f * norm;
-        float translate = -floor * gain;
+        // Narrow luma-key floor targeting only Waze dark land (~luma 39) & parks (~luma 47):
+        // at default s=55 -> alphaFloor = 47.85, steep slope 15.0 -> dark land/parks key cleanly
+        // to alpha=0 while muted streets (RGB >= 65) hit full alpha=255 without dimming out.
+        float alphaFloor = 87f * norm;
+        float alphaSlope = 15.0f;
+        float alphaTranslate = -alphaFloor * alphaSlope;
+
+        // Gentle RGB black-point offset (24.75 at s=55) paired with brightnessBoostPct multiplier
+        // lifts Waze's dim Always-Dark roads, labels, and route line to vivid HUD output.
+        float rgbFloor = 45f * norm;
+        float gain = (1f + 0.50f * norm) * boost;
+        float translate = -rgbFloor * gain;
 
         // Mild saturation boost so Waze's cyan/purple route line & orange/red traffic pop on glass.
         float sat = 1f + 0.30f * norm;
@@ -647,11 +788,6 @@ public final class HudNavConfig {
         float rLum = 0.213f * invSat;
         float gLum = 0.715f * invSat;
         float bLum = 0.072f * invSat;
-
-        // Row 4: equal-weight RGB luma-key alpha so saturated cyan/purple/red route lines stay
-        // 100% solid while dark Waze land becomes alpha=0 (transparent glass, no black rectangle).
-        float alphaSlope = 5.5f;
-        float alphaTranslate = -floor * alphaSlope;
 
         return new float[]{
                 gain * (rLum + sat), gain * gLum,         gain * bLum,         0f, translate,

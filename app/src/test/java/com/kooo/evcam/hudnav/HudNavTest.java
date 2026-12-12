@@ -25,23 +25,32 @@ import java.nio.charset.StandardCharsets;
 public class HudNavTest {
 
     @Test
-    public void configRoundTripsAndDefaultsToPanoramicMap() {
+    public void configRoundTripsAndDefaultsToVisibleHudOneToOne() {
         HudNavConfig def = HudNavConfig.defaults();
         assertFalse(def.enabled);
         assertEquals(HudNavConfig.CROP_SPLIT_LEFT_RAIL, def.cropPreset);
         assertEquals(50, def.posXPct);
-        assertEquals(0, def.posYPct);
-        assertEquals(54, def.widthPct);
-        assertEquals(76, def.heightPct);
+        assertEquals(-20, def.posYPct);
+        assertEquals(100, def.widthPct);
+        assertEquals(80, def.heightPct);
         assertEquals(100, def.mapZoomPct);
-        assertEquals(68, def.cropFocusYPct);
+        assertEquals(72, def.cropFocusYPct);
+        assertEquals(50, def.mainPanXPct);
         assertEquals(55, def.blackCrush);
+        assertEquals(130, def.brightnessBoostPct);
         assertEquals(HudNavConfig.DEFAULT_EDGE_FADE_PCT, def.edgeFadePct);
         assertEquals(HudNavConfig.DEFAULT_WIDESCREEN_MARGIN_H, def.widescreenMarginH);
         assertFalse(def.autoFadeOnBlindSpot);
         assertFalse(def.showArrivalPill);
         assertFalse(def.showCameraAlerts);
         assertFalse(def.previewPills);
+
+        // Visible HUD (1:1) default places panel cleanly at y = 0..384 on 1440x480 Display 3
+        HudNavConfig.HudRect visRect = def.computeHudRect(1440, 480);
+        assertEquals(0, visRect.left);
+        assertEquals(0, visRect.top);
+        assertEquals(1440, visRect.width);
+        assertEquals(384, visRect.height);
 
         HudNavConfig custom = new HudNavConfig(
                 true,
@@ -55,9 +64,11 @@ public class HudNavTest {
                 100,
                 135,
                 80,
+                75,
                 95,
                 45,
-                75,
+                60,
+                155,
                 20,
                 false,
                 false,
@@ -75,102 +86,135 @@ public class HudNavTest {
         assertEquals(100, parsed.heightPct);
         assertEquals(135, parsed.mapZoomPct);
         assertEquals(80, parsed.cropFocusYPct);
+        assertEquals(75, parsed.mainPanXPct);
         assertEquals(95, parsed.opacityPct);
         assertEquals(45, parsed.nightBrightnessPct);
-        assertEquals(75, parsed.blackCrush);
+        assertEquals(60, parsed.blackCrush);
+        assertEquals(155, parsed.brightnessBoostPct);
         assertEquals(20, parsed.edgeFadePct);
         assertEquals(296, parsed.widescreenMarginH);
         assertFalse(parsed.autoFadeOnBlindSpot);
     }
 
     @Test
-    public void uniformCropPreservesExactOneToOneAspectAndSupportsZoomOutAndWidescreen() {
-        int panelW = 1080;
-        int panelH = 340;
-
-        // 1. Zoom 100% fills the full chosen panel (1080x340) edge-to-edge showing the ENTIRE
-        // cluster frame (0..1 x 0..1) so top turn banner, car arrow, and bottom ETA banner are all visible!
-        HudNavConfig fit100 = new HudNavConfig(
-                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
-                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 0, 75, 70, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
-        HudNavConfig.ViewportProjection p100 = fit100.computeViewportProjection(true, 800, 480, panelW, panelH);
-        assertEquals(panelW, p100.drawWidth);
-        assertEquals(panelH, p100.drawHeight);
+    public void clusterProjectionLocksTrueOneToOneAspectRatioAcrossZoomRange() {
+        // 1. Visible HUD (1:1): 1280x720 into 1440x384 at 100% width & 100% zoom -> exact 683x384 (zero stretch!)
+        HudNavConfig visibleHud = HudNavConfig.defaults();
+        HudNavConfig.HudRect visRect = visibleHud.computeHudRect(1440, 480);
+        assertEquals(1440, visRect.width);
+        assertEquals(384, visRect.height);
+        HudNavConfig.ViewportProjection p100 = visibleHud.computeViewportProjection(true, 1280, 720, visRect.width, visRect.height);
+        assertEquals(683, p100.drawWidth);
+        assertEquals(384, p100.drawHeight);
+        assertEquals((1440 - 683) / 2, p100.drawLeft);
+        assertEquals(0, p100.drawTop);
         assertEquals(0f, p100.sourceCrop.left, 0.001f);
         assertEquals(1f, p100.sourceCrop.right, 0.001f);
         assertEquals(0f, p100.sourceCrop.top, 0.001f);
         assertEquals(1f, p100.sourceCrop.bottom, 0.001f);
 
-        // 2. Zoom 60% shrinks inside the panel cleanly while keeping the entire cluster frame visible.
-        HudNavConfig out60 = new HudNavConfig(
+        // 2. Zoom 80% shrinks uniformly preserving exact 16:9 square pixels and full 0..1 source frame.
+        HudNavConfig out80 = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 0, 75, 70, 60, 68, 85, 60, 55, 8, false, false, false, false, false);
-        HudNavConfig.ViewportProjection p60 = out60.computeViewportProjection(true, 800, 480, panelW, panelH);
-        assertEquals(Math.round(panelW * 0.60f), p60.drawWidth);
-        assertEquals(Math.round(panelH * 0.60f), p60.drawHeight);
-        assertEquals(1f, p60.sourceCrop.width(), 0.001f);
-        assertEquals(1f, p60.sourceCrop.height(), 0.001f);
+                50, -20, 100, 80, 80, 72, 85, 60, 55, 8, false, false, false, false, false);
+        HudNavConfig.ViewportProjection p80 = out80.computeViewportProjection(true, 1280, 720, 1440, 384);
+        assertEquals(546, p80.drawWidth);
+        assertEquals(307, p80.drawHeight);
+        assertEquals(16f / 9f, (float) p80.drawWidth / p80.drawHeight, 0.01f);
+        assertEquals(1f, p80.sourceCrop.width(), 0.001f);
+        assertEquals(1f, p80.sourceCrop.height(), 0.001f);
 
-        // 3. cropFocusYPct pans vertically cleanly when zoomed in (>100%).
+        // 3. Zoom 150% expands width smoothly (683 -> 1024 <= 1440) before cropping vertically around cropFocusYPct, strictly 1:1.
         HudNavConfig topFocus = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 0, 75, 70, 150, 15, 85, 60, 55, 8, false, false, false, false, false);
+                50, -20, 100, 80, 150, 15, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig bottomFocus = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 0, 75, 70, 150, 85, 85, 60, 55, 8, false, false, false, false, false);
-        HudNavConfig.ViewportProjection pTop = topFocus.computeViewportProjection(true, 1280, 720, panelW, panelH);
-        HudNavConfig.ViewportProjection pBot = bottomFocus.computeViewportProjection(true, 1280, 720, panelW, panelH);
-        assertEquals(panelW, pTop.drawWidth);
-        assertEquals(panelH, pTop.drawHeight);
+                50, -20, 100, 80, 150, 85, 85, 60, 55, 8, false, false, false, false, false);
+        HudNavConfig.ViewportProjection pTop = topFocus.computeViewportProjection(true, 1280, 720, 1440, 384);
+        HudNavConfig.ViewportProjection pBot = bottomFocus.computeViewportProjection(true, 1280, 720, 1440, 384);
+        assertEquals(1024, pTop.drawWidth);
+        assertEquals(384, pTop.drawHeight);
+        assertEquals(1.0f, pTop.sourceCrop.width(), 0.002f);
+        float srcAspect = (pTop.sourceCrop.width() * 1280f) / (pTop.sourceCrop.height() * 720f);
+        float dstAspect = (float) pTop.drawWidth / pTop.drawHeight;
+        assertEquals(dstAspect, srcAspect, 0.02f);
         assertTrue("Expected vertical pan when cropFocusYPct increases", pBot.sourceCrop.top > pTop.sourceCrop.top + 0.15f);
 
-        // 4. Full HUD (100% x 100% = 1440x480) shows full 1280x720 cluster frame (0..1 x 0..1)
-        // edge-to-edge WITHOUT slicing off the top turn banner or bottom car arrow + ETA banner!
-        HudNavConfig fullHud = new HudNavConfig(
+        // 4. Zoom 220% caps drawWidth at panelW (1440) and stays strictly 1:1.
+        HudNavConfig zoom220 = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 0, 100, 100, 100, 68, 85, 60, 55, 8, false, false, false, false, false, 296);
-        HudNavConfig.HudRect fullRect = fullHud.computeHudRect(1440, 480);
-        assertEquals(1440, fullRect.width);
-        assertEquals(480, fullRect.height);
-        HudNavConfig.ViewportProjection pWide = fullHud.computeViewportProjection(true, 1280, 720, fullRect.width, fullRect.height);
-        assertEquals(0f, pWide.sourceCrop.top, 0.001f);
-        assertEquals(1f, pWide.sourceCrop.bottom, 0.001f);
-        assertEquals(0f, pWide.sourceCrop.left, 0.001f);
-        assertEquals(1f, pWide.sourceCrop.right, 0.001f);
-        assertEquals(1440, pWide.drawWidth);
-        assertEquals(480, pWide.drawHeight);
+                50, -20, 100, 80, 220, 72, 85, 60, 55, 8, false, false, false, false, false);
+        HudNavConfig.ViewportProjection p220 = zoom220.computeViewportProjection(true, 1280, 720, 1440, 384);
+        assertEquals(1440, p220.drawWidth);
+        assertEquals(384, p220.drawHeight);
+        float srcAspect220 = (p220.sourceCrop.width() * 1280f) / (p220.sourceCrop.height() * 720f);
+        assertEquals((float) p220.drawWidth / p220.drawHeight, srcAspect220, 0.02f);
 
-        // 5. Top Strip (100% width x 70% height = 1440x336) fills FULL 1440px width at 100% zoom
-        // with full cluster frame visible (turn banner + arrow + ETA)!
-        HudNavConfig topStrip = new HudNavConfig(
-                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+        // 5. Native 800x480 cluster into 1440x384 -> exact 640x384 (1:1).
+        HudNavConfig.ViewportProjection p800 = visibleHud.computeViewportProjection(true, 800, 480, 1440, 384);
+        assertEquals(640, p800.drawWidth);
+        assertEquals(384, p800.drawHeight);
+        assertEquals(1f, p800.sourceCrop.width(), 0.001f);
+        assertEquals(1f, p800.sourceCrop.height(), 0.001f);
+    }
+
+    @Test
+    public void noRouteMainDisplayPanSkipsLeftWazeCardAndCentersBlueArrow() {
+        HudNavConfig pan0 = new HudNavConfig(true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, -30, 100, 70, 100, 68, 85, 60, 55, 8, false, false, false, false, false, 296);
-        HudNavConfig.HudRect stripRect = topStrip.computeHudRect(1440, 480);
-        assertEquals(1440, stripRect.width);
-        assertEquals(336, stripRect.height);
-        HudNavConfig.ViewportProjection pStrip = topStrip.computeViewportProjection(true, 1280, 720, stripRect.width, stripRect.height);
-        assertEquals(1440, pStrip.drawWidth);
-        assertEquals(336, pStrip.drawHeight);
-        assertEquals(1.0f, pStrip.sourceCrop.width(), 0.002f);
-        assertEquals(1.0f, pStrip.sourceCrop.height(), 0.002f);
+                50, -20, 100, 80, 100, 72, 0, 85, 60, 55, 130, 8, false, false, false, false, false, 296);
+        HudNavConfig pan50 = new HudNavConfig(true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, -20, 100, 80, 100, 72, 50, 85, 60, 55, 130, 8, false, false, false, false, false, 296);
+        HudNavConfig pan75 = new HudNavConfig(true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, -20, 100, 80, 100, 72, 75, 85, 60, 55, 130, 8, false, false, false, false, false, 296);
+        HudNavConfig pan100 = new HudNavConfig(true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, -20, 100, 80, 100, 72, 100, 85, 60, 55, 130, 8, false, false, false, false, false, 296);
+
+        HudNavConfig.ViewportProjection v0 = pan0.computeViewportProjection(false, 1920, 1080, 1440, 384);
+        HudNavConfig.ViewportProjection v50 = pan50.computeViewportProjection(false, 1920, 1080, 1440, 384);
+        HudNavConfig.ViewportProjection v75 = pan75.computeViewportProjection(false, 1920, 1080, 1440, 384);
+        HudNavConfig.ViewportProjection v100 = pan100.computeViewportProjection(false, 1920, 1080, 1440, 384);
+
+        // At 75%, left edge reaches 0.34 (skipping Waze's left "Conducir ahora" card x=0.08..0.34)
+        assertEquals(0.08f, v50.sourceCrop.left, 0.005f);
+        assertEquals(0.34f, v75.sourceCrop.left, 0.005f);
+        assertEquals(0.66f, v75.sourceCrop.right, 0.005f);
+
+        // Crop center moves monotonically left -> right without vertical zoom jump
+        float c0 = (v0.sourceCrop.left + v0.sourceCrop.right) * 0.5f;
+        float c50 = (v50.sourceCrop.left + v50.sourceCrop.right) * 0.5f;
+        float c75 = (v75.sourceCrop.left + v75.sourceCrop.right) * 0.5f;
+        float c100 = (v100.sourceCrop.left + v100.sourceCrop.right) * 0.5f;
+        assertTrue(c0 < c50 && c50 < c75 && c75 < c100);
+        assertEquals(v50.sourceCrop.height(), v75.sourceCrop.height(), 0.005f);
+
+        // Vertical crop at cropFocusYPct=72% includes Waze's lower-third blue car arrow (y~0.65..0.72)
+        assertTrue("Expected top <= 0.55, got " + v75.sourceCrop.top, v75.sourceCrop.top <= 0.55f);
+        assertTrue("Expected bottom >= 0.74, got " + v75.sourceCrop.bottom, v75.sourceCrop.bottom >= 0.74f);
+
+        // Strictly 1:1 square pixels at 75% pan
+        float srcAspect = (v75.sourceCrop.width() * 1920f) / (v75.sourceCrop.height() * 1080f);
+        assertEquals((float) v75.drawWidth / v75.drawHeight, srcAspect, 0.02f);
     }
 
     @Test
     public void widescreenMarginSurvives32AlignedDecoderHeightAndFrameBoundsDetectsActiveStrip() {
         // Qualcomm Venus/Iris H.264 decoders can report 32-aligned 736 height for 720p streams:
-        // cluster projection still fills 1440x480 cleanly with full 0..1 frame visible.
+        // cluster projection stays strictly 1:1 with full 0..1 frame visible.
         HudNavConfig fullHud = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 0, 100, 100, 100, 68, 85, 60, 55, 8, false, false, false, false, false, 296);
+                50, 0, 100, 100, 100, 72, 85, 60, 55, 8, false, false, false, false, false, 296);
         HudNavConfig.ViewportProjection p736 = fullHud.computeViewportProjection(true, 1280, 736, 1440, 480);
-        assertEquals(1440, p736.drawWidth);
+        assertEquals(Math.round(1280f * (480f / 736f)), p736.drawWidth);
         assertEquals(480, p736.drawHeight);
         assertEquals(0f, p736.sourceCrop.top, 0.001f);
         assertEquals(1f, p736.sourceCrop.bottom, 0.001f);
@@ -208,7 +252,7 @@ public class HudNavTest {
         assertTrue(mainCrop.left > 0.05f);
         assertTrue(mainCrop.right < 0.70f);
         assertTrue("Expected top >= 0.20, got " + mainCrop.top, mainCrop.top >= 0.20f);
-        assertTrue("Expected bottom >= 0.89 for car arrow, got " + mainCrop.bottom, mainCrop.bottom >= 0.89f);
+        assertTrue("Expected bottom >= 0.90 for car arrow, got " + mainCrop.bottom, mainCrop.bottom >= 0.90f);
 
         HudNavConfig.CropRectF clusterCrop = split.computeSourceCropRect(true);
         assertEquals(0f, clusterCrop.left, 0.001f);
@@ -226,7 +270,7 @@ public class HudNavTest {
             HudNavConfig cfg = new HudNavConfig(
                     true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                     HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                    50, ys[i], 100, 100, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
+                    50, ys[i], 100, 100, 100, 72, 85, 60, 55, 8, false, false, false, false, false);
             HudNavConfig.HudRect r = cfg.computeHudRect(1440, 480);
             assertEquals(1440, r.width);
             assertEquals(480, r.height);
@@ -237,15 +281,15 @@ public class HudNavTest {
         HudNavConfig mid76 = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 0, 54, 76, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
+                50, 0, 54, 76, 100, 72, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig up76 = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, -50, 54, 76, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
+                50, -50, 54, 76, 100, 72, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig down76 = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
                 HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
-                50, 50, 54, 76, 100, 68, 85, 60, 55, 8, false, false, false, false, false);
+                50, 50, 54, 76, 100, 72, 85, 60, 55, 8, false, false, false, false, false);
         HudNavConfig.HudRect rMid = mid76.computeHudRect(1440, 480);
         HudNavConfig.HudRect rUp = up76.computeHudRect(1440, 480);
         HudNavConfig.HudRect rDown = down76.computeHudRect(1440, 480);
@@ -262,26 +306,76 @@ public class HudNavTest {
     }
 
     @Test
-    public void blackCrushMatrixKeysWazeDarkBackgroundToTransparentWhileKeepingRouteVivid() {
-        float[] m = HudNavConfig.buildBlackCrushMatrix(55);
-        // Waze Always-Dark land background ~ RGB(28, 38, 52) -> RGBA(0, 0, 0, 0) transparent glass
-        float[] bg = applyMatrixRgba(m, 28f, 38f, 52f, 255f);
-        assertTrue("Expected crushed R <= 5, got " + bg[0], bg[0] <= 5f);
-        assertTrue("Expected crushed G <= 5, got " + bg[1], bg[1] <= 5f);
-        assertTrue("Expected crushed B <= 5, got " + bg[2], bg[2] <= 5f);
-        assertEquals("Expected transparent alpha=0 for Waze dark land", 0f, bg[3], 0.1f);
+    public void blackCrushMatrixKeysDarkLandToTransparentWhileKeepingRoadsOpaqueAndBoosted() {
+        float[] m100 = HudNavConfig.buildBlackCrushMatrix(55, 100);
+        float[] m130 = HudNavConfig.buildBlackCrushMatrix(55, 130);
+        float[] m180 = HudNavConfig.buildBlackCrushMatrix(55, 180);
 
-        // Waze vivid cyan route line ~ RGB(50, 210, 255) -> solid opaque glowing cyan
-        float[] cyanRoute = applyMatrixRgba(m, 50f, 210f, 255f, 255f);
-        assertTrue("Expected vivid cyan G > 200, got " + cyanRoute[1], cyanRoute[1] > 200f);
+        // Waze Always-Dark land RGB(28, 38, 52) & parks RGB(36, 48, 58) -> transparent alpha = 0
+        float[] land = applyMatrixRgba(m130, 28f, 38f, 52f, 255f);
+        assertEquals("Expected transparent alpha=0 for Waze dark land", 0f, land[3], 0.1f);
+        float[] park = applyMatrixRgba(m130, 36f, 48f, 58f, 255f);
+        assertEquals("Expected transparent alpha=0 for Waze dark park", 0f, park[3], 0.1f);
+
+        // Muted Waze roads RGB(65, 65, 65) & RGB(65, 75, 92) stay 100% opaque (alpha=255) and lift with boost
+        float[] greyRoad = applyMatrixRgba(m130, 65f, 65f, 65f, 255f);
+        assertEquals("Expected opaque alpha=255 for RGB 65 road", 255f, greyRoad[3], 0.1f);
+        float[] street100 = applyMatrixRgba(m100, 65f, 75f, 92f, 255f);
+        float[] street130 = applyMatrixRgba(m130, 65f, 75f, 92f, 255f);
+        float[] street180 = applyMatrixRgba(m180, 65f, 75f, 92f, 255f);
+        assertEquals(255f, street130[3], 0.1f);
+        assertTrue("Expected 130% boost brighter than 100%", street130[1] > street100[1] + 10f);
+        assertTrue("Expected 180% boost brighter than 130%", street180[1] > street130[1] + 20f);
+
+        // Brightness boost works even when blackCrush == 0 (no alpha keying)
+        float[] noCrushBoost = HudNavConfig.buildBlackCrushMatrix(0, 140);
+        float[] lifted = applyMatrixRgba(noCrushBoost, 80f, 100f, 120f, 255f);
+        assertEquals(112f, lifted[0], 0.5f);
+        assertEquals(140f, lifted[1], 0.5f);
+        assertEquals(168f, lifted[2], 0.5f);
+        assertEquals(255f, lifted[3], 0.1f);
+
+        // Waze vivid cyan & purple route lines remain solid opaque and bright
+        float[] cyanRoute = applyMatrixRgba(m130, 50f, 210f, 255f, 255f);
+        assertTrue("Expected vivid cyan G > 220, got " + cyanRoute[1], cyanRoute[1] > 220f);
         assertTrue("Expected vivid cyan B > 240, got " + cyanRoute[2], cyanRoute[2] > 240f);
-        assertEquals("Expected opaque alpha=255 for cyan route", 255f, cyanRoute[3], 0.1f);
+        assertEquals(255f, cyanRoute[3], 0.1f);
 
-        // Waze vivid purple route line ~ RGB(155, 80, 255) -> solid opaque vivid purple
-        float[] route = applyMatrixRgba(m, 155f, 80f, 255f, 255f);
-        assertTrue("Expected vivid route R > 120, got " + route[0], route[0] > 120f);
-        assertTrue("Expected vivid route B > 220, got " + route[2], route[2] > 220f);
-        assertEquals("Expected opaque alpha=255 for purple route", 255f, route[3], 0.1f);
+        float[] purpleRoute = applyMatrixRgba(m130, 155f, 80f, 255f, 255f);
+        assertTrue("Expected vivid purple R > 180, got " + purpleRoute[0], purpleRoute[0] > 180f);
+        assertTrue("Expected vivid purple B > 240, got " + purpleRoute[2], purpleRoute[2] > 240f);
+        assertEquals(255f, purpleRoute[3], 0.1f);
+    }
+
+    @Test
+    public void sideViewCutoutMapsDisplay3BoundsIntoMapPanelLocalSpace() {
+        // Waze panel centered at x=378..1061 (w=683, h=384) on 1440x480 Display 3
+        int originX = 378;
+        int originY = 0;
+        int panelW = 683;
+        int panelH = 384;
+
+        // 1. Far-left blind-spot camera (x=0..300) does not intersect Waze panel -> null
+        assertEquals(null, HudNavWindow.computeLocalCutoutRect(
+                new HudNavConfig.HudRect(0, 40, 300, 260), originX, originY, panelW, panelH, 6));
+
+        // 2. Left blind-spot camera overlapping panel left edge (x=100..450, y=40..300) with 6px margin:
+        //    expanded display rect = [94..456, 34..306] -> local = [0..78, 34..306]
+        HudNavConfig.HudRect leftCut = HudNavWindow.computeLocalCutoutRect(
+                new HudNavConfig.HudRect(100, 40, 350, 260), originX, originY, panelW, panelH, 6);
+        assertEquals(0, leftCut.left);
+        assertEquals(34, leftCut.top);
+        assertEquals(78, leftCut.width);
+        assertEquals(272, leftCut.height);
+
+        // 3. Right blind-spot camera overlapping panel right edge (x=960..1360, y=20..400) with 6px margin:
+        //    expanded display rect = [954..1366, 14..406] -> local = [576..683, 14..384]
+        HudNavConfig.HudRect rightCut = HudNavWindow.computeLocalCutoutRect(
+                new HudNavConfig.HudRect(960, 20, 400, 380), originX, originY, panelW, panelH, 6);
+        assertEquals(576, rightCut.left);
+        assertEquals(14, rightCut.top);
+        assertEquals(107, rightCut.width);
+        assertEquals(370, rightCut.height);
     }
 
     @Test
