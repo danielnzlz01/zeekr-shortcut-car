@@ -11,6 +11,12 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.34-alpha] - 2026-12-12
+
+- HUD 1:1 Aspect Ratio Lock, Visible Glass Defaults & No-Route Horizontal Pan (`HudNavConfig` / `HudNavWindow`): locked cluster projection (`fromCluster`) to true 1:1 square pixels (`contain` at `<= 100%` zoom, uniform expansion up to panel width above `100%`), updated defaults to Display 3's visible glass bounds (`posY = -20%`, `height = 80%`, `cropFocusY = 72%`), and added `mainPanXPct` (`0..100%`, default `50%`, `~75%` skips Waze's left card) for no-route main-display framing.
+- Blind-Spot & Turn-Signal Camera Cutout (`SideViewHudWindow` / `HudNavServer` / `HudNavWindow`): reports active Display 3 blind-spot camera bounds via `HudNavServer.onSideViewHudBounds` and punches a `DST_OUT` transparent cutout (+6 px margin) through the Waze HUD panel so blind-spot cameras always appear cleanly on top regardless of SurfaceFlinger Z-order.
+- Brighter HUD Output & Retuned Black Crush (`HudNavConfig` / `HudNavWindow`): narrowed the GPU luma-key floor to Waze's dark land/parks with a steeper alpha ramp so muted roads (`RGB >= 65`) stay 100% opaque, and added `brightnessBoostPct` (`100..180%`, default `130%`) applied via the GPU `ColorMatrix` even when black crush is off.
+
 ## [4.25.5.26-alpha] - 2026-12-10
 
 - Automatic Last-Gasp Park Snapshot & Trip Delta Push (`SnapshotCommands` / `TripChargeRecorder` / `NtfyRequest`): on screen-off after a real awake session (`>= 15 s`, `60 s` cooldown), schedules a `+5 s` silent `PRIORITY_MIN` `car,status,park_snap` telemetry snapshot to `ntfy` — plus a compact `car,logs,sync,ok,park_snap` delta (up to 3 newest records) whenever a new trip or charge completed — so covered Trusted Area garage parks without Sentry still sync final parked status and trips before head-unit sleep.

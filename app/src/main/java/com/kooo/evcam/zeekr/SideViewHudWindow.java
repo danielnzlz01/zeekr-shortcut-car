@@ -338,7 +338,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             p.shown = false;
         }
         if (!cluster()) {
-            com.kooo.evcam.hudnav.HudNavServer.onSideViewHudActive(false);
+            com.kooo.evcam.hudnav.HudNavServer.onSideViewHudBounds(null, null);
         }
         Presentation p = presentation;
         FrameLayout frame = root;
@@ -445,11 +445,26 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         return pictureRect(getWidth(), getHeight(), side);
     }
 
+    private void reportHudNavBounds() {
+        if (cluster()) {
+            return;
+        }
+        int w = getWidth();
+        int h = getHeight();
+        if ((w <= 0 || h <= 0) && display != null) {
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            display.getRealMetrics(dm);
+            w = dm.widthPixels;
+            h = dm.heightPixels;
+        }
+        HudPicture.Rect leftRect = (left.shown && w > 0 && h > 0) ? pictureRect(w, h, LaneCycle.LEFT) : null;
+        HudPicture.Rect rightRect = (right.shown && w > 0 && h > 0) ? pictureRect(w, h, LaneCycle.RIGHT) : null;
+        com.kooo.evcam.hudnav.HudNavServer.onSideViewHudBounds(leftRect, rightRect);
+    }
+
     /** 有一侧显示着时按设置的透明度（夜间再乘夜间亮度），两侧都不显示（备着）时全透明。 */
     private void applyWindowAlpha() {
-        if (!cluster()) {
-            com.kooo.evcam.hudnav.HudNavServer.onSideViewHudActive(left.shown || right.shown);
-        }
+        reportHudNavBounds();
         Presentation p = presentation;
         Window window = p != null ? p.getWindow() : null;
         if (window == null) {
@@ -506,6 +521,9 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         textureView.layout(0, 0, textureView.getMeasuredWidth(), textureView.getMeasuredHeight());
+        if (changed && (left.shown || right.shown)) {
+            reportHudNavBounds();
+        }
         if (attached && !geometryNoted && getWidth() > 0) {
             geometryNoted = true;
             int[] at = new int[2];

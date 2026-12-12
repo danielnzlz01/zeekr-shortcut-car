@@ -80,7 +80,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         return t;
     });
 
+    static final int SIDEVIEW_CUTOUT_MARGIN_PX = 6;
+
     private final Paint fadePaint = new Paint();
+    private final Paint cutoutPaint = new Paint();
     private final Matrix cropMatrix = new Matrix();
 
     private Presentation presentation;
@@ -88,6 +91,8 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private boolean attached;
     private boolean night;
     private boolean sideViewActive;
+    private HudNavConfig.HudRect sideViewLeftRect;
+    private HudNavConfig.HudRect sideViewRightRect;
     private boolean hasVideoFrames;
     private boolean hasTelemetry;
     private volatile boolean released;
@@ -97,6 +102,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     private Paint crushPaint;
     private int lastCrushStrength = -1;
+    private int lastBrightnessBoostPct = -1;
 
     private int fadeW;
     private int fadeH;
@@ -147,6 +153,8 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         addView(textureView);
 
         fadePaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
+        cutoutPaint.setColor(0xFF000000);
+        cutoutPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
     }
 
     private void emitStatus(String msg) {
@@ -281,6 +289,26 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                 invalidate();
             }
         });
+    }
+
+    public void setSideViewCutoutBounds(HudNavConfig.HudRect left, HudNavConfig.HudRect right) {
+        mainHandler.post(() -> {
+            if (released) return;
+            boolean changed = !rectsEqual(this.sideViewLeftRect, left)
+                    || !rectsEqual(this.sideViewRightRect, right);
+            this.sideViewLeftRect = left;
+            this.sideViewRightRect = right;
+            this.sideViewActive = (left != null || right != null);
+            if (changed) {
+                invalidate();
+            }
+        });
+    }
+
+    private static boolean rectsEqual(HudNavConfig.HudRect a, HudNavConfig.HudRect b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return a.left == b.left && a.top == b.top && a.width == b.width && a.height == b.height;
     }
 
     private void armVideoSilenceWatchdogOnMain() {
@@ -781,14 +809,18 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private void updateCrushPaint() {
-        if (config.blackCrush == lastCrushStrength) return;
+        if (config.blackCrush == lastCrushStrength && config.brightnessBoostPct == lastBrightnessBoostPct) {
+            return;
+        }
         lastCrushStrength = config.blackCrush;
-        if (config.blackCrush <= 0) {
+        lastBrightnessBoostPct = config.brightnessBoostPct;
+        if (config.blackCrush <= 0 && config.brightnessBoostPct <= 100) {
             crushPaint = null;
         } else {
             Paint p = new Paint();
             p.setColorFilter(new ColorMatrixColorFilter(
-                    new ColorMatrix(HudNavConfig.buildBlackCrushMatrix(config.blackCrush))));
+                    new ColorMatrix(HudNavConfig.buildBlackCrushMatrix(
+                            config.blackCrush, config.brightnessBoostPct))));
             crushPaint = p;
         }
     }
@@ -918,14 +950,15 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         textureView.setTransform(cropMatrix);
 
         String sig = String.format(Locale.US,
-                "proj src=%s %dx%d panel=%dx%d -> draw=%dx%d (tv=%dx%d) crop=%.2f..%.2f,%.2f..%.2f mH=%d z=%d%%",
+                "proj src=%s %dx%d panel=%dx%d -> draw=%dx%d (tv=%dx%d) crop=%.2f..%.2f,%.2f..%.2f mH=%d z=%d%% panX=%d%% boost=%d%%",
                 cluster ? "cluster" : "main",
                 cachedWidth, cachedHeight,
                 panel.width, panel.height,
                 proj.drawWidth, proj.drawHeight,
                 tw, th,
                 crop.left, crop.right, crop.top, crop.bottom,
-                config.widescreenMarginH, config.mapZoomPct);
+                config.widescreenMarginH, config.mapZoomPct,
+                config.mainPanXPct, config.brightnessBoostPct);
         if (!sig.equals(lastLoggedProjSignature)) {
             lastLoggedProjSignature = sig;
             emitStatus(sig);
@@ -975,6 +1008,34 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         }
     }
 
+    /**
+     * Maps a Display 3 blind-spot camera rectangle (expanded by {@code marginPx}) into the local
+     * {@code [0..panelW] x [0..panelH]} coordinate space of the drawn Waze map panel.
+     * Returns {@code null} when the two rectangles do not intersect.
+     */
+    static HudNavConfig.HudRect computeLocalCutoutRect(
+            HudNavConfig.HudRect displayCutout,
+            int panelOriginX,
+            int panelOriginY,
+            int panelW,
+            int panelH,
+            int marginPx
+    ) {
+        if (displayCutout == null || displayCutout.width <= 0 || displayCutout.height <= 0
+                || panelW <= 0 || panelH <= 0) {
+            return null;
+        }
+        int m = Math.max(0, marginPx);
+        int localLeft = Math.max(0, (displayCutout.left - m) - panelOriginX);
+        int localTop = Math.max(0, (displayCutout.top - m) - panelOriginY);
+        int localRight = Math.min(panelW, (displayCutout.left + displayCutout.width + m) - panelOriginX);
+        int localBottom = Math.min(panelH, (displayCutout.top + displayCutout.height + m) - panelOriginY);
+        if (localRight <= localLeft || localBottom <= localTop) {
+            return null;
+        }
+        return new HudNavConfig.HudRect(localLeft, localTop, localRight - localLeft, localBottom - localTop);
+    }
+
     private void drawMapPanel(Canvas canvas, HudNavConfig.HudRect rect) {
         HudNavConfig.ViewportProjection proj = config.computeViewportProjection(
                 isClusterVideoSource(), cachedWidth, cachedHeight, rect.width, rect.height);
@@ -982,13 +1043,22 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         int h = proj.drawHeight;
         if (w <= 0 || h <= 0) return;
 
+        int panelOriginX = rect.left + proj.drawLeft;
+        int panelOriginY = rect.top + proj.drawTop;
+        HudNavConfig.HudRect leftCut = computeLocalCutoutRect(
+                sideViewLeftRect, panelOriginX, panelOriginY, w, h, SIDEVIEW_CUTOUT_MARGIN_PX);
+        HudNavConfig.HudRect rightCut = computeLocalCutoutRect(
+                sideViewRightRect, panelOriginX, panelOriginY, w, h, SIDEVIEW_CUTOUT_MARGIN_PX);
+        boolean hasCutout = (leftCut != null || rightCut != null);
+
         int outer = canvas.save();
-        canvas.translate(rect.left + proj.drawLeft, rect.top + proj.drawTop);
+        canvas.translate(panelOriginX, panelOriginY);
         canvas.clipRect(0, 0, w, h);
         // Never draw an opaque Color.BLACK rectangle: keep pure transparent alpha (0x00000000)
         // so there is zero dark/gray box on the AR-HUD backlight in garages or night driving.
         float fade = Math.min(w, h) * (config.edgeFadePct / 100f);
-        int fadeLayer = (fade > 0f) ? canvas.saveLayer(0f, 0f, w, h, null) : canvas.save();
+        boolean needsLayer = (fade > 0f) || hasCutout;
+        int fadeLayer = needsLayer ? canvas.saveLayer(0f, 0f, w, h, null) : canvas.save();
         if (crushPaint != null) {
             int crushLayer = canvas.saveLayer(0f, 0f, w, h, crushPaint);
             drawChild(canvas, textureView, getDrawingTime());
@@ -998,6 +1068,14 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         }
         if (fade > 0f) {
             eraseEdges(canvas, w, h, fade);
+        }
+        if (leftCut != null) {
+            canvas.drawRect(leftCut.left, leftCut.top,
+                    leftCut.left + leftCut.width, leftCut.top + leftCut.height, cutoutPaint);
+        }
+        if (rightCut != null) {
+            canvas.drawRect(rightCut.left, rightCut.top,
+                    rightCut.left + rightCut.width, rightCut.top + rightCut.height, cutoutPaint);
         }
         canvas.restoreToCount(fadeLayer);
         canvas.restoreToCount(outer);
