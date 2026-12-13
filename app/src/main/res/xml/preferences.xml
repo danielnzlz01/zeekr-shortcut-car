@@ -244,6 +244,18 @@
                 android:title="@string/set_hud_mirror_title"
                 android:summary="@string/set_hud_mirror_summary" />
         </PreferenceCategory>
+
+        <!-- Fork: Experimental HUD Screen Mirror (Display 0 -> Display 3) in its own category so cat_side_view_hud blocking doesn't disable it -->
+        <PreferenceCategory
+            android:key="cat_hud_screen_mirror"
+            android:title="@string/set_section_hud_mirror">
+
+            <SwitchPreferenceCompat
+                android:key="pref_hud_screen_mirror"
+                android:title="@string/set_hud_screen_mirror_title"
+                android:summary="@string/set_hud_screen_mirror_summary"
+                app:persistent="false" />
+        </PreferenceCategory>
     </PreferenceScreen>
 
     <!-- ==================== 按键 ==================== -->

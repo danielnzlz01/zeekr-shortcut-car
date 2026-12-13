@@ -59,6 +59,9 @@ public final class QuickActions {
             case PLAY_OUTSIDE_VOICE:
                 com.kooo.evcam.sound.OutsideVoice.play(context);
                 return;
+            case TOGGLE_HUD_MIRROR:
+                com.kooo.evcam.hudnav.HudMirror.toggle(context);
+                return;
             case OPEN_APP:
             default:
                 openApp(context);

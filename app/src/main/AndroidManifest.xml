@@ -182,6 +182,19 @@
             android:excludeFromRecents="true"
             android:exported="false" />
 
+        <!-- Fork: Experimental HUD Screen Mirror (Display 0 MediaProjection -> Display 3 AR-HUD) -->
+        <service
+            android:name=".hudnav.HudMirrorService"
+            android:foregroundServiceType="mediaProjection"
+            android:exported="false" />
+
+        <activity
+            android:name=".hudnav.HudMirrorConsentActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:exported="false" />
+
         <!-- 灵动贴扫描的结果（button.ScanReceiver，2026-11-04）：PendingIntent 扫描由系统用我们自己的身份送来，不导出 -->
         <receiver
             android:name=".button.ScanReceiver"

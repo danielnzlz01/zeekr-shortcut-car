@@ -41,6 +41,7 @@ public class CarMovesTest {
 
     private static final int HEAT = 0x1000;
     private static final int VENT = 0x2000;
+    private static final int AUTO_SEAT_VENT = 0x2100;
     private static final int MASSAGE_SWITCH = 0x3000;
     private static final int MASSAGE = 0x3100;
     private static final int CIRCULATION = 0x4000;
@@ -191,6 +192,7 @@ public class CarMovesTest {
         {
             functions.put("IHvac.HVAC_FUNC_SEAT_HEATING", HEAT);
             functions.put("IHvac.HVAC_FUNC_SEAT_VENTILATION", VENT);
+            functions.put("IHvac.HVAC_FUNC_AUTO_SEAT_VENTILATION", AUTO_SEAT_VENT);
             functions.put("IHvac.HVAC_FUNC_SEAT_MASSAGE_SWITCH", MASSAGE_SWITCH);
             functions.put("IHvac.HVAC_FUNC_SEAT_MASSAGE", MASSAGE);
             functions.put("IHvac.HVAC_FUNC_CIRCULATION", CIRCULATION);
@@ -1708,5 +1710,55 @@ public class CarMovesTest {
         assertTrue(combined.contains("Audio ✓"));
         assertTrue(combined.contains("Lights ✗"));
         assertTrue(combined.contains("RearFog ✗(needs low beam)"));
+    }
+
+    @Test
+    public void climateHandoffDisablesAutoAndSwitchesCirculationToInner() {
+        FakeCar fake = new FakeCar();
+        // Remote pre-conditioning left HVAC ON in AUTO mode with Auto ("A") air circulation
+        fake.set(CLIMATE_POWER, ROW_1, 1);
+        fake.set(AUTO, ROW_1, 1);
+        fake.set(CIRCULATION, ALL, CIRCULATION + CarMoves.CIRCULATION_AUTO);
+        fake.set(DEFROST_FRONT, ALL, 0);
+        fake.floats.put(TEMP + "@" + DRIVER, 24.0f);
+        fake.floats.put(TEMP + "@" + PASSENGER, 24.0f);
+
+        CarMoves.Result res = run(fake, CarMoves.climateHandoff(21.5f));
+        assertEquals(CarMoves.Result.DONE, res);
+        assertEquals(1, (int) fake.get(CLIMATE_POWER, ROW_1));
+        assertEquals(0, (int) fake.get(AUTO, ROW_1));
+        assertEquals(21.5f, fake.floats.get(TEMP + "@" + DRIVER), 0.01f);
+        assertEquals(21.5f, fake.floats.get(TEMP + "@" + PASSENGER), 0.01f);
+        assertEquals(CIRCULATION + CarMoves.CIRCULATION_INNER, (int) fake.get(CIRCULATION, ALL));
+        assertEquals(1, (int) fake.get(AUTO_SEAT_VENT, DRIVER));
+    }
+
+    @Test
+    public void climateHandoffStillRespectsFrontDefrostSafetyGuard() {
+        FakeCar fake = new FakeCar();
+        fake.set(CLIMATE_POWER, ROW_1, 1);
+        fake.set(AUTO, ROW_1, 1);
+        fake.set(CIRCULATION, ALL, CIRCULATION + CarMoves.CIRCULATION_OUTER);
+        fake.set(DEFROST_FRONT, ALL, 1); // Front max defrost active -> do not force inner recirc
+        fake.floats.put(TEMP + "@" + DRIVER, 24.0f);
+        fake.floats.put(TEMP + "@" + PASSENGER, 24.0f);
+
+        CarMoves.Result res = run(fake, CarMoves.climateHandoff(22.0f));
+        assertEquals(CarMoves.Result.DONE, res);
+        assertEquals(0, (int) fake.get(AUTO, ROW_1));
+        assertEquals(22.0f, fake.floats.get(TEMP + "@" + DRIVER), 0.01f);
+        assertEquals(CIRCULATION + CarMoves.CIRCULATION_OUTER, (int) fake.get(CIRCULATION, ALL));
+        assertEquals(1, (int) fake.get(AUTO_SEAT_VENT, DRIVER));
+    }
+
+    @Test
+    public void smartComfortSeatsUsesNativeAutoForAutoVent() {
+        FakeCar fake = new FakeCar();
+        CarMoves.Result res = run(fake, CarMoves.smartComfortSeats(
+                CarMoves.SEAT_VENT_AUTO, CarMoves.SEAT_VENT_AUTO, 0, 0, 0, 0, 0));
+        assertEquals(CarMoves.Result.DONE, res);
+        assertEquals(1, (int) fake.get(AUTO_SEAT_VENT, DRIVER));
+        assertEquals(1, (int) fake.get(AUTO_SEAT_VENT, PASSENGER));
+        assertNull(fake.get(VENT, DRIVER));
     }
 }

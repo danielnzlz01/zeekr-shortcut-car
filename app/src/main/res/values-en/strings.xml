@@ -120,6 +120,16 @@
     <string name="floating_action_lock_footage">Lock the current recording</string>
     <string name="floating_action_toggle_drive_sound">Simulated drive sound on / off</string>
     <string name="floating_action_play_outside_voice">Play the courtesy message on the exterior speaker</string>
+    <string name="floating_action_toggle_hud_mirror">HUD screen mirror on / off (Experimental)</string>
+    <string name="set_section_hud_mirror">HUD screen mirror (Experimental)</string>
+    <string name="set_hud_screen_mirror_title">Mirror center screen to AR-HUD</string>
+    <string name="set_hud_screen_mirror_summary">Projects center-screen apps (such as stock Android Auto Waze) onto the AR-HUD using your OpenZeekr crop, zoom, opacity, and day/night boost settings</string>
+    <string name="hud_mirror_notif_title">AR-HUD Screen Mirror Active</string>
+    <string name="hud_mirror_notif_text">Projecting center screen onto the AR-HUD (Experimental)</string>
+    <string name="msg_hud_mirror_on">HUD screen mirror started</string>
+    <string name="msg_hud_mirror_off">HUD screen mirror stopped</string>
+    <string name="msg_hud_mirror_no_display">AR-HUD display is not available</string>
+    <string name="msg_hud_mirror_failed">Could not start HUD screen mirror</string>
     <string name="msg_outside_voice_failed">The exterior speaker didn\'t play</string>
     <!-- 灵动贴（试验性，2026-10-30 项目所有者批准，button.SmartButtons） -->
     <string name="dlg_smart_button_bind_connecting">Connecting to the smart button…</string>

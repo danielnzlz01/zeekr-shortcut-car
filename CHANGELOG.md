@@ -11,6 +11,13 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.35-alpha] - 2026-12-13
+
+- Smart Climate Hold Handoff & Native Auto Seat Ventilation (`CarMoves` / `ReadyToDrive` / `CarConfigStore` / `SnapshotCommands`): on entry after Smart Hold, disables `HVAC_FUNC_AUTO`, switches air intake to inner recirculation (`CIRCULATION_INNER`, keeping the Front Defrost safety guard), and returns driver seat ventilation to Zeekr native Auto (`setSeatVentAuto`); also updates Ready-to-Drive "Auto" seat ventilation to use native Auto instead of forcing manual Level 2/3, and adds a `lastHandoffHandledSec` watermark so delayed `ntfy` `climate_handoff` messages cannot re-arm after handoff already completed.
+- Synchronized Blind-Spot Cutout Fade (`SideViewHudWindow` / `HudNavServer` / `HudNavWindow`): streams per-side fade alpha (`0..1`) on every `SideViewFade` animation tick with same-frame main-thread invalidation so the Waze HUD cutout smoothly cross-fades out alongside the blind-spot camera instead of snapping off at conceal.
+- Dual Day & Night HUD Brightness Boost (`HudNavConfig` / `HudNavWindow`): split single `brightnessBoostPct` into independent `brightnessBoostDayPct` (`100..180%`, default `130%`) and `brightnessBoostNightPct` (`100..180%`, default `105%`) with live switching on vehicle Day/Night transitions and legacy JSON compatibility.
+- Experimental HUD Screen Mirror (`HudMirror` / `HudMirrorService` / `HudMirrorConsentActivity` / `HudNavWindow` / `SnapshotCommands`): mirrors Display 0 (such as stock native Android Auto Waze) via GPU `MediaProjection` directly onto Display 3 reusing the full `HudNavWindow` crop, zoom, pan, opacity, black-crush, Day/Night brightness boost, and blind-spot cutout fade pipeline; toggled from HUD Settings or Floating/Smart Button (`toggle_hud_mirror`), yields automatically when OpenZeekr's AA TCP HUD connects, and accepts live BT RFCOMM `hud_cfg` updates from OpenZeekr.
+
 ## [4.25.5.34-alpha] - 2026-12-12
 
 - HUD 1:1 Aspect Ratio Lock, Visible Glass Defaults & No-Route Horizontal Pan (`HudNavConfig` / `HudNavWindow`): locked cluster projection (`fromCluster`) to true 1:1 square pixels (`contain` at `<= 100%` zoom, uniform expansion up to panel width above `100%`), updated defaults to Display 3's visible glass bounds (`posY = -20%`, `height = 80%`, `cropFocusY = 72%`), and added `mainPanXPct` (`0..100%`, default `50%`, `~75%` skips Waze's left card) for no-route main-display framing.

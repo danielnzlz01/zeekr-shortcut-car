@@ -455,6 +455,59 @@ public class HudNavTest {
         assertEquals("attached Display 3 (default)", p.payloadUtf8());
     }
 
+    @Test
+    public void cutoutAlphaByteClampsAndTracksSmoothFadeOut() {
+        assertEquals(0, HudNavWindow.computeCutoutAlphaByte(Float.NaN));
+        assertEquals(0, HudNavWindow.computeCutoutAlphaByte(-0.5f));
+        assertEquals(0, HudNavWindow.computeCutoutAlphaByte(0f));
+        assertEquals(64, HudNavWindow.computeCutoutAlphaByte(0.25f));
+        assertEquals(128, HudNavWindow.computeCutoutAlphaByte(0.5f));
+        assertEquals(191, HudNavWindow.computeCutoutAlphaByte(0.75f));
+        assertEquals(255, HudNavWindow.computeCutoutAlphaByte(1f));
+        assertEquals(255, HudNavWindow.computeCutoutAlphaByte(1.5f));
+    }
+
+    @Test
+    public void dualDayAndNightBrightnessBoostRoundTripsAndFallsBackFromLegacyJson() {
+        HudNavConfig def = HudNavConfig.defaults();
+        assertEquals(130, def.brightnessBoostDayPct);
+        assertEquals(105, def.brightnessBoostNightPct);
+        assertEquals(130, def.effectiveBrightnessBoostPct(false));
+        assertEquals(105, def.effectiveBrightnessBoostPct(true));
+
+        HudNavConfig custom = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, -20, 100, 80, 100, 72, 50,
+                85, 60, 55, 165, 115, 8,
+                false, false, false, false, false, 296);
+        HudNavConfig parsed = HudNavConfig.fromJson(custom.toJson());
+        assertEquals(165, parsed.brightnessBoostDayPct);
+        assertEquals(115, parsed.brightnessBoostNightPct);
+        assertEquals(165, parsed.effectiveBrightnessBoostPct(false));
+        assertEquals(115, parsed.effectiveBrightnessBoostPct(true));
+
+        // Legacy payload with only brightnessBoostPct populates day boost and keeps default night boost (105%)
+        HudNavConfig legacy = HudNavConfig.fromJson("{\"enabled\":true,\"brightnessBoostPct\":150}");
+        assertEquals(150, legacy.brightnessBoostDayPct);
+        assertEquals(HudNavConfig.DEFAULT_BRIGHTNESS_BOOST_NIGHT_PCT, legacy.brightnessBoostNightPct);
+    }
+
+    @Test
+    public void hudMirrorDimensionsScaleDownAndKeepEvenAspect() {
+        // 2560x1600 Zeekr center screen scaled down to <= 1920x1080 -> 1728x1080 (exact 16:10, both even)
+        int[] d1 = HudMirror.computeMirrorDimensions(2560, 1600, 1920, 1080);
+        assertEquals(1728, d1[0]);
+        assertEquals(1080, d1[1]);
+        assertEquals(0, d1[0] % 2);
+        assertEquals(0, d1[1] % 2);
+
+        // 1920x1080 stays 1:1
+        int[] d2 = HudMirror.computeMirrorDimensions(1920, 1080, 1920, 1080);
+        assertEquals(1920, d2[0]);
+        assertEquals(1080, d2[1]);
+    }
+
     private static float[] applyMatrixRgba(float[] m, float r, float g, float b, float a) {
         float outR = Math.max(0f, Math.min(255f, m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4]));
         float outG = Math.max(0f, Math.min(255f, m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9]));

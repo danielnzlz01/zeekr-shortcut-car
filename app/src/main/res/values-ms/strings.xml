@@ -120,6 +120,16 @@
     <string name="floating_action_lock_footage">Kunci rakaman semasa</string>
     <string name="floating_action_toggle_drive_sound">Hidupkan / matikan bunyi pemanduan simulasi</string>
     <string name="floating_action_play_outside_voice">Mainkan mesej budi bahasa pada pembesar suara luar</string>
+    <string name="floating_action_toggle_hud_mirror">Hidupkan / matikan cermin skrin HUD (Eksperimental)</string>
+    <string name="set_section_hud_mirror">Cermin skrin HUD (Eksperimental)</string>
+    <string name="set_hud_screen_mirror_title">Cerminkan skrin tengah ke AR-HUD</string>
+    <string name="set_hud_screen_mirror_summary">Memancarkan aplikasi skrin tengah (seperti Android Auto Waze asal) ke AR-HUD menggunakan tetapan potong, zum dan kecerahan siang/malam OpenZeekr</string>
+    <string name="hud_mirror_notif_title">Cermin Skrin AR-HUD Aktif</string>
+    <string name="hud_mirror_notif_text">Memancarkan skrin tengah ke AR-HUD (Eksperimental)</string>
+    <string name="msg_hud_mirror_on">Cermin skrin HUD dimulakan</string>
+    <string name="msg_hud_mirror_off">Cermin skrin HUD dihentikan</string>
+    <string name="msg_hud_mirror_no_display">Paparan AR-HUD tidak tersedia</string>
+    <string name="msg_hud_mirror_failed">Tidak dapat memulakan cermin skrin HUD</string>
     <string name="msg_outside_voice_failed">Pembesar suara luar tidak memainkan mesej</string>
     <!-- 灵动贴（试验性，2026-10-30 项目所有者批准，button.SmartButtons） -->
     <string name="dlg_smart_button_bind_connecting">Menyambung ke butang pintar…</string>

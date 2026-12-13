@@ -70,6 +70,12 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         void onStatus(String message);
     }
 
+    /** Callback delivering a GPU {@link Surface} backed by this window's {@link TextureView} for Display 0 screen mirroring. */
+    public interface MirrorSurfaceListener {
+        void onMirrorSurfaceReady(Surface surface, int width, int height);
+        void onMirrorSurfaceDestroyed();
+    }
+
     private final Display display;
     private final TextureView textureView;
     private final StatusCallback statusCallback;
@@ -93,8 +99,13 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private boolean sideViewActive;
     private HudNavConfig.HudRect sideViewLeftRect;
     private HudNavConfig.HudRect sideViewRightRect;
+    private float sideViewLeftAlpha;
+    private float sideViewRightAlpha;
     private boolean hasVideoFrames;
     private boolean hasTelemetry;
+    private volatile boolean mirrorMode;
+    private volatile MirrorSurfaceListener mirrorSurfaceListener;
+    private volatile Surface mirrorSurface;
     private volatile boolean released;
 
     private HudNavConfig config = HudNavConfig.defaults();
@@ -275,10 +286,60 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         mainHandler.post(() -> {
             if (this.night != night) {
                 this.night = night;
+                updateCrushPaint();
                 applyVisibilityAndAlpha();
                 invalidate();
             }
         });
+    }
+
+    /**
+     * Switches this window into GPU screen-mirror mode (Display 0 {@code MediaProjection} -> Display 3)
+     * reusing the exact same {@link HudNavConfig} framing, crop, black-crush, Day/Night brightness boost,
+     * and smooth blind-spot cutout fade pipeline.
+     */
+    public void enableMirrorMode(int srcWidth, int srcHeight, MirrorSurfaceListener listener) {
+        this.mirrorMode = true;
+        this.mirrorSurfaceListener = listener;
+        this.cachedWidth = srcWidth > 0 ? srcWidth : 1920;
+        this.cachedHeight = srcHeight > 0 ? srcHeight : 1080;
+        mainHandler.post(() -> {
+            if (released) return;
+            this.hasTelemetry = false;
+            requestLayout();
+            applyCropTransform();
+            applyVisibilityAndAlpha();
+            invalidate();
+            SurfaceTexture st = textureView.getSurfaceTexture();
+            if (st != null && textureView.isAvailable()) {
+                deliverMirrorSurfaceOnMain(st, cachedWidth, cachedHeight);
+            }
+        });
+    }
+
+    private void deliverMirrorSurfaceOnMain(SurfaceTexture st, int srcW, int srcH) {
+        releaseMirrorSurfaceOnly();
+        try {
+            st.setDefaultBufferSize(Math.max(1, srcW), Math.max(1, srcH));
+        } catch (Throwable ignored) {
+        }
+        Surface s = new Surface(st);
+        mirrorSurface = s;
+        MirrorSurfaceListener cb = mirrorSurfaceListener;
+        if (cb != null) {
+            cb.onMirrorSurfaceReady(s, Math.max(1, srcW), Math.max(1, srcH));
+        }
+    }
+
+    private void releaseMirrorSurfaceOnly() {
+        Surface old = mirrorSurface;
+        mirrorSurface = null;
+        if (old != null) {
+            try {
+                old.release();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public void setSideViewActive(boolean active) {
@@ -292,17 +353,46 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     public void setSideViewCutoutBounds(HudNavConfig.HudRect left, HudNavConfig.HudRect right) {
-        mainHandler.post(() -> {
+        setSideViewCutoutBounds(left, left != null ? 1f : 0f, right, right != null ? 1f : 0f);
+    }
+
+    public void setSideViewCutoutBounds(
+            HudNavConfig.HudRect left,
+            float leftAlpha,
+            HudNavConfig.HudRect right,
+            float rightAlpha
+    ) {
+        float la = left != null ? Math.max(0f, Math.min(1f, leftAlpha)) : 0f;
+        float ra = right != null ? Math.max(0f, Math.min(1f, rightAlpha)) : 0f;
+        HudNavConfig.HudRect normLeft = la > 0f ? left : null;
+        HudNavConfig.HudRect normRight = ra > 0f ? right : null;
+        Runnable apply = () -> {
             if (released) return;
-            boolean changed = !rectsEqual(this.sideViewLeftRect, left)
-                    || !rectsEqual(this.sideViewRightRect, right);
-            this.sideViewLeftRect = left;
-            this.sideViewRightRect = right;
-            this.sideViewActive = (left != null || right != null);
+            boolean changed = !rectsEqual(this.sideViewLeftRect, normLeft)
+                    || !rectsEqual(this.sideViewRightRect, normRight)
+                    || computeCutoutAlphaByte(this.sideViewLeftAlpha) != computeCutoutAlphaByte(la)
+                    || computeCutoutAlphaByte(this.sideViewRightAlpha) != computeCutoutAlphaByte(ra);
+            this.sideViewLeftRect = normLeft;
+            this.sideViewRightRect = normRight;
+            this.sideViewLeftAlpha = la;
+            this.sideViewRightAlpha = ra;
+            this.sideViewActive = (normLeft != null || normRight != null);
             if (changed) {
                 invalidate();
             }
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run();
+        } else {
+            mainHandler.post(apply);
+        }
+    }
+
+    /** Converts a normalized {@code 0..1} blind-spot fade alpha into a clamped {@code 0..255} byte. */
+    static int computeCutoutAlphaByte(float alpha) {
+        if (Float.isNaN(alpha) || alpha <= 0f) return 0;
+        if (alpha >= 1f) return 255;
+        return Math.round(alpha * 255f);
     }
 
     private static boolean rectsEqual(HudNavConfig.HudRect a, HudNavConfig.HudRect b) {
@@ -452,6 +542,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     public void onSurfaceTextureAvailable(@NonNull SurfaceTexture surface, int width, int height) {
         applyCropTransform();
         emitStatus("surface ready " + width + "x" + height);
+        if (mirrorMode) {
+            deliverMirrorSurfaceOnMain(surface, cachedWidth, cachedHeight);
+            return;
+        }
         decodeExec.execute(() -> {
             if (released) return;
             releaseSurfaceOnlyLocked();
@@ -469,6 +563,13 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     @Override
     public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {
+        if (mirrorMode) {
+            MirrorSurfaceListener cb = mirrorSurfaceListener;
+            if (cb != null) {
+                cb.onMirrorSurfaceDestroyed();
+            }
+            releaseMirrorSurfaceOnly();
+        }
         decodeExec.execute(() -> {
             releaseCodecLocked();
             releaseSurfaceOnlyLocked();
@@ -482,7 +583,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             hasVideoFrames = true;
             applyVisibilityAndAlpha();
         }
-        armVideoSilenceWatchdogOnMain();
+        if (!mirrorMode) {
+            armVideoSilenceWatchdogOnMain();
+        }
         invalidate();
     }
 
@@ -750,6 +853,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private void detachOnMain() {
         mainHandler.removeCallbacks(videoSilenceWatchdog);
         mainHandler.removeCallbacks(sampleFrameBoundsTask);
+        releaseMirrorSurfaceOnly();
         Presentation p = presentation;
         FrameLayout frame = root;
         presentation = null;
@@ -785,7 +889,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private boolean shouldRenderNow() {
-        if (!config.enabled) return false;
+        if (!mirrorMode && !config.enabled) return false;
         // SideViewHudWindow now projects strictly in front of HudNavWindow on Display 3,
         // so keep the Waze map live underneath rather than hiding it during turn signals.
         return hasVideoFrames;
@@ -800,7 +904,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         // creates the SurfaceTexture and fires onSurfaceTextureAvailable immediately.
         if (shouldRenderNow()) {
             attrs.alpha = config.effectiveAlpha(night);
-        } else if (config.enabled && !textureView.isAvailable()) {
+        } else if ((config.enabled || mirrorMode) && !textureView.isAvailable()) {
             attrs.alpha = 0.01f;
         } else {
             attrs.alpha = 0f;
@@ -809,23 +913,27 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private void updateCrushPaint() {
-        if (config.blackCrush == lastCrushStrength && config.brightnessBoostPct == lastBrightnessBoostPct) {
+        int boost = config.effectiveBrightnessBoostPct(night);
+        if (config.blackCrush == lastCrushStrength && boost == lastBrightnessBoostPct) {
             return;
         }
         lastCrushStrength = config.blackCrush;
-        lastBrightnessBoostPct = config.brightnessBoostPct;
-        if (config.blackCrush <= 0 && config.brightnessBoostPct <= 100) {
+        lastBrightnessBoostPct = boost;
+        if (config.blackCrush <= 0 && boost <= 100) {
             crushPaint = null;
         } else {
             Paint p = new Paint();
             p.setColorFilter(new ColorMatrixColorFilter(
                     new ColorMatrix(HudNavConfig.buildBlackCrushMatrix(
-                            config.blackCrush, config.brightnessBoostPct))));
+                            config.blackCrush, boost))));
             crushPaint = p;
         }
     }
 
     private boolean isClusterVideoSource() {
+        if (mirrorMode) {
+            return false;
+        }
         if (hasTelemetry) {
             return telemetry.isFromCluster();
         }
@@ -950,15 +1058,15 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         textureView.setTransform(cropMatrix);
 
         String sig = String.format(Locale.US,
-                "proj src=%s %dx%d panel=%dx%d -> draw=%dx%d (tv=%dx%d) crop=%.2f..%.2f,%.2f..%.2f mH=%d z=%d%% panX=%d%% boost=%d%%",
-                cluster ? "cluster" : "main",
+                "proj src=%s %dx%d panel=%dx%d -> draw=%dx%d (tv=%dx%d) crop=%.2f..%.2f,%.2f..%.2f mH=%d z=%d%% panX=%d%% boost=%d/%d%%",
+                mirrorMode ? "mirror" : (cluster ? "cluster" : "main"),
                 cachedWidth, cachedHeight,
                 panel.width, panel.height,
                 proj.drawWidth, proj.drawHeight,
                 tw, th,
                 crop.left, crop.right, crop.top, crop.bottom,
                 config.widescreenMarginH, config.mapZoomPct,
-                config.mainPanXPct, config.brightnessBoostPct);
+                config.mainPanXPct, config.brightnessBoostDayPct, config.brightnessBoostNightPct);
         if (!sig.equals(lastLoggedProjSignature)) {
             lastLoggedProjSignature = sig;
             emitStatus(sig);
@@ -984,7 +1092,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             emitStatus("layout " + getWidth() + "x" + getHeight());
         }
         // Kick HWUI immediately if TextureView hasn't initialized its SurfaceTexture yet.
-        if (attached && config.enabled && !textureView.isAvailable()) {
+        if (attached && (config.enabled || mirrorMode) && !textureView.isAvailable()) {
             postInvalidate();
         }
     }
@@ -996,7 +1104,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         if (getWidth() <= 0 || getHeight() <= 0) return;
         if (!shouldRenderNow()) {
             // Keep TextureView surface alive even when hidden so frames resume instantaneously.
-            if (config.enabled && (!textureView.isAvailable() || !hasVideoFrames)) {
+            if ((config.enabled || mirrorMode) && (!textureView.isAvailable() || !hasVideoFrames)) {
                 drawChild(canvas, textureView, getDrawingTime());
             }
             return;
@@ -1045,10 +1153,14 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
         int panelOriginX = rect.left + proj.drawLeft;
         int panelOriginY = rect.top + proj.drawTop;
-        HudNavConfig.HudRect leftCut = computeLocalCutoutRect(
-                sideViewLeftRect, panelOriginX, panelOriginY, w, h, SIDEVIEW_CUTOUT_MARGIN_PX);
-        HudNavConfig.HudRect rightCut = computeLocalCutoutRect(
-                sideViewRightRect, panelOriginX, panelOriginY, w, h, SIDEVIEW_CUTOUT_MARGIN_PX);
+        int leftAlphaByte = computeCutoutAlphaByte(sideViewLeftAlpha);
+        int rightAlphaByte = computeCutoutAlphaByte(sideViewRightAlpha);
+        HudNavConfig.HudRect leftCut = leftAlphaByte > 0
+                ? computeLocalCutoutRect(sideViewLeftRect, panelOriginX, panelOriginY, w, h, SIDEVIEW_CUTOUT_MARGIN_PX)
+                : null;
+        HudNavConfig.HudRect rightCut = rightAlphaByte > 0
+                ? computeLocalCutoutRect(sideViewRightRect, panelOriginX, panelOriginY, w, h, SIDEVIEW_CUTOUT_MARGIN_PX)
+                : null;
         boolean hasCutout = (leftCut != null || rightCut != null);
 
         int outer = canvas.save();
@@ -1070,10 +1182,12 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             eraseEdges(canvas, w, h, fade);
         }
         if (leftCut != null) {
+            cutoutPaint.setAlpha(leftAlphaByte);
             canvas.drawRect(leftCut.left, leftCut.top,
                     leftCut.left + leftCut.width, leftCut.top + leftCut.height, cutoutPaint);
         }
         if (rightCut != null) {
+            cutoutPaint.setAlpha(rightAlphaByte);
             canvas.drawRect(rightCut.left, rightCut.top,
                     rightCut.left + rightCut.width, rightCut.top + rightCut.height, cutoutPaint);
         }

@@ -195,7 +195,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         CAR_ACTION("car_action"),
         USB_LIST("usb_list"),
         USB_PHOTO("usb_photo"),
-        SYNC_LOGS("sync_logs");
+        SYNC_LOGS("sync_logs"),
+        HUD_CFG("hud_cfg");
 
         public final String wire;
 
@@ -224,6 +225,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "usb_list": return USB_LIST;
                 case "usb_photo": return USB_PHOTO;
                 case "sync_logs": return SYNC_LOGS;
+                case "hud_cfg": return HUD_CFG;
                 default: return null;
             }
         }
@@ -326,7 +328,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 } else if (kind == CommandKind.SUNSHADE || kind == CommandKind.SECURE_ALL
                         || kind == CommandKind.FIND_LIGHTS || kind == CommandKind.WARN
                         || kind == CommandKind.WARN_AUDIO || kind == CommandKind.TEST_DETER
-                        || kind == CommandKind.CAR_ACTION || kind == CommandKind.SYNC_LOGS) {
+                        || kind == CommandKind.CAR_ACTION || kind == CommandKind.SYNC_LOGS
+                        || kind == CommandKind.HUD_CFG) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
                 } else if (kind == CommandKind.STATUS || kind == CommandKind.USB_LIST
                         || kind == CommandKind.USB_PHOTO) {
@@ -1735,7 +1738,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             float tempC = 22.0f;
             String mode = "cool";
-            long validUntilSec = (System.currentTimeMillis() / 1000L) + 1800L;
+            long nowSec = System.currentTimeMillis() / 1000L;
+            long validUntilSec = nowSec + 1800L;
+            long issuedAtSec = 0L;
             boolean explicitClear = false;
             if (spec.rawPayload != null) {
                 try {
@@ -1753,20 +1758,55 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                             validUntilSec = v;
                         }
                     }
+                    if (spec.rawPayload.has("ts") && spec.rawPayload.get("ts").isJsonPrimitive()) {
+                        issuedAtSec = spec.rawPayload.get("ts").getAsLong();
+                    }
                 } catch (RuntimeException ignored) {
                 }
             }
+            CarConfigStore cfgStore = CarConfigStore.of(app);
             if (explicitClear) {
-                CarConfigStore.of(app).clearClimateHandoff();
+                cfgStore.clearClimateHandoff(Math.max(nowSec, issuedAtSec));
                 BlackBox.note("远程空调接力：收到取消指令，已清除");
-                sendCfgAck(spec.reqId, CarConfigStore.of(app).cfgVersion(), true, "handoff cleared", sink);
+                sendCfgAck(spec.reqId, cfgStore.cfgVersion(), true, "handoff cleared", sink);
             } else {
-                CarConfigStore.of(app).setClimateHandoff(tempC, mode, validUntilSec);
-                BlackBox.note("远程空调接力：收到 " + mode + " " + tempC + "°C，有效至 " + validUntilSec);
-                com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
-                sendCfgAck(spec.reqId, CarConfigStore.of(app).cfgVersion(), true,
-                        String.format(Locale.US, "handoff %.1fC", tempC), sink);
+                boolean stored = cfgStore.setClimateHandoff(tempC, mode, validUntilSec, issuedAtSec);
+                if (!stored) {
+                    BlackBox.note("远程空调接力：忽略过期请求 ts=" + issuedAtSec
+                            + " (<= handled=" + cfgStore.lastHandoffHandledSec() + ")");
+                    sendCfgAck(spec.reqId, cfgStore.cfgVersion(), true, "stale handoff ignored", sink);
+                } else {
+                    BlackBox.note("远程空调接力：收到 " + mode + " " + tempC + "°C，有效至 " + validUntilSec);
+                    com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
+                    sendCfgAck(spec.reqId, cfgStore.cfgVersion(), true,
+                            String.format(Locale.US, "handoff %.1fC", tempC), sink);
+                }
             }
+            return;
+        }
+        if (spec.kind == CommandKind.HUD_CFG) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, cfgAckTags(spec.reqId, 0L, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            String hudJson = "";
+            if (spec.rawPayload != null) {
+                if (spec.rawPayload.has("config") && spec.rawPayload.get("config").isJsonObject()) {
+                    hudJson = spec.rawPayload.get("config").getAsJsonObject().toString();
+                } else if (spec.rawPayload.has("configJson") && spec.rawPayload.get("configJson").isJsonPrimitive()) {
+                    hudJson = spec.rawPayload.get("configJson").getAsString();
+                }
+            }
+            if (hudJson.isEmpty()) {
+                sendCfgAck(spec.reqId, 0L, false, "missing hud config", sink);
+                return;
+            }
+            com.kooo.evcam.hudnav.HudNavConfig hudCfg = com.kooo.evcam.hudnav.HudNavConfig.fromJson(hudJson);
+            com.kooo.evcam.hudnav.HudNavServer.applyExternalConfig(app, hudCfg);
+            sendCfgAck(spec.reqId, 0L, true, "hud_cfg applied", sink);
             return;
         }
         if (spec.kind == CommandKind.STATUS) {

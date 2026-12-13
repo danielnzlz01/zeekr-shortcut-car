@@ -83,6 +83,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             this.fade = new SideViewFade(a -> {
                 alpha = a;
                 invalidate();
+                reportHudNavBounds();
             });
         }
     }
@@ -338,7 +339,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             p.shown = false;
         }
         if (!cluster()) {
-            com.kooo.evcam.hudnav.HudNavServer.onSideViewHudBounds(null, null);
+            com.kooo.evcam.hudnav.HudNavServer.onSideViewHudBounds(null, 0f, null, 0f);
         }
         Presentation p = presentation;
         FrameLayout frame = root;
@@ -457,9 +458,11 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             w = dm.widthPixels;
             h = dm.heightPixels;
         }
-        HudPicture.Rect leftRect = (left.shown && w > 0 && h > 0) ? pictureRect(w, h, LaneCycle.LEFT) : null;
-        HudPicture.Rect rightRect = (right.shown && w > 0 && h > 0) ? pictureRect(w, h, LaneCycle.RIGHT) : null;
-        com.kooo.evcam.hudnav.HudNavServer.onSideViewHudBounds(leftRect, rightRect);
+        float leftAlpha = left.shown ? Math.max(0f, Math.min(1f, left.alpha)) : 0f;
+        float rightAlpha = right.shown ? Math.max(0f, Math.min(1f, right.alpha)) : 0f;
+        HudPicture.Rect leftRect = (leftAlpha > 0f && w > 0 && h > 0) ? pictureRect(w, h, LaneCycle.LEFT) : null;
+        HudPicture.Rect rightRect = (rightAlpha > 0f && w > 0 && h > 0) ? pictureRect(w, h, LaneCycle.RIGHT) : null;
+        com.kooo.evcam.hudnav.HudNavServer.onSideViewHudBounds(leftRect, leftAlpha, rightRect, rightAlpha);
     }
 
     /** 有一侧显示着时按设置的透明度（夜间再乘夜间亮度），两侧都不显示（备着）时全透明。 */

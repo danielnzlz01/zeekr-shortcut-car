@@ -61,23 +61,24 @@ public class ReadyToDriveTest {
 
     @Test
     public void smartSeatVentRespectsToggleThresholdAndPassengerOccupancy() {
-        // Hot cabin (30°C >= 25+4) -> Level 3; passenger empty -> only driver ventilated
+        // Hot cabin (30°C >= 25) with Auto vent preference (0) -> Zeekr native Auto; passenger empty -> only driver
         ReadyToDrive.ComfortPlan hotSolo = ReadyToDrive.evaluateComfort(
                 true, false, 30f, 28f,
                 true, 25, true, 14, true,
                 false, false, false);
-        assertEquals(3, hotSolo.driverVentLevel);
+        assertTrue(hotSolo.hasAnyAction());
+        assertEquals(com.kooo.evcam.button.CarMoves.SEAT_VENT_AUTO, hotSolo.driverVentLevel);
         assertEquals(0, hotSolo.passengerVentLevel);
         assertEquals(0, hotSolo.driverHeatLevel);
         assertEquals(0, hotSolo.steerHeatLevel);
 
-        // Warm cabin (26°C >= 25) with passenger -> Level 2 for both
+        // Warm cabin (26°C >= 25) with passenger -> native Auto for both occupied front seats
         ReadyToDrive.ComfortPlan warmTwo = ReadyToDrive.evaluateComfort(
                 true, false, 26f, 24f,
                 true, 25, true, 14, true,
                 true, true, false);
-        assertEquals(2, warmTwo.driverVentLevel);
-        assertEquals(2, warmTwo.passengerVentLevel);
+        assertEquals(com.kooo.evcam.button.CarMoves.SEAT_VENT_AUTO, warmTwo.driverVentLevel);
+        assertEquals(com.kooo.evcam.button.CarMoves.SEAT_VENT_AUTO, warmTwo.passengerVentLevel);
 
         // Toggle OFF -> no action
         ReadyToDrive.ComfortPlan off = ReadyToDrive.evaluateComfort(

@@ -1610,9 +1610,13 @@ public final class CarMoves {
         return driveMode(Signal.DRIVE_MODE_COMFORT);
     }
 
+    /** Sentinel level requesting Zeekr native Auto seat ventilation instead of manual levels 1..3. */
+    public static final int SEAT_VENT_AUTO = -1;
+
     /**
      * 远程预冷/预热无缝接力（Smart Heat/Cool Handoff）：上车时把手机设定的目标温度交给车机原生空调
-     * 持续保持（开启前排电源 + AUTO + 写入主副驾温度），直到车主在车内手动关闭空调。
+     * 持续保持（开启前排电源 + 关闭 AUTO + 写入主副驾温度 + 切到内循环 + 主驾座椅通风切回自动），
+     * 直到车主在车内手动关闭空调。
      */
     public static Job climateHandoff(float targetTempC) {
         return c -> {
@@ -1621,12 +1625,7 @@ public final class CarMoves {
             openClimate(c, row1);
 
             Integer autoId = c.function("HVAC_FUNC_AUTO", "IHvac");
-            if (autoId != null) {
-                boolean autoOk = c.write(autoId, row1, 1);
-                if (!autoOk) {
-                    c.access.write(autoId, 1);
-                }
-            }
+            boolean autoOff = disableHvacAuto(c, autoId, row1);
 
             Integer tempId = c.function(TEMP_FIELD, "IHvac");
             if (tempId == null) {
@@ -1636,20 +1635,91 @@ public final class CarMoves {
             int pas = c.zone(CarNames.PASSENGER);
             boolean drvOk = c.access.writeFloat(tempId, drv, to);
             boolean pasOk = c.access.writeFloat(tempId, pas, to);
-            c.note(String.format(Locale.US, "handoff %.1fC drv=%b pas=%b", to, drvOk, pasOk));
             if (!drvOk && !pasOk) {
+                c.note(String.format(Locale.US, "handoff %.1fC drv=%b pas=%b autoOff=%b", to, drvOk, pasOk, autoOff));
                 return Result.UNAVAILABLE;
             }
+            boolean tempReadback = false;
             for (long n = BACK_MS / BACK_STEP_MS, waited = BACK_STEP_MS; n > 0; n--, waited += BACK_STEP_MS) {
                 c.sleeper.sleep(BACK_STEP_MS);
                 Float seen = c.access.readFloat(tempId, drv);
                 if (seen != null && Math.abs(seen - to) < 0.05f) {
-                    c.note("back after " + waited + " ms");
-                    return Result.DONE;
+                    c.note("temp back after " + waited + " ms");
+                    tempReadback = true;
+                    break;
                 }
             }
+            if (!tempReadback) {
+                c.sleeper.sleep(BACK_STEP_MS);
+            }
+
+            // Switch air intake to inner recirculation (respecting Front Defrost safety guard)
+            // instead of leaving Zeekr HVAC on "A" (auto circulation) which lets city fumes in.
+            Integer curCirc = value(c, Target.CIRCULATION);
+            Result recircRes;
+            if (curCirc != null && curCirc == CIRCULATION_INNER) {
+                recircRes = Result.DONE;
+            } else {
+                recircRes = set(c, Target.CIRCULATION, CIRCULATION_INNER, curCirc);
+            }
+
+            // Return driver seat ventilation from parked Level-3 pre-cool back to Zeekr native Auto.
+            boolean seatVentAutoOk = setSeatVentAuto(c, drv);
+
+            // Re-assert AUTO=0 if writing temp or waking HVAC re-enabled AUTO mode.
+            if (autoId != null) {
+                Integer autoNow = c.read(autoId, row1);
+                if (autoNow != null && autoNow == 1) {
+                    autoOff = disableHvacAuto(c, autoId, row1);
+                }
+            }
+
+            c.note(String.format(Locale.US, "handoff %.1fC drv=%b pas=%b autoOff=%b recirc=%s seatVentAuto=%b",
+                    to, drvOk, pasOk, autoOff, recircRes, seatVentAutoOk));
             return Result.DONE;
         };
+    }
+
+    private static boolean disableHvacAuto(Car c, Integer autoId, int row1) {
+        if (autoId == null) {
+            return false;
+        }
+        if (c.write(autoId, row1, 0)) {
+            return true;
+        }
+        if (c.write(autoId, c.all(), 0)) {
+            return true;
+        }
+        return c.access.write(autoId, 0);
+    }
+
+    /**
+     * Switches a seat's ventilation to Zeekr native Auto mode via ECARX {@code IHvac} reflection.
+     * Probes known ECARX auto seat-ventilation constants safely without forcing manual levels 1..3.
+     */
+    static boolean setSeatVentAuto(Car c, int zone) {
+        Integer autoVentId = c.function("HVAC_FUNC_AUTO_SEAT_VENTILATION", "IHvac");
+        if (autoVentId == null) {
+            autoVentId = c.function("HVAC_FUNC_AUTO_SEAT_VENTILATION_SWITCH", "IHvac");
+        }
+        if (autoVentId != null) {
+            boolean ok = c.write(autoVentId, zone, 1) || c.write(autoVentId, c.all(), 1);
+            c.note("seatVentAuto(fn=" + hex(autoVentId) + ")=" + ok);
+            if (ok) {
+                return true;
+            }
+        }
+        Integer ventId = c.function("HVAC_FUNC_SEAT_VENTILATION", "IHvac");
+        Integer autoVal = c.function("SEAT_VENTILATION_LEVEL_AUTO", "IHvac");
+        if (ventId != null && autoVal != null) {
+            boolean ok = c.write(ventId, zone, autoVal);
+            c.note("seatVentAuto(lvl=" + hex(autoVal) + ")=" + ok);
+            if (ok) {
+                return true;
+            }
+        }
+        c.note("seatVentAuto=unavailable");
+        return false;
     }
 
     /**
@@ -1747,17 +1817,21 @@ public final class CarMoves {
         return saving(c -> {
             boolean anyAttempt = false;
             boolean anySuccess = false;
-            if (driverVent > 0 || passVent > 0) {
+            if (driverVent != 0 || passVent != 0) {
                 Integer ventId = c.function("HVAC_FUNC_SEAT_VENTILATION", "IHvac");
-                if (ventId != null) {
-                    if (driverVent > 0) {
-                        anyAttempt = true;
-                        anySuccess |= setLevelIfOff(c, ventId, c.zone(CarNames.DRIVER), driverVent);
-                    }
-                    if (passVent > 0) {
-                        anyAttempt = true;
-                        anySuccess |= setLevelIfOff(c, ventId, c.zone(CarNames.PASSENGER), passVent);
-                    }
+                if (driverVent == SEAT_VENT_AUTO) {
+                    anyAttempt = true;
+                    anySuccess |= setSeatVentAuto(c, c.zone(CarNames.DRIVER));
+                } else if (driverVent > 0 && ventId != null) {
+                    anyAttempt = true;
+                    anySuccess |= setLevelIfOff(c, ventId, c.zone(CarNames.DRIVER), driverVent);
+                }
+                if (passVent == SEAT_VENT_AUTO) {
+                    anyAttempt = true;
+                    anySuccess |= setSeatVentAuto(c, c.zone(CarNames.PASSENGER));
+                } else if (passVent > 0 && ventId != null) {
+                    anyAttempt = true;
+                    anySuccess |= setLevelIfOff(c, ventId, c.zone(CarNames.PASSENGER), passVent);
                 }
             }
             if (driverHeat > 0 || passHeat > 0 || rearLeftHeat > 0 || rearRightHeat > 0) {
