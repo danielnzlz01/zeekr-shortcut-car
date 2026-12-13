@@ -140,6 +140,16 @@
     <string name="floating_action_lock_footage">锁定当前录像</string>
     <string name="floating_action_toggle_drive_sound">开启 / 关闭模拟声浪</string>
     <string name="floating_action_play_outside_voice">车外喇叭播放礼让语音</string>
+    <string name="floating_action_toggle_hud_mirror">开启 / 关闭 HUD 投屏（试验性）</string>
+    <string name="set_section_hud_mirror">HUD 投屏（试验性）</string>
+    <string name="set_hud_screen_mirror_title">中控屏投射到 AR-HUD</string>
+    <string name="set_hud_screen_mirror_summary">直接将中控屏（如原厂 Android Auto / Waze）按 OpenZeekr 的裁剪、缩放与昼夜亮度参数投射到 HUD</string>
+    <string name="hud_mirror_notif_title">AR-HUD 屏幕投射中</string>
+    <string name="hud_mirror_notif_text">正在将中控屏实时投射到 HUD（试验性）</string>
+    <string name="msg_hud_mirror_on">HUD 投屏已开启</string>
+    <string name="msg_hud_mirror_off">HUD 投屏已关闭</string>
+    <string name="msg_hud_mirror_no_display">未检测到 HUD 显示屏</string>
+    <string name="msg_hud_mirror_failed">HUD 投屏启动失败</string>
     <string name="msg_outside_voice_failed">车外喇叭没有播放</string>
     <!-- 灵动贴（试验性，2026-10-30 项目所有者批准，button.SmartButtons） -->
     <string name="dlg_smart_button_bind_connecting">正在连接灵动贴…</string>

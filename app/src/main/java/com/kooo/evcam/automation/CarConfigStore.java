@@ -97,6 +97,7 @@ public final class CarConfigStore {
     private static final String KEY_HANDOFF_TEMP_C = "rtd_handoff_temp_c";
     private static final String KEY_HANDOFF_MODE = "rtd_handoff_mode";
     private static final String KEY_HANDOFF_VALID_UNTIL_SEC = "rtd_handoff_valid_until_sec";
+    private static final String KEY_HANDOFF_HANDLED_AT_SEC = "rtd_handoff_handled_sec";
     private static final String KEY_KEEP_RECIRC_AC_OFF = "rtd_keep_recirc_ac_off";
     private static final String KEY_AUTO_SEAT_VENT = "rtd_auto_seat_vent";
     private static final String KEY_AUTO_SEAT_VENT_MIN_C = "rtd_auto_seat_vent_min_c";
@@ -297,19 +298,43 @@ public final class CarConfigStore {
                 && handoffValidUntilSec() > nowEpochSec;
     }
 
+    public long lastHandoffHandledSec() {
+        return prefs.getLong(KEY_HANDOFF_HANDLED_AT_SEC, 0L);
+    }
+
     public void setClimateHandoff(float tempC, String mode, long validUntilSec) {
+        setClimateHandoff(tempC, mode, validUntilSec, 0L);
+    }
+
+    /**
+     * Stores an active climate handoff unless {@code issuedAtSec} is older than or equal to the
+     * last applied/cleared handoff timestamp (preventing delayed ntfy replays from re-arming).
+     */
+    public boolean setClimateHandoff(float tempC, String mode, long validUntilSec, long issuedAtSec) {
+        long handledAt = lastHandoffHandledSec();
+        if (issuedAtSec > 0L && handledAt > 0L && issuedAtSec <= handledAt) {
+            return false;
+        }
         prefs.edit()
                 .putFloat(KEY_HANDOFF_TEMP_C, clampFloat(tempC, 15.5f, 28.5f))
                 .putString(KEY_HANDOFF_MODE, mode == null ? "" : mode.trim().toLowerCase(Locale.ROOT))
                 .putLong(KEY_HANDOFF_VALID_UNTIL_SEC, Math.max(0L, validUntilSec))
                 .apply();
+        return true;
     }
 
     public void clearClimateHandoff() {
+        clearClimateHandoff(System.currentTimeMillis() / 1000L);
+    }
+
+    public void clearClimateHandoff(long handledAtSec) {
+        long prev = lastHandoffHandledSec();
+        long nextHandled = Math.max(prev, Math.max(0L, handledAtSec));
         prefs.edit()
                 .putFloat(KEY_HANDOFF_TEMP_C, 0f)
                 .putString(KEY_HANDOFF_MODE, "")
                 .putLong(KEY_HANDOFF_VALID_UNTIL_SEC, 0L)
+                .putLong(KEY_HANDOFF_HANDLED_AT_SEC, nextHandled)
                 .apply();
     }
 

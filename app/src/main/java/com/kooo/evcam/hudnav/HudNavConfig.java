@@ -110,7 +110,11 @@ public final class HudNavConfig {
     public final int nightBrightnessPct;
     /** Black-crush / luma-key strength 0..100 tuned for Waze Always Dark (0 = off, 55 = default). */
     public final int blackCrush;
-    /** RGB brightness boost 100..180 (%) applied via GPU ColorMatrix (default 130%). */
+    /** Day RGB brightness boost 100..180 (%) applied via GPU ColorMatrix (default 130%). */
+    public final int brightnessBoostDayPct;
+    /** Night RGB brightness boost 100..180 (%) applied via GPU ColorMatrix (default 105%). */
+    public final int brightnessBoostNightPct;
+    /** Alias for {@link #brightnessBoostDayPct} kept for backward compatibility. */
     public final int brightnessBoostPct;
     /** Edge vignette feather 0..30 (%). */
     public final int edgeFadePct;
@@ -134,7 +138,9 @@ public final class HudNavConfig {
     public static final int DEFAULT_MAP_ZOOM_PCT = 100;
     public static final int DEFAULT_CROP_FOCUS_Y_PCT = 72;
     public static final int DEFAULT_MAIN_PAN_X_PCT = 50;
-    public static final int DEFAULT_BRIGHTNESS_BOOST_PCT = 130;
+    public static final int DEFAULT_BRIGHTNESS_BOOST_DAY_PCT = 130;
+    public static final int DEFAULT_BRIGHTNESS_BOOST_NIGHT_PCT = 105;
+    public static final int DEFAULT_BRIGHTNESS_BOOST_PCT = DEFAULT_BRIGHTNESS_BOOST_DAY_PCT;
     public static final int DEFAULT_WIDESCREEN_MARGIN_H = 296;
     public static final int DEFAULT_EDGE_FADE_PCT = 8;
 
@@ -352,6 +358,60 @@ public final class HudNavConfig {
             boolean previewPills,
             int widescreenMarginH
     ) {
+        this(
+                enabled,
+                cropPreset,
+                position,
+                size,
+                vertical,
+                posXPct,
+                posYPct,
+                widthPct,
+                heightPct,
+                mapZoomPct,
+                cropFocusYPct,
+                mainPanXPct,
+                opacityPct,
+                nightBrightnessPct,
+                blackCrush,
+                brightnessBoostPct,
+                DEFAULT_BRIGHTNESS_BOOST_NIGHT_PCT,
+                edgeFadePct,
+                autoFadeOnBlindSpot,
+                onlyWhileNavigating,
+                showArrivalPill,
+                showCameraAlerts,
+                previewPills,
+                widescreenMarginH
+        );
+    }
+
+    public HudNavConfig(
+            boolean enabled,
+            String cropPreset,
+            String position,
+            String size,
+            String vertical,
+            int posXPct,
+            int posYPct,
+            int widthPct,
+            int heightPct,
+            int mapZoomPct,
+            int cropFocusYPct,
+            int mainPanXPct,
+            int opacityPct,
+            int nightBrightnessPct,
+            int blackCrush,
+            int brightnessBoostDayPct,
+            int brightnessBoostNightPct,
+            int edgeFadePct,
+            boolean autoFadeOnBlindSpot,
+            boolean onlyWhileNavigating,
+            boolean showArrivalPill,
+            boolean showCameraAlerts,
+            boolean previewPills,
+            int widescreenMarginH
+    ) {
         this.enabled = enabled;
         this.cropPreset = sanitizeCrop(cropPreset);
         this.position = sanitizePos(position);
@@ -367,7 +427,9 @@ public final class HudNavConfig {
         this.opacityPct = clampInt(opacityPct, 30, 100);
         this.nightBrightnessPct = clampInt(nightBrightnessPct, 20, 100);
         this.blackCrush = clampInt(blackCrush, 0, 100);
-        this.brightnessBoostPct = clampInt(brightnessBoostPct, 100, 180);
+        this.brightnessBoostDayPct = clampInt(brightnessBoostDayPct, 100, 180);
+        this.brightnessBoostNightPct = clampInt(brightnessBoostNightPct, 100, 180);
+        this.brightnessBoostPct = this.brightnessBoostDayPct;
         this.edgeFadePct = clampInt(edgeFadePct, 0, 30);
         this.autoFadeOnBlindSpot = autoFadeOnBlindSpot;
         this.onlyWhileNavigating = onlyWhileNavigating;
@@ -375,6 +437,11 @@ public final class HudNavConfig {
         this.showCameraAlerts = showCameraAlerts;
         this.previewPills = previewPills;
         this.widescreenMarginH = clampInt(widescreenMarginH, 0, 360);
+    }
+
+    /** Returns the active Day or Night RGB brightness boost percentage ({@code 100..180}). */
+    public int effectiveBrightnessBoostPct(boolean night) {
+        return night ? brightnessBoostNightPct : brightnessBoostDayPct;
     }
 
     public static HudNavConfig defaults() {
@@ -394,7 +461,8 @@ public final class HudNavConfig {
                 85,
                 60,
                 55,
-                DEFAULT_BRIGHTNESS_BOOST_PCT,
+                DEFAULT_BRIGHTNESS_BOOST_DAY_PCT,
+                DEFAULT_BRIGHTNESS_BOOST_NIGHT_PCT,
                 DEFAULT_EDGE_FADE_PCT,
                 false,
                 false,
@@ -429,6 +497,9 @@ public final class HudNavConfig {
             String pos = optStr(o, "position", d.position);
             String sz = optStr(o, "size", d.size);
             String vert = optStr(o, "vertical", d.vertical);
+            int legacyBoost = optInt(o, "brightnessBoostPct", d.brightnessBoostDayPct);
+            int dayBoost = optInt(o, "brightnessBoostDayPct", legacyBoost);
+            int nightBoost = optInt(o, "brightnessBoostNightPct", d.brightnessBoostNightPct);
             return new HudNavConfig(
                     optBool(o, "enabled", d.enabled),
                     optStr(o, "cropPreset", d.cropPreset),
@@ -445,7 +516,8 @@ public final class HudNavConfig {
                     optInt(o, "opacityPct", d.opacityPct),
                     optInt(o, "nightBrightnessPct", d.nightBrightnessPct),
                     optInt(o, "blackCrush", d.blackCrush),
-                    optInt(o, "brightnessBoostPct", d.brightnessBoostPct),
+                    dayBoost,
+                    nightBoost,
                     optInt(o, "edgeFadePct", d.edgeFadePct),
                     optBool(o, "autoFadeOnBlindSpot", d.autoFadeOnBlindSpot),
                     optBool(o, "onlyWhileNavigating", d.onlyWhileNavigating),
@@ -476,7 +548,9 @@ public final class HudNavConfig {
         o.addProperty("opacityPct", opacityPct);
         o.addProperty("nightBrightnessPct", nightBrightnessPct);
         o.addProperty("blackCrush", blackCrush);
-        o.addProperty("brightnessBoostPct", brightnessBoostPct);
+        o.addProperty("brightnessBoostPct", brightnessBoostDayPct);
+        o.addProperty("brightnessBoostDayPct", brightnessBoostDayPct);
+        o.addProperty("brightnessBoostNightPct", brightnessBoostNightPct);
         o.addProperty("edgeFadePct", edgeFadePct);
         o.addProperty("autoFadeOnBlindSpot", autoFadeOnBlindSpot);
         o.addProperty("onlyWhileNavigating", onlyWhileNavigating);

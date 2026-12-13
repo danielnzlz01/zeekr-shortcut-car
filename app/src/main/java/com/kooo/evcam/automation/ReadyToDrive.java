@@ -30,9 +30,9 @@ import com.kooo.evcam.telemetry.VehicleState;
  *       {@link Signal#DRIVE_MODE_COMFORT} without ever fighting manual changes mid-drive.</li>
  *   <li><b>Persistent Smart Heat / Cool HVAC Handoff</b> — if OpenZeekr pushed an active
  *       {@code climate_handoff} target temperature before entry, applies that exact setpoint to
- *       native ECARX HVAC ({@code HVAC_FUNC_POWER + HVAC_FUNC_AUTO + HVAC_FUNC_TEMP}) once on
- *       entry and clears the handoff, so A/C stays running for the whole drive until manually
- *       turned off in the car.</li>
+ *       native ECARX HVAC ({@code HVAC_FUNC_POWER + HVAC_FUNC_AUTO=0 + HVAC_FUNC_TEMP +
+ *       CIRCULATION_INNER}) once on entry and clears the handoff, so A/C stays running with inner
+ *       recirculation until manually turned off in the car.</li>
  * </ol>
  */
 public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Listener {
@@ -78,7 +78,7 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         }
 
         public boolean hasAnyAction() {
-            return driverVentLevel > 0 || passengerVentLevel > 0
+            return driverVentLevel != 0 || passengerVentLevel != 0
                     || driverHeatLevel > 0 || passengerHeatLevel > 0
                     || rearLeftHeatLevel > 0 || rearRightHeatLevel > 0
                     || steerHeatLevel > 0;
@@ -214,7 +214,7 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         if (autoSeatVentEnabled && temp >= autoSeatVentMinC) {
             int lvl = ventLevelPref > 0
                     ? Math.max(1, Math.min(3, ventLevelPref))
-                    : (temp >= (autoSeatVentMinC + 4f) ? 3 : 2);
+                    : CarMoves.SEAT_VENT_AUTO;
             int dVent = (ventSeatsMask & CarConfigStore.SEAT_DRIVER) != 0 ? lvl : 0;
             int pVent = ((ventSeatsMask & CarConfigStore.SEAT_PASSENGER) != 0 && passengerOccupied) ? lvl : 0;
             return new ComfortPlan(dVent, pVent, 0, 0, 0, 0, 0);

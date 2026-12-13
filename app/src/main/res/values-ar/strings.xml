@@ -127,6 +127,16 @@
     <string name="floating_action_lock_footage">قفل التسجيل الحالي</string>
     <string name="floating_action_toggle_drive_sound">تشغيل / إيقاف صوت القيادة المحاكى</string>
     <string name="floating_action_play_outside_voice">تشغيل رسالة إفساح الطريق عبر مكبر الصوت الخارجي</string>
+    <string name="floating_action_toggle_hud_mirror">تشغيل / إيقاف عكس الشاشة على HUD (تجريبي)</string>
+    <string name="set_section_hud_mirror">عكس الشاشة على HUD (تجريبي)</string>
+    <string name="set_hud_screen_mirror_title">عكس الشاشة المركزية على AR-HUD</string>
+    <string name="set_hud_screen_mirror_summary">يعرض تطبيقات الشاشة المركزية (مثل Android Auto Waze الأصلي) على شاشة HUD باستخدام إعدادات OpenZeekr للقص والتكبير والسطوع النهاري والليلي</string>
+    <string name="hud_mirror_notif_title">عكس الشاشة على AR-HUD نشط</string>
+    <string name="hud_mirror_notif_text">جارٍ عكس الشاشة المركزية على AR-HUD (تجريبي)</string>
+    <string name="msg_hud_mirror_on">تم تشغيل عكس الشاشة على HUD</string>
+    <string name="msg_hud_mirror_off">تم إيقاف عكس الشاشة على HUD</string>
+    <string name="msg_hud_mirror_no_display">شاشة AR-HUD غير متوفرة</string>
+    <string name="msg_hud_mirror_failed">تعذّر بدء عكس الشاشة على HUD</string>
     <string name="msg_outside_voice_failed">لم يتم التشغيل عبر مكبر الصوت الخارجي</string>
     <string name="dlg_smart_button_bind_connecting">جارٍ الاتصال بالزر الذكي…</string>
     <string name="smart_button_name">الزر الذكي %1$s</string>

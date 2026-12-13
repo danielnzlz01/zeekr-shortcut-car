@@ -83,6 +83,13 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
     /** 同一页上的「地点」那一组；别的页是 null。 */
     private PlaceRows placeRows;
     private AutoSunshadeRows autoSunshadeRows;
+    /** Fork: keeps Experimental HUD Screen Mirror switch synced with live MediaProjection service state. */
+    private final com.kooo.evcam.hudnav.HudMirror.StateListener hudMirrorListener = active -> {
+        android.view.View v = getView();
+        if (v != null) {
+            v.post(this::syncHudMirrorSwitch);
+        }
+    };
     /** 绑定前要「附近的设备」权限（扫描、连接），结果交给那几组。登记规矩同上。 */
     private final androidx.activity.result.ActivityResultLauncher<String[]> bluetoothPermissions =
             registerForActivityResult(
@@ -274,11 +281,14 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
         if (speedLimit != null && getContext() != null) {
             speedLimit.setValue(SpeedLimitDataFragment.summary(getContext()));
         }
+        syncHudMirrorSwitch();
+        com.kooo.evcam.hudnav.HudMirror.addListener(hudMirrorListener);
     }
 
     @Override
     public void onPause() {
         super.onPause();
+        com.kooo.evcam.hudnav.HudMirror.removeListener(hudMirrorListener);
         // 「所在地点」只在这一页看得见时读定位
         if (placeRows != null) {
             placeRows.pause();
@@ -1285,6 +1295,40 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
                 hudSlider(R.string.set_hud_contrast_night_title, R.string.set_hud_contrast_night_summary,
                         AppConfig.HUD_MIN_CONTRAST, AppConfig.HUD_MAX_CONTRAST, appConfig.getHudContrastNight(),
                         appConfig::setHudContrastNight)));
+        bindHudScreenMirror();
+    }
+
+    private void bindHudScreenMirror() {
+        SwitchPreferenceCompat pref = findPreference("pref_hud_screen_mirror");
+        if (pref == null) {
+            return;
+        }
+        pref.setChecked(com.kooo.evcam.hudnav.HudMirror.isActive());
+        pref.setOnPreferenceChangeListener((p, newValue) -> {
+            android.content.Context ctx = getContext();
+            if (ctx == null) {
+                return false;
+            }
+            boolean want = Boolean.TRUE.equals(newValue);
+            if (want) {
+                com.kooo.evcam.hudnav.HudMirror.start(ctx);
+                // Keep unchecked until MediaProjection consent succeeds and HudMirror notifies state=true.
+                return false;
+            } else {
+                com.kooo.evcam.hudnav.HudMirror.stop(ctx);
+                return true;
+            }
+        });
+    }
+
+    private void syncHudMirrorSwitch() {
+        SwitchPreferenceCompat pref = findPreference("pref_hud_screen_mirror");
+        if (pref != null) {
+            boolean active = com.kooo.evcam.hudnav.HudMirror.isActive();
+            if (pref.isChecked() != active) {
+                pref.setChecked(active);
+            }
+        }
     }
 
     /** HUD 画面的一根拖动条：松手时存下并推给盲区画面（每推一次要走一趟服务，不边拖边推）；取消时回到打开时的值。 */

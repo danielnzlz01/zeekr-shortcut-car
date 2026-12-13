@@ -64,10 +64,13 @@ public final class HudNavServer implements ScreenState.Listener {
     private volatile ServerSocket serverSocket;
     private volatile Socket activeClient;
     private volatile HudNavWindow activeWindow;
+    private volatile HudNavWindow mirrorWindow;
     private volatile HudNavWindow.StatusCallback activeStatusCallback;
     private volatile boolean sideViewActive;
     private volatile HudNavConfig.HudRect sideViewLeftRect;
     private volatile HudNavConfig.HudRect sideViewRightRect;
+    private volatile float sideViewLeftAlpha;
+    private volatile float sideViewRightAlpha;
     private volatile boolean nightMode;
     private volatile boolean telemetryAcquired;
     private volatile HudNavConfig pendingSaveConfig;
@@ -77,6 +80,69 @@ public final class HudNavServer implements ScreenState.Listener {
 
     private HudNavServer(Context appCtx) {
         this.appCtx = appCtx.getApplicationContext();
+    }
+
+    /** Returns the currently active HUD window (OpenZeekr AA TCP stream takes priority over Mirror). */
+    private HudNavWindow currentWindow() {
+        HudNavWindow w = activeWindow;
+        return w != null ? w : mirrorWindow;
+    }
+
+    /**
+     * Persists and live-applies a {@link HudNavConfig} received outside TCP 19783 (e.g. over BT
+     * RFCOMM {@code hud_cfg} while using Native AA + Experimental HUD Mirror).
+     */
+    public static void applyExternalConfig(Context ctx, HudNavConfig cfg) {
+        if (ctx == null || cfg == null) return;
+        HudNavConfig.save(ctx, cfg);
+        HudNavServer srv = instance;
+        if (srv != null) {
+            HudNavWindow aw = srv.activeWindow;
+            if (aw != null) aw.updateConfig(cfg);
+            HudNavWindow mw = srv.mirrorWindow;
+            if (mw != null) mw.updateConfig(cfg);
+        }
+    }
+
+    /** Registers the Experimental HUD Mirror {@link HudNavWindow} for Day/Night, blind-spot fade, and live config. */
+    static void registerMirrorWindow(Context ctx, HudNavWindow window) {
+        if (window == null) return;
+        HudNavServer srv = instance;
+        if (srv == null && ctx != null) {
+            Context app = ctx.getApplicationContext();
+            if (app instanceof Application) {
+                install((Application) app);
+                srv = instance;
+            }
+        }
+        if (srv == null) return;
+        synchronized (LOCK) {
+            srv.mirrorWindow = window;
+        }
+        srv.acquireDayNightTelemetry();
+        window.setNight(srv.nightMode);
+        window.setSideViewActive(srv.sideViewActive);
+        window.setSideViewCutoutBounds(
+                srv.sideViewLeftRect, srv.sideViewLeftAlpha,
+                srv.sideViewRightRect, srv.sideViewRightAlpha);
+    }
+
+    /** Unregisters the Experimental HUD Mirror {@link HudNavWindow} and releases telemetry if idle. */
+    static void unregisterMirrorWindow(HudNavWindow window) {
+        HudNavServer srv = instance;
+        if (srv == null || window == null) return;
+        boolean shouldReleaseTel = false;
+        synchronized (LOCK) {
+            if (srv.mirrorWindow == window) {
+                srv.mirrorWindow = null;
+                if (srv.activeWindow == null) {
+                    shouldReleaseTel = true;
+                }
+            }
+        }
+        if (shouldReleaseTel) {
+            srv.releaseDayNightTelemetry();
+        }
     }
 
     /**
@@ -122,37 +188,55 @@ public final class HudNavServer implements ScreenState.Listener {
         if (!active) {
             srv.sideViewLeftRect = null;
             srv.sideViewRightRect = null;
+            srv.sideViewLeftAlpha = 0f;
+            srv.sideViewRightAlpha = 0f;
         }
-        HudNavWindow w = srv.activeWindow;
+        HudNavWindow w = srv.currentWindow();
         if (w != null) {
             w.setSideViewActive(active);
             if (!active) {
-                w.setSideViewCutoutBounds(null, null);
+                w.setSideViewCutoutBounds(null, 0f, null, 0f);
             }
         }
     }
 
-    /**
-     * Called by {@code SideViewHudWindow} with exact Display 3 pixel bounds for any active left
-     * and/or right blind-spot / turn-signal camera panel so {@link HudNavWindow} punches a pure
-     * transparent cutout underneath/over them (SurfaceFlinger Z-order independent).
-     */
+    /** Backwards-compatible overload defaulting active cutout alphas to full opacity (1.0). */
     public static void onSideViewHudBounds(
             com.kooo.evcam.zeekr.HudPicture.Rect left,
             com.kooo.evcam.zeekr.HudPicture.Rect right
     ) {
+        onSideViewHudBounds(left, left != null ? 1f : 0f, right, right != null ? 1f : 0f);
+    }
+
+    /**
+     * Called by {@code SideViewHudWindow} with exact Display 3 pixel bounds and live fade alpha
+     * ({@code 0..1}) for any active left and/or right blind-spot camera panel so {@link HudNavWindow}
+     * smoothly cross-fades its transparent cutout in lockstep with {@code SideViewFade}.
+     */
+    public static void onSideViewHudBounds(
+            com.kooo.evcam.zeekr.HudPicture.Rect left,
+            float leftAlpha,
+            com.kooo.evcam.zeekr.HudPicture.Rect right,
+            float rightAlpha
+    ) {
         HudNavServer srv = instance;
         if (srv == null) return;
-        HudNavConfig.HudRect l = (left != null && left.width > 0 && left.height > 0)
+        float la = Math.max(0f, Math.min(1f, leftAlpha));
+        float ra = Math.max(0f, Math.min(1f, rightAlpha));
+        HudNavConfig.HudRect l = (left != null && left.width > 0 && left.height > 0 && la > 0f)
                 ? new HudNavConfig.HudRect(left.left, left.top, left.width, left.height) : null;
-        HudNavConfig.HudRect r = (right != null && right.width > 0 && right.height > 0)
+        HudNavConfig.HudRect r = (right != null && right.width > 0 && right.height > 0 && ra > 0f)
                 ? new HudNavConfig.HudRect(right.left, right.top, right.width, right.height) : null;
+        if (l == null) la = 0f;
+        if (r == null) ra = 0f;
         srv.sideViewLeftRect = l;
         srv.sideViewRightRect = r;
+        srv.sideViewLeftAlpha = la;
+        srv.sideViewRightAlpha = ra;
         srv.sideViewActive = (l != null || r != null);
-        HudNavWindow w = srv.activeWindow;
+        HudNavWindow w = srv.currentWindow();
         if (w != null) {
-            w.setSideViewCutoutBounds(l, r);
+            w.setSideViewCutoutBounds(l, la, r, ra);
         }
     }
 
@@ -318,6 +402,9 @@ public final class HudNavServer implements ScreenState.Listener {
                 return;
             }
 
+            // Yield Experimental HUD Mirror if running so Display 3 never has two windows stacked.
+            HudMirror.stopIfRunning();
+
             // Synchronously detach any lingering previous window on main thread BEFORE attaching a new one.
             HudNavWindow stale;
             synchronized (LOCK) {
@@ -338,7 +425,8 @@ public final class HudNavServer implements ScreenState.Listener {
             window.updateConfig(persistedCfg);
             window.setNight(nightMode);
             window.setSideViewActive(sideViewActive);
-            window.setSideViewCutoutBounds(sideViewLeftRect, sideViewRightRect);
+            window.setSideViewCutoutBounds(
+                    sideViewLeftRect, sideViewLeftAlpha, sideViewRightRect, sideViewRightAlpha);
 
             synchronized (LOCK) {
                 if (!listening || gen != generation || activeClient != socket) {
@@ -416,7 +504,9 @@ public final class HudNavServer implements ScreenState.Listener {
                 }
                 if (window != null && activeWindow == window) {
                     activeWindow = null;
-                    shouldReleaseTel = true;
+                    if (mirrorWindow == null) {
+                        shouldReleaseTel = true;
+                    }
                 }
             }
             if (shouldReleaseTel) {
@@ -478,10 +568,10 @@ public final class HudNavServer implements ScreenState.Listener {
         boolean night = Integer.valueOf(Signal.NIGHT).equals(r.code(Signal.DAY_NIGHT));
         if (night != nightMode) {
             nightMode = night;
-            HudNavWindow w = activeWindow;
-            if (w != null) {
-                w.setNight(night);
-            }
+            HudNavWindow aw = activeWindow;
+            if (aw != null) aw.setNight(night);
+            HudNavWindow mw = mirrorWindow;
+            if (mw != null) mw.setNight(night);
         }
     }
 

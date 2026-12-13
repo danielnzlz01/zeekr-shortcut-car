@@ -37,7 +37,9 @@ public enum FloatingAction {
     /** 开 / 关模拟声浪（设置 → 系统「模拟声浪（试验性）」）：开车时一键关的地方。 */
     TOGGLE_DRIVE_SOUND("toggle_drive_sound"),
     /** 车外喇叭放一遍礼让语音（{@code sound.OutsideVoice}）。 */
-    PLAY_OUTSIDE_VOICE("play_outside_voice");
+    PLAY_OUTSIDE_VOICE("play_outside_voice"),
+    /** Fork: toggle Experimental HUD Screen Mirror (Display 0 -> Display 3 AR-HUD). */
+    TOGGLE_HUD_MIRROR("toggle_hud_mirror");
 
     public final String key;
 
@@ -66,6 +68,8 @@ public enum FloatingAction {
                 return com.kooo.evcam.R.string.floating_action_toggle_drive_sound;
             case PLAY_OUTSIDE_VOICE:
                 return com.kooo.evcam.R.string.floating_action_play_outside_voice;
+            case TOGGLE_HUD_MIRROR:
+                return com.kooo.evcam.R.string.floating_action_toggle_hud_mirror;
             case OPEN_APP:
             default:
                 return com.kooo.evcam.R.string.floating_action_open_app;

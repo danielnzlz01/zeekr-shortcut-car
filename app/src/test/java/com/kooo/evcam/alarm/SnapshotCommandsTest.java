@@ -230,6 +230,15 @@ public class SnapshotCommandsTest {
         assertNotNull(fl);
         assertEquals(SnapshotCommands.CommandKind.FIND_LIGHTS, fl.kind);
         assertEquals("car,find,ack,req_fl_3,ok", SnapshotCommands.findAckTags("fl_3", true));
+
+        String hudCfgLine = "{\"event\":\"message\",\"time\":1733000200,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"hud_cfg\\\",\\\"reqId\\\":\\\"hc_1\\\","
+                + "\\\"ts\\\":1733000198,\\\"config\\\":{\\\"enabled\\\":true,"
+                + "\\\"brightnessBoostDayPct\\\":145,\\\"brightnessBoostNightPct\\\":110}}\"}";
+        SnapshotCommands.CommandSpec hc = SnapshotCommands.CommandSpec.parseNdjsonLine(hudCfgLine, now);
+        assertNotNull(hc);
+        assertEquals(SnapshotCommands.CommandKind.HUD_CFG, hc.kind);
+        assertEquals("hc_1", hc.reqId);
     }
 
     @Test
