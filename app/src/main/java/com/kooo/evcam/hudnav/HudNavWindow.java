@@ -1042,6 +1042,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private HudNavConfig.ViewportProjection computeCurrentProjection(int hudW, int hudH) {
+        if (mirrorMode) {
+            return config.computeMirrorViewportProjection(cachedWidth, cachedHeight, hudW, hudH);
+        }
         HudNavConfig.HudRect panel = config.computeHudRect(hudW, hudH);
         return computeProjectionForPanel(panel.width, panel.height);
     }
@@ -1053,7 +1056,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         int hudW = getWidth() > 0 ? getWidth() : 1440;
         int hudH = getHeight() > 0 ? getHeight() : 480;
         boolean cluster = isClusterVideoSource();
-        HudNavConfig.HudRect panel = config.computeHudRect(hudW, hudH);
+        HudNavConfig.HudRect panel = mirrorMode
+                ? new HudNavConfig.HudRect(0, 0, hudW, hudH)
+                : config.computeHudRect(hudW, hudH);
         HudNavConfig.ViewportProjection proj = computeProjectionForPanel(panel.width, panel.height);
         HudNavConfig.CropRectF crop = proj.sourceCrop;
         float sx = 1f / crop.width();
@@ -1118,7 +1123,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             return;
         }
 
-        HudNavConfig.HudRect rect = config.computeHudRect(getWidth(), getHeight());
+        HudNavConfig.HudRect rect = mirrorMode
+                ? new HudNavConfig.HudRect(0, 0, getWidth(), getHeight())
+                : config.computeHudRect(getWidth(), getHeight());
         if (hasVideoFrames) {
             drawMapPanel(canvas, rect);
         }

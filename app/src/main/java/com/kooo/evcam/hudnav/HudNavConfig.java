@@ -708,43 +708,39 @@ public final class HudNavConfig {
     }
 
     /**
-     * Strictly 1:1 square-pixel {@code contain} projection for Experimental HUD Screen Mirror:
-     * fits 100% of the user's chosen {@link #computeMirrorSourceCropRect()} inside
-     * {@code panelWidth x panelHeight} at {@code zoom = 100%}, expanding cleanly without distortion
-     * as {@link #mapZoomPct} increases.
+     * Strictly 1:1 non-cropping projection for Experimental HUD Screen Mirror:
+     * renders 100% of the user's dragged {@link #computeMirrorSourceCropRect()} box onto Display 3
+     * ({@code hudWidth x hudHeight}) at true 1:1 square pixels, scaled uniformly by {@link #heightPct}
+     * (HUD display size) and positioned freely by {@link #posXPct} and {@link #posYPct}.
+     *
+     * <p>Never re-crops or applies AA-only {@code widthPct}, {@code mapZoomPct}, {@code cropFocusYPct},
+     * {@code mainPanXPct}, or {@code cropPreset} sliders so the on-car drag-and-pinch box is exact.</p>
      */
     public ViewportProjection computeMirrorViewportProjection(
             int srcWidth,
             int srcHeight,
-            int panelWidth,
-            int panelHeight
+            int hudWidth,
+            int hudHeight
     ) {
-        int safePanelW = Math.max(1, panelWidth);
-        int safePanelH = Math.max(1, panelHeight);
+        int safeW = Math.max(320, hudWidth);
+        int safeH = Math.max(160, hudHeight);
         CropRectF canvas = computeMirrorSourceCropRect();
+        int maxDrawH = clampInt(Math.round(safeH * (heightPct / 100f)), 100, safeH);
         if (srcWidth <= 0 || srcHeight <= 0) {
-            return new ViewportProjection(0, 0, safePanelW, safePanelH, canvas);
+            int centerTop = (safeH - maxDrawH) / 2;
+            int drawTop = centerTop + Math.round((safeH * 0.5f) * (posYPct / 100f));
+            return new ViewportProjection(0, drawTop, safeW, maxDrawH, canvas);
         }
-        float zoom = Math.max(0.60f, Math.min(2.20f, mapZoomPct / 100f));
-        float canvasPxW = canvas.width() * srcWidth;
-        float canvasPxH = canvas.height() * srcHeight;
-        float containScale = Math.min(safePanelW / canvasPxW, safePanelH / canvasPxH);
-        float scale = containScale * zoom;
-        float virtW = canvasPxW * scale;
-        float virtH = canvasPxH * scale;
-        int drawW = Math.min(safePanelW, Math.max(1, Math.round(virtW)));
-        int drawH = Math.min(safePanelH, Math.max(1, Math.round(virtH)));
-        int drawLeft = Math.max(0, (safePanelW - drawW) / 2);
-        int drawTop = Math.max(0, (safePanelH - drawH) / 2);
-
-        float visW = Math.min(canvas.width(), Math.max(0.05f, (drawW / scale) / srcWidth));
-        float visH = Math.min(canvas.height(), Math.max(0.05f, (drawH / scale) / srcHeight));
-        float slackX = Math.max(0f, canvas.width() - visW);
-        float slackY = Math.max(0f, canvas.height() - visH);
-        float left = canvas.left + slackX * 0.5f;
-        float top = canvas.top + slackY * (cropFocusYPct / 100f);
-        return new ViewportProjection(drawLeft, drawTop, drawW, drawH,
-                new CropRectF(left, top, left + visW, top + visH));
+        float canvasPxW = Math.max(1f, canvas.width() * srcWidth);
+        float canvasPxH = Math.max(1f, canvas.height() * srcHeight);
+        float scale = Math.min((float) safeW / canvasPxW, (float) maxDrawH / canvasPxH);
+        int drawW = Math.min(safeW, Math.max(1, Math.round(canvasPxW * scale)));
+        int drawH = Math.min(maxDrawH, Math.max(1, Math.round(canvasPxH * scale)));
+        int availX = Math.max(0, safeW - drawW);
+        int drawLeft = Math.round(availX * (posXPct / 100f));
+        int centerTop = (safeH - drawH) / 2;
+        int drawTop = centerTop + Math.round((safeH * 0.5f) * (posYPct / 100f));
+        return new ViewportProjection(drawLeft, drawTop, drawW, drawH, canvas);
     }
 
     /**

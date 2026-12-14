@@ -11,6 +11,12 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.37-alpha] - 2026-12-14
+
+- Exact 1:1 HUD Screen Mirror Crop & Non-Interfering Placement (`HudMirrorCanvasEditor` / `HudNavConfig` / `HudNavWindow`): disabled Zeekr OS status-bar/dock insets on the drag-and-pinch overlay and mapped box coordinates against physical Display 0 `realMetrics()` + `getLocationOnScreen` for pixel-exact crop parity; removed AA zoom/width/pan re-cropping in mirror mode so 100% of the dragged region renders cleanly across full HUD width using only horizontal/vertical position and non-cropping HUD display size.
+- Smart Climate Parked Fan Level 9 Boost & Full 2–9 Entry Curve (`CarMoves` / `SnapshotCommands`): when `climate_handoff` arrives while parked & awake during Rapid Cool/Heat, disables `AUTO`, locks inner recirculation (preserving the Front Defrost safeguard), and blasts manual Fan Level 9 until target temperature is reached; expanded entry handoff delta fan curve to `2..9`.
+- Remote `hvac_probe` Command for OpenZeekr AA Diagnostic Log (`SnapshotCommands` / `CarMoves`): added `cmd: "hvac_probe"` over BT RFCOMM and `ntfy` returning compact live HVAC (`AUTO`, `FAN_SPEED`, `CIRCULATION`, `TEMP`) and `IHvac SEAT/VENT` readbacks directly to OpenZeekr's diagnostic log.
+
 ## [4.25.5.36-alpha] - 2026-12-14
 
 - Experimental HUD Screen Mirror Custom Capture Canvas & On-Car Drag-and-Pinch Editor (`HudMirrorCanvasEditor` / `HudNavConfig` / `HudNavWindow` / `HudNavServer`): mirror mode now defaults to 100% × 100% full Display 0 with true 1:1 `contain` projection instead of the cropped AA Waze main-display fallback; added a full-screen translucent drag-and-pinch capture box editor (independent width & height resizing with live Display 3 preview, accessible from **Settings → Blind-Spot / HUD → Capture area on center screen**) and preserved custom car-side capture bounds when OpenZeekr syncs visual/HUD sliders over BT or `ntfy`.

@@ -1615,18 +1615,68 @@ public final class CarMoves {
 
     /**
      * Option 2B delta-based manual fan speed ({@code 1..9}) on car entry after Smart Climate Hold
-     * disables HVAC {@code AUTO}: starts gentle when cabin already reached target, brisker if still warm/cold.
+     * disables HVAC {@code AUTO}: blasts up to Level 9 when cabin is still far from target,
+     * tapering smoothly down to Level 2 once near target.
      */
     public static int computeHandoffFanSpeed(float targetTempC, Float cabinTempC) {
         if (cabinTempC == null || Float.isNaN(cabinTempC)) {
             return 3;
         }
         float delta = Math.abs(cabinTempC - targetTempC);
-        if (delta >= 6.0f) return 6;
-        if (delta >= 4.0f) return 5;
-        if (delta >= 2.5f) return 4;
+        if (delta >= 6.0f) return 9;
+        if (delta >= 4.0f) return 7;
+        if (delta >= 2.5f) return 5;
         if (delta >= 1.0f) return 3;
         return 2;
+    }
+
+    /** True when parked Smart Cool/Heat is still in its rapid blast phase (cabin hasn't reached target). */
+    public static boolean isRapidClimateNeeded(float targetTempC, String mode, Float cabinTempC, Boolean rapidHint) {
+        if (rapidHint != null) {
+            return rapidHint;
+        }
+        if (cabinTempC == null || Float.isNaN(cabinTempC)) {
+            return true;
+        }
+        if ("heat".equalsIgnoreCase(mode)) {
+            return cabinTempC < targetTempC - 0.5f;
+        }
+        return cabinTempC > targetTempC + 0.5f;
+    }
+
+    /**
+     * Parked Smart Cool/Heat local boost (when head unit is awake during Sentry / remote pre-cool):
+     * always locks inner air recirculation (with Front Defrost safety guard) and blasts Fan Level 9
+     * while in rapid phase (stepping down to calm Level 3 once target temp is reached).
+     */
+    public static Job parkedClimateBoost(float targetTempC, String mode, Float cabinTempC, Boolean rapidHint) {
+        return c -> {
+            int row1 = c.zone(CarNames.ROW_1);
+            boolean rapid = isRapidClimateNeeded(targetTempC, mode, cabinTempC, rapidHint);
+            int targetFan = rapid ? 9 : 3;
+
+            Integer autoId = c.function("HVAC_FUNC_AUTO", "IHvac");
+            boolean autoOff = disableHvacAuto(c, autoId, row1);
+
+            boolean fanOk = false;
+            Integer fanId = c.function("HVAC_FUNC_FAN_SPEED", "IHvac");
+            if (fanId != null) {
+                int fanVal = fanId + targetFan;
+                fanOk = c.write(fanId, row1, fanVal) || c.write(fanId, c.all(), fanVal);
+            }
+
+            Integer curCirc = value(c, Target.CIRCULATION);
+            Result recircRes;
+            if (curCirc != null && curCirc == CIRCULATION_INNER) {
+                recircRes = Result.DONE;
+            } else {
+                recircRes = set(c, Target.CIRCULATION, CIRCULATION_INNER, curCirc);
+            }
+
+            c.note(String.format(Locale.US, "parkedBoost mode=%s rapid=%b autoOff=%b fan=%d(%b) recirc=%s",
+                    mode, rapid, autoOff, targetFan, fanOk, recircRes));
+            return (fanOk || recircRes == Result.DONE) ? Result.DONE : recircRes;
+        };
     }
 
     /** Backwards-compatible 1-arg overload using default mid-low handoff fan speed (3). */
@@ -1910,6 +1960,48 @@ public final class CarMoves {
             sb.append('\n');
         }
         return sb.toString();
+    }
+
+    /**
+     * Compact live HVAC + {@code IHvac SEAT/VENT} probe returned to OpenZeekr's AA Diagnostic Log
+     * on {@code cmd: "hvac_probe"} so the exact Zeekr 7X native Auto seat ventilation constant can
+     * be inspected in one tap without scrolling the full car Diagnostics screen.
+     */
+    public static String hvacLiveProbeText(CarAccess access) {
+        StringBuilder sb = new StringBuilder();
+        if (access != null) {
+            int row1 = CarNames.zone(CarNames.ROW_1);
+            int drv = CarNames.zone(CarNames.DRIVER);
+            int all = CarNames.zone(CarNames.ALL);
+            Integer autoId = CarNames.function("IHvac", "HVAC_FUNC_AUTO");
+            Integer fanId = CarNames.function("IHvac", "HVAC_FUNC_FAN_SPEED");
+            Integer circId = CarNames.function("IHvac", "HVAC_FUNC_CIRCULATION");
+            Integer tempId = CarNames.function("IHvac", TEMP_FIELD);
+            Integer autoV = autoId != null ? firstNonNull(access.read(autoId, row1), access.read(autoId, all)) : null;
+            Integer fanRaw = fanId != null ? firstNonNull(access.read(fanId, row1), access.read(fanId, all)) : null;
+            Integer circRaw = circId != null ? firstNonNull(access.read(circId, all), access.read(circId)) : null;
+            Float drvTemp = tempId != null ? access.readFloat(tempId, drv) : null;
+            String fanStr = (fanRaw != null && fanId != null)
+                    ? ((fanRaw >= fanId && fanRaw <= fanId + 9) ? ("lvl=" + (fanRaw - fanId)) : hex(fanRaw))
+                    : "null";
+            String circStr = (circRaw != null && circId != null)
+                    ? ("off=" + (circRaw - circId) + " (" + hex(circRaw) + ")")
+                    : "null";
+            sb.append("Live HVAC: auto=").append(autoV)
+                    .append(" fan=").append(fanStr)
+                    .append(" circ=").append(circStr)
+                    .append(" drvTemp=").append(drvTemp != null ? String.format(Locale.US, "%.1fC", drvTemp) : "null")
+                    .append('\n');
+        } else {
+            sb.append("Live HVAC: CarAccess=null\n");
+        }
+        sb.append("IHvac SEAT/VENT:\n");
+        sb.append(hvacSeatVentDiagnostics(access));
+        return sb.toString().trim();
+    }
+
+    private static Integer firstNonNull(Integer a, Integer b) {
+        return a != null ? a : b;
     }
 
     /**

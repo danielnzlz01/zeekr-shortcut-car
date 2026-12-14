@@ -196,7 +196,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         USB_LIST("usb_list"),
         USB_PHOTO("usb_photo"),
         SYNC_LOGS("sync_logs"),
-        HUD_CFG("hud_cfg");
+        HUD_CFG("hud_cfg"),
+        HVAC_PROBE("hvac_probe");
 
         public final String wire;
 
@@ -226,6 +227,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "usb_photo": return USB_PHOTO;
                 case "sync_logs": return SYNC_LOGS;
                 case "hud_cfg": return HUD_CFG;
+                case "hvac_probe": return HVAC_PROBE;
                 default: return null;
             }
         }
@@ -332,7 +334,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         || kind == CommandKind.HUD_CFG) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
                 } else if (kind == CommandKind.STATUS || kind == CommandKind.USB_LIST
-                        || kind == CommandKind.USB_PHOTO) {
+                        || kind == CommandKind.USB_PHOTO || kind == CommandKind.HVAC_PROBE) {
                     maxAgeSec = 60L;
                 } else {
                     maxAgeSec = MAX_COMMAND_AGE_SEC;
@@ -722,6 +724,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     public static String statusReplyTags(String reqId) {
         return NtfyRequest.TAGS_STATUS + ",req_" + reqId;
+    }
+
+    public static String hvacProbeTags(String reqId, boolean ok) {
+        return "car,hvac_probe,ack,req_" + reqId + (ok ? ",ok" : ",error");
     }
 
     public static String secureAckTags(String reqId, boolean ok) {
@@ -1742,6 +1748,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             long validUntilSec = nowSec + 1800L;
             long issuedAtSec = 0L;
             boolean explicitClear = false;
+            boolean rapidSet = false;
+            boolean rapidHint = true;
             if (spec.rawPayload != null) {
                 try {
                     if (spec.rawPayload.has("tempC") && spec.rawPayload.get("tempC").isJsonPrimitive()) {
@@ -1749,6 +1757,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     }
                     if (spec.rawPayload.has("mode") && spec.rawPayload.get("mode").isJsonPrimitive()) {
                         mode = spec.rawPayload.get("mode").getAsString();
+                    }
+                    if (spec.rawPayload.has("rapid") && spec.rawPayload.get("rapid").isJsonPrimitive()) {
+                        rapidSet = true;
+                        rapidHint = spec.rawPayload.get("rapid").getAsBoolean();
                     }
                     if (spec.rawPayload.has("validUntilSec") && spec.rawPayload.get("validUntilSec").isJsonPrimitive()) {
                         long v = spec.rawPayload.get("validUntilSec").getAsLong();
@@ -1778,10 +1790,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 } else {
                     BlackBox.note("远程空调接力：收到 " + mode + " " + tempC + "°C，有效至 " + validUntilSec);
                     if (Parked.is()) {
-                        // Head unit is awake while parked (e.g. Sentry / remote pre-cool): force inner recirc right away.
-                        com.kooo.evcam.button.CarMoves.runRemote(app, "smart_climate_parked_recirc",
-                                com.kooo.evcam.button.CarMoves.setCirculationInner(), (res, detail) ->
-                                        BlackBox.note("远程预冷内循环结果=" + res + " (" + detail + ")"));
+                        // Head unit is awake while parked (e.g. Sentry / remote pre-cool): force inner recirc + Fan Level 9 boost.
+                        Float cabinC = Telemetry.get().readings().number(Signal.TEMP_INSIDE);
+                        Boolean rapidArg = rapidSet ? Boolean.valueOf(rapidHint) : null;
+                        com.kooo.evcam.button.CarMoves.runRemote(app, "smart_climate_parked_boost",
+                                com.kooo.evcam.button.CarMoves.parkedClimateBoost(tempC, mode, cabinC, rapidArg),
+                                (res, detail) -> BlackBox.note("远程预冷增强结果=" + res + " (" + detail + ")"));
                     }
                     com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
                     sendCfgAck(spec.reqId, cfgStore.cfgVersion(), true,
@@ -1812,6 +1826,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             com.kooo.evcam.hudnav.HudNavServer.applyExternalConfigJson(app, hudJson);
             sendCfgAck(spec.reqId, 0L, true, "hud_cfg applied", sink);
+            return;
+        }
+        if (spec.kind == CommandKind.HVAC_PROBE) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, hvacProbeTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            sendHvacProbeReply(spec.reqId, sink);
             return;
         }
         if (spec.kind == CommandKind.STATUS) {
@@ -2269,6 +2294,18 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText("Live car status", json, statusReplyTags(reqId), NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    private void sendHvacProbeReply(String reqId, ReplySink sink) {
+        worker.execute(() -> {
+            String probe = CarMoves.hvacLiveProbeText(Telemetry.get().carAccess());
+            if (sink != null) {
+                sink.onReply(true, reqId, hvacProbeTags(reqId, true), "Car HVAC probe", probe, 0L, null);
+                return;
+            }
+            AlertChannel channel = AlertStore.of(app).channel();
+            channel.sendText("Car HVAC probe", probe, hvacProbeTags(reqId, true), NtfyRequest.PRIORITY_MIN);
         });
     }
 

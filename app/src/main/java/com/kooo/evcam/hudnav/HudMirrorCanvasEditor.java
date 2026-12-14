@@ -129,9 +129,17 @@ public final class HudMirrorCanvasEditor {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.LEFT;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            params.setFitInsetsTypes(0);
+        }
         root.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         params.windowAnimations = MotionPolicy.overlayWindowAnimations(root.getContext());
         try {
@@ -278,7 +286,10 @@ public final class HudMirrorCanvasEditor {
 
         private final RectF box = new RectF();
         private final RectF startBox = new RectF();
+        private final int[] screenLoc = new int[2];
         private boolean initialized;
+        private boolean userModified;
+        private boolean forcedFullScreen;
         private int hitMask = HIT_NONE;
         private boolean pinching;
         private float downX;
@@ -322,20 +333,39 @@ public final class HudMirrorCanvasEditor {
             return h > 0 ? h : realMetrics().heightPixels;
         }
 
+        private void readWindowOrigin() {
+            screenLoc[0] = 0;
+            screenLoc[1] = 0;
+            if (isAttachedToWindow()) {
+                getLocationOnScreen(screenLoc);
+            }
+        }
+
         private void ensureInitialized() {
             int w = viewW();
             int h = viewH();
             if (initialized || w <= 0 || h <= 0) return;
             initialized = true;
+            DisplayMetrics rm = realMetrics();
+            int realW = Math.max(w, rm.widthPixels);
+            int realH = Math.max(h, rm.heightPixels);
+            readWindowOrigin();
             HudNavConfig cfg = HudNavConfig.load(appCtx);
-            HudNavConfig.HudRect r = cfg.canvasToScreenRect(w, h);
-            box.set(r.left, r.top, r.left + r.width, r.top + r.height);
+            HudNavConfig.HudRect r = cfg.canvasToScreenRect(realW, realH);
+            float l = Math.max(0f, Math.min(w - 1f, r.left - screenLoc[0]));
+            float t = Math.max(0f, Math.min(h - 1f, r.top - screenLoc[1]));
+            float rr = Math.max(l + 1f, Math.min(w, (r.left + r.width) - screenLoc[0]));
+            float rb = Math.max(t + 1f, Math.min(h, (r.top + r.height) - screenLoc[1]));
+            box.set(l, t, rr, rb);
+            forcedFullScreen = (cfg.mirrorCanvasWidthPct >= 100 && cfg.mirrorCanvasHeightPct >= 100);
         }
 
         void setFullScreen() {
             int w = viewW();
             int h = viewH();
             initialized = true;
+            userModified = true;
+            forcedFullScreen = true;
             box.set(0f, 0f, w, h);
             invalidate();
             pushLivePreview();
@@ -343,14 +373,23 @@ public final class HudMirrorCanvasEditor {
 
         int[] currentCanvasPct() {
             ensureInitialized();
-            return HudNavConfig.screenRectToCanvas(
-                    viewW(),
-                    viewH(),
-                    Math.round(box.left),
-                    Math.round(box.top),
-                    Math.round(box.width()),
-                    Math.round(box.height())
-            );
+            if (forcedFullScreen) {
+                return new int[]{
+                        HudNavConfig.DEFAULT_MIRROR_CANVAS_X_PCT,
+                        HudNavConfig.DEFAULT_MIRROR_CANVAS_Y_PCT,
+                        HudNavConfig.DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                        HudNavConfig.DEFAULT_MIRROR_CANVAS_HEIGHT_PCT
+                };
+            }
+            DisplayMetrics rm = realMetrics();
+            int realW = Math.max(viewW(), rm.widthPixels);
+            int realH = Math.max(viewH(), rm.heightPixels);
+            readWindowOrigin();
+            int physLeft = Math.max(0, Math.min(realW - 1, Math.round(box.left) + screenLoc[0]));
+            int physTop = Math.max(0, Math.min(realH - 1, Math.round(box.top) + screenLoc[1]));
+            int physW = Math.max(1, Math.min(realW - physLeft, Math.round(box.width())));
+            int physH = Math.max(1, Math.min(realH - physTop, Math.round(box.height())));
+            return HudNavConfig.screenRectToCanvas(realW, realH, physLeft, physTop, physW, physH);
         }
 
         private void pushLivePreview() {
@@ -361,6 +400,9 @@ public final class HudMirrorCanvasEditor {
         @Override
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
+            if (!userModified) {
+                initialized = false;
+            }
             ensureInitialized();
         }
 
@@ -449,6 +491,8 @@ public final class HudMirrorCanvasEditor {
 
                 case MotionEvent.ACTION_MOVE:
                     if (pinching && event.getPointerCount() >= 2 && pinchStartSpan > 0f) {
+                        userModified = true;
+                        forcedFullScreen = false;
                         float curSpan = span(event);
                         float scale = curSpan / pinchStartSpan;
                         float focusX = (event.getX(0) + event.getX(1)) * 0.5f;
@@ -461,6 +505,8 @@ public final class HudMirrorCanvasEditor {
                         invalidate();
                         pushLivePreview();
                     } else if (!pinching && hitMask != HIT_NONE) {
+                        userModified = true;
+                        forcedFullScreen = false;
                         float dx = event.getX() - downX;
                         float dy = event.getY() - downY;
                         if (hitMask == HIT_MOVE) {
