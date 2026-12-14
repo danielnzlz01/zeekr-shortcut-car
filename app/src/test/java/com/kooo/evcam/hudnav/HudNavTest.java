@@ -510,11 +510,11 @@ public class HudNavTest {
 
     @Test
     public void mirrorCanvasDefaultsToFullScreenContainAndPreservesCarBoundsOnPhoneSync() {
-        // 1. Default Mirror canvas is 100% x 100% full screen with true 1:1 contain (zero unwanted cropping!)
+        // 1. Default Mirror canvas is 100% x 100% full screen with true 1:1 contain inside 80% HUD height (384px)
         HudNavConfig def = HudNavConfig.defaults();
         assertEquals(100, def.mirrorCanvasWidthPct);
         assertEquals(100, def.mirrorCanvasHeightPct);
-        HudNavConfig.ViewportProjection full = def.computeMirrorViewportProjection(1728, 1080, 1440, 384);
+        HudNavConfig.ViewportProjection full = def.computeMirrorViewportProjection(1728, 1080, 1440, 480);
         assertEquals(Math.round(1728f * (384f / 1080f)), full.drawWidth);
         assertEquals(384, full.drawHeight);
         assertEquals(0f, full.sourceCrop.left, 0.001f);
@@ -522,22 +522,26 @@ public class HudNavTest {
         assertEquals(0f, full.sourceCrop.top, 0.001f);
         assertEquals(1f, full.sourceCrop.bottom, 0.001f);
 
-        // 2. Custom dragged Display 0 box round-trips cleanly and crops strictly to chosen region
+        // 2. Custom dragged Display 0 box round-trips cleanly and NEVER gets re-cropped even if AA zoom/width are set!
         int[] pcts = HudNavConfig.screenRectToCanvas(2560, 1600, 256, 160, 1536, 1120);
         assertEquals(60, pcts[2]);
         assertEquals(70, pcts[3]);
-        HudNavConfig custom = def.withMirrorCanvas(pcts[0], pcts[1], pcts[2], pcts[3]);
-        HudNavConfig.HudRect sr = custom.canvasToScreenRect(2560, 1600);
+        HudNavConfig withAaSliders = HudNavConfig.fromJson(
+                "{\"widthPct\":45,\"heightPct\":75,\"mapZoomPct\":180,\"cropFocusYPct\":95,\"posXPct\":0,\"posYPct\":0}",
+                def).withMirrorCanvas(pcts[0], pcts[1], pcts[2], pcts[3]);
+        HudNavConfig.HudRect sr = withAaSliders.canvasToScreenRect(2560, 1600);
         assertEquals(1536, sr.width);
         assertEquals(1120, sr.height);
-        HudNavConfig.ViewportProjection cropped = custom.computeMirrorViewportProjection(1728, 1080, 1440, 384);
+        HudNavConfig.ViewportProjection cropped = withAaSliders.computeMirrorViewportProjection(1728, 1080, 1440, 480);
         assertEquals(0.60f, cropped.sourceCrop.width(), 0.005f);
         assertEquals(0.70f, cropped.sourceCrop.height(), 0.005f);
+        assertEquals(360, cropped.drawHeight); // 75% of 480px (non-cropping HUD size)
+        assertEquals(0, cropped.drawLeft); // posXPct=0 -> far left
 
         // 3. External phone hud_cfg JSON omitting mirrorCanvas* preserves car's dragged capture box
         HudNavConfig synced = HudNavConfig.fromJson(
                 "{\"opacityPct\":92,\"brightnessBoostDayPct\":150,\"brightnessBoostNightPct\":112}",
-                custom);
+                withAaSliders);
         assertEquals(92, synced.opacityPct);
         assertEquals(150, synced.brightnessBoostDayPct);
         assertEquals(112, synced.brightnessBoostNightPct);
