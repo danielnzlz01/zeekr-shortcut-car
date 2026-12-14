@@ -94,6 +94,7 @@ public final class DiagnosticsCollector {
         timings.run("smart buttons", () -> appendSmartButtons(sb, context));
         timings.run("config", () -> appendConfig(sb, context));
         timings.run("vehicle signals", () -> appendVehicleSignals(sb));
+        timings.run("ihvac seat/vent", () -> appendHvacSeatVentProbe(sb));
         timings.run("lane transforms", () -> appendLaneTransforms(sb, context));
         timings.run("share", () -> com.kooo.evcam.share.ShareDiagnostics.appendTo(sb, context));
         timings.run("recordings", () -> RecentRecordings.appendTo(sb, context));
@@ -1549,5 +1550,12 @@ public final class DiagnosticsCollector {
             AppLog.w(TAG, "抓取 logcat 失败", e);
             sb.append("!! 抓取失败（车机可能不允许应用读取 logcat）: ").append(e).append('\n');
         }
+    }
+
+    private static void appendHvacSeatVentProbe(StringBuilder sb) {
+        sb.append("## IHvac SEAT/VENT 常量与主驾实时读数").append('\n');
+        sb.append(com.kooo.evcam.button.CarMoves.hvacSeatVentDiagnostics(
+                com.kooo.evcam.telemetry.Telemetry.get().carAccess()));
+        sb.append('\n');
     }
 }

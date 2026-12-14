@@ -124,6 +124,12 @@
     <string name="set_section_hud_mirror">HUD screen mirror (Experimental)</string>
     <string name="set_hud_screen_mirror_title">Mirror center screen to AR-HUD</string>
     <string name="set_hud_screen_mirror_summary">Projects center-screen apps (such as stock Android Auto Waze) onto the AR-HUD using your OpenZeekr crop, zoom, opacity, and day/night boost settings</string>
+    <string name="set_hud_mirror_canvas_title">Capture area on center screen</string>
+    <string name="set_hud_mirror_canvas_summary">Drag the box, any edge/corner, or pinch over Waze/AA to choose the exact width and height to project (default: full screen)</string>
+    <string name="set_hud_mirror_canvas_full_value" formatted="false">Full screen (100% × 100%)</string>
+    <string name="set_hud_mirror_canvas_value">Width %1$d%% · Height %2$d%%</string>
+    <string name="hud_mirror_canvas_editor_hint">Drag inside to move, drag any edge or corner for custom width &amp; height, or pinch to scale (live HUD preview)</string>
+    <string name="hud_mirror_canvas_full">Full screen</string>
     <string name="hud_mirror_notif_title">AR-HUD Screen Mirror Active</string>
     <string name="hud_mirror_notif_text">Projecting center screen onto the AR-HUD (Experimental)</string>
     <string name="msg_hud_mirror_on">HUD screen mirror started</string>

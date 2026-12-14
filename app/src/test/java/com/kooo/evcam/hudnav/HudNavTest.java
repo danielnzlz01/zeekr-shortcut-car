@@ -508,6 +508,45 @@ public class HudNavTest {
         assertEquals(1080, d2[1]);
     }
 
+    @Test
+    public void mirrorCanvasDefaultsToFullScreenContainAndPreservesCarBoundsOnPhoneSync() {
+        // 1. Default Mirror canvas is 100% x 100% full screen with true 1:1 contain (zero unwanted cropping!)
+        HudNavConfig def = HudNavConfig.defaults();
+        assertEquals(100, def.mirrorCanvasWidthPct);
+        assertEquals(100, def.mirrorCanvasHeightPct);
+        HudNavConfig.ViewportProjection full = def.computeMirrorViewportProjection(1728, 1080, 1440, 384);
+        assertEquals(Math.round(1728f * (384f / 1080f)), full.drawWidth);
+        assertEquals(384, full.drawHeight);
+        assertEquals(0f, full.sourceCrop.left, 0.001f);
+        assertEquals(1f, full.sourceCrop.right, 0.001f);
+        assertEquals(0f, full.sourceCrop.top, 0.001f);
+        assertEquals(1f, full.sourceCrop.bottom, 0.001f);
+
+        // 2. Custom dragged Display 0 box round-trips cleanly and crops strictly to chosen region
+        int[] pcts = HudNavConfig.screenRectToCanvas(2560, 1600, 256, 160, 1536, 1120);
+        assertEquals(60, pcts[2]);
+        assertEquals(70, pcts[3]);
+        HudNavConfig custom = def.withMirrorCanvas(pcts[0], pcts[1], pcts[2], pcts[3]);
+        HudNavConfig.HudRect sr = custom.canvasToScreenRect(2560, 1600);
+        assertEquals(1536, sr.width);
+        assertEquals(1120, sr.height);
+        HudNavConfig.ViewportProjection cropped = custom.computeMirrorViewportProjection(1728, 1080, 1440, 384);
+        assertEquals(0.60f, cropped.sourceCrop.width(), 0.005f);
+        assertEquals(0.70f, cropped.sourceCrop.height(), 0.005f);
+
+        // 3. External phone hud_cfg JSON omitting mirrorCanvas* preserves car's dragged capture box
+        HudNavConfig synced = HudNavConfig.fromJson(
+                "{\"opacityPct\":92,\"brightnessBoostDayPct\":150,\"brightnessBoostNightPct\":112}",
+                custom);
+        assertEquals(92, synced.opacityPct);
+        assertEquals(150, synced.brightnessBoostDayPct);
+        assertEquals(112, synced.brightnessBoostNightPct);
+        assertEquals(60, synced.mirrorCanvasWidthPct);
+        assertEquals(70, synced.mirrorCanvasHeightPct);
+        assertEquals(pcts[0], synced.mirrorCanvasXPct);
+        assertEquals(pcts[1], synced.mirrorCanvasYPct);
+    }
+
     private static float[] applyMatrixRgba(float[] m, float r, float g, float b, float a) {
         float outR = Math.max(0f, Math.min(255f, m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4]));
         float outG = Math.max(0f, Math.min(255f, m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9]));

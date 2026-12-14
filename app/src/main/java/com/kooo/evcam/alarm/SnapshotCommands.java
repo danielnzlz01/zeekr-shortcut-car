@@ -1777,6 +1777,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     sendCfgAck(spec.reqId, cfgStore.cfgVersion(), true, "stale handoff ignored", sink);
                 } else {
                     BlackBox.note("远程空调接力：收到 " + mode + " " + tempC + "°C，有效至 " + validUntilSec);
+                    if (Parked.is()) {
+                        // Head unit is awake while parked (e.g. Sentry / remote pre-cool): force inner recirc right away.
+                        com.kooo.evcam.button.CarMoves.runRemote(app, "smart_climate_parked_recirc",
+                                com.kooo.evcam.button.CarMoves.setCirculationInner(), (res, detail) ->
+                                        BlackBox.note("远程预冷内循环结果=" + res + " (" + detail + ")"));
+                    }
                     com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
                     sendCfgAck(spec.reqId, cfgStore.cfgVersion(), true,
                             String.format(Locale.US, "handoff %.1fC", tempC), sink);
@@ -1804,8 +1810,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 sendCfgAck(spec.reqId, 0L, false, "missing hud config", sink);
                 return;
             }
-            com.kooo.evcam.hudnav.HudNavConfig hudCfg = com.kooo.evcam.hudnav.HudNavConfig.fromJson(hudJson);
-            com.kooo.evcam.hudnav.HudNavServer.applyExternalConfig(app, hudCfg);
+            com.kooo.evcam.hudnav.HudNavServer.applyExternalConfigJson(app, hudJson);
             sendCfgAck(spec.reqId, 0L, true, "hud_cfg applied", sink);
             return;
         }

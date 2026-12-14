@@ -1300,25 +1300,76 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
 
     private void bindHudScreenMirror() {
         SwitchPreferenceCompat pref = findPreference("pref_hud_screen_mirror");
-        if (pref == null) {
+        if (pref != null) {
+            pref.setChecked(com.kooo.evcam.hudnav.HudMirror.isActive());
+            pref.setOnPreferenceChangeListener((p, newValue) -> {
+                android.content.Context ctx = getContext();
+                if (ctx == null) {
+                    return false;
+                }
+                boolean want = Boolean.TRUE.equals(newValue);
+                if (want) {
+                    com.kooo.evcam.hudnav.HudMirror.start(ctx);
+                    // Keep unchecked until MediaProjection consent succeeds and HudMirror notifies state=true.
+                    return false;
+                } else {
+                    com.kooo.evcam.hudnav.HudMirror.stop(ctx);
+                    return true;
+                }
+            });
+        }
+        ValueActionPreference canvasPref = findPreference("pref_hud_mirror_canvas");
+        if (canvasPref != null) {
+            showHudMirrorCanvas(canvasPref);
+            canvasPref.setOnPreferenceClickListener(p -> {
+                android.content.Context ctx = getContext();
+                if (ctx != null) {
+                    boolean opened = com.kooo.evcam.hudnav.HudMirrorCanvasEditor.show(ctx, () -> {
+                        if (isAdded()) {
+                            showHudMirrorCanvas(canvasPref);
+                        }
+                    });
+                    if (opened) {
+                        androidx.fragment.app.FragmentActivity act = getActivity();
+                        if (act != null) {
+                            // Move settings behind so Waze / native Android Auto is visible live under the drag box.
+                            act.moveTaskToBack(true);
+                        }
+                    } else {
+                        android.widget.Toast.makeText(ctx, R.string.msg_need_overlay, android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                }
+                return true;
+            });
+            canvasPref.setAction(getString(R.string.action_reset), () -> {
+                android.content.Context ctx = getContext();
+                if (ctx == null) {
+                    return;
+                }
+                com.kooo.evcam.hudnav.HudNavConfig reset = com.kooo.evcam.hudnav.HudNavConfig.load(ctx)
+                        .withMirrorCanvas(
+                                com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_X_PCT,
+                                com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_Y_PCT,
+                                com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                                com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_HEIGHT_PCT);
+                com.kooo.evcam.hudnav.HudNavServer.applyExternalConfig(ctx, reset);
+                showHudMirrorCanvas(canvasPref);
+            });
+        }
+    }
+
+    private void showHudMirrorCanvas(ValueActionPreference pref) {
+        android.content.Context ctx = getContext();
+        if (ctx == null || pref == null) {
             return;
         }
-        pref.setChecked(com.kooo.evcam.hudnav.HudMirror.isActive());
-        pref.setOnPreferenceChangeListener((p, newValue) -> {
-            android.content.Context ctx = getContext();
-            if (ctx == null) {
-                return false;
-            }
-            boolean want = Boolean.TRUE.equals(newValue);
-            if (want) {
-                com.kooo.evcam.hudnav.HudMirror.start(ctx);
-                // Keep unchecked until MediaProjection consent succeeds and HudMirror notifies state=true.
-                return false;
-            } else {
-                com.kooo.evcam.hudnav.HudMirror.stop(ctx);
-                return true;
-            }
-        });
+        com.kooo.evcam.hudnav.HudNavConfig cfg = com.kooo.evcam.hudnav.HudNavConfig.load(ctx);
+        if (cfg.mirrorCanvasWidthPct >= 100 && cfg.mirrorCanvasHeightPct >= 100) {
+            pref.setValue(getString(R.string.set_hud_mirror_canvas_full_value));
+        } else {
+            pref.setValue(getString(R.string.set_hud_mirror_canvas_value,
+                    cfg.mirrorCanvasWidthPct, cfg.mirrorCanvasHeightPct));
+        }
     }
 
     private void syncHudMirrorSwitch() {
@@ -1328,6 +1379,10 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
             if (pref.isChecked() != active) {
                 pref.setChecked(active);
             }
+        }
+        ValueActionPreference canvasPref = findPreference("pref_hud_mirror_canvas");
+        if (canvasPref != null) {
+            showHudMirrorCanvas(canvasPref);
         }
     }
 

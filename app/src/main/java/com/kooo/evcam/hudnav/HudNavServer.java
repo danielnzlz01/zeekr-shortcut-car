@@ -90,7 +90,7 @@ public final class HudNavServer implements ScreenState.Listener {
 
     /**
      * Persists and live-applies a {@link HudNavConfig} received outside TCP 19783 (e.g. over BT
-     * RFCOMM {@code hud_cfg} while using Native AA + Experimental HUD Mirror).
+     * RFCOMM or {@code ntfy} {@code hud_cfg} while using Native AA + Experimental HUD Mirror).
      */
     public static void applyExternalConfig(Context ctx, HudNavConfig cfg) {
         if (ctx == null || cfg == null) return;
@@ -101,6 +101,46 @@ public final class HudNavServer implements ScreenState.Listener {
             if (aw != null) aw.updateConfig(cfg);
             HudNavWindow mw = srv.mirrorWindow;
             if (mw != null) mw.updateConfig(cfg);
+        }
+    }
+
+    /**
+     * Parses external {@code hud_cfg} JSON using the car's currently saved config as fallback so
+     * custom Display 0 drag-and-pinch {@code mirrorCanvas*} bounds are preserved unless the sender
+     * explicitly specifies new canvas coordinates.
+     */
+    public static void applyExternalConfigJson(Context ctx, String json) {
+        if (ctx == null || json == null || json.trim().isEmpty()) return;
+        HudNavConfig existing = HudNavConfig.load(ctx);
+        HudNavConfig merged = HudNavConfig.fromJson(json, existing);
+        applyExternalConfig(ctx, merged);
+        BlackBox.note("HUD 配置已同步: pos=" + merged.posXPct + "," + merged.posYPct
+                + " size=" + merged.widthPct + "x" + merged.heightPct
+                + " z=" + merged.mapZoomPct + "% op=" + merged.opacityPct
+                + "% boost=" + merged.brightnessBoostDayPct + "/" + merged.brightnessBoostNightPct
+                + "% canvas=" + merged.mirrorCanvasWidthPct + "x" + merged.mirrorCanvasHeightPct + "%");
+    }
+
+    /** Live-previews a dragged Display 0 capture canvas on Display 3 without saving yet. */
+    public static void previewMirrorCanvas(Context ctx, int xPct, int yPct, int widthPct, int heightPct) {
+        if (ctx == null) return;
+        HudNavServer srv = instance;
+        if (srv == null) return;
+        HudNavWindow mw = srv.mirrorWindow;
+        if (mw != null) {
+            HudNavConfig cur = HudNavConfig.load(ctx);
+            mw.updateConfig(cur.withMirrorCanvas(xPct, yPct, widthPct, heightPct));
+        }
+    }
+
+    /** Re-applies the persisted {@link HudNavConfig} to the active Mirror HUD (e.g. on editor cancel). */
+    public static void restoreSavedConfigToMirror(Context ctx) {
+        if (ctx == null) return;
+        HudNavServer srv = instance;
+        if (srv == null) return;
+        HudNavWindow mw = srv.mirrorWindow;
+        if (mw != null) {
+            mw.updateConfig(HudNavConfig.load(ctx));
         }
     }
 

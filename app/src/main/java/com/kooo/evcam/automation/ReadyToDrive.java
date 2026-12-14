@@ -422,9 +422,11 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
 
         if (plan.climateHandoffTempC != null && !handoffInFlight) {
             float tempC = plan.climateHandoffTempC;
+            Float cabinC = r == null ? null : r.number(Signal.TEMP_INSIDE);
             handoffInFlight = true;
-            BlackBox.note("ReadyToDrive: applying persistent Smart Climate handoff (" + tempC + "°C)");
-            CarMoves.runRemote(app, "rtd_climate_handoff", CarMoves.climateHandoff(tempC), (res, detail) ->
+            BlackBox.note("ReadyToDrive: applying persistent Smart Climate handoff (" + tempC
+                    + "°C, cabin=" + (cabinC == null ? "?" : String.format(java.util.Locale.US, "%.1f°C", cabinC)) + ")");
+            CarMoves.runRemote(app, "rtd_climate_handoff", CarMoves.climateHandoff(tempC, cabinC), (res, detail) ->
                     main.post(() -> {
                         handoffInFlight = false;
                         BlackBox.note("ReadyToDrive HVAC handoff result=" + res + " (" + detail + ")");

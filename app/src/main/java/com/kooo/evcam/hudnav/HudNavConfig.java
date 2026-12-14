@@ -130,6 +130,14 @@ public final class HudNavConfig {
     public final boolean previewPills;
     /** Active vertical letterbox height_margin for 1280x720 widescreen cluster streams (default 296 -> 1280x424 = 3.02:1). */
     public final int widescreenMarginH;
+    /** Experimental HUD Mirror capture canvas X alignment 0..100 (% of available horizontal slack; 50 = centered). */
+    public final int mirrorCanvasXPct;
+    /** Experimental HUD Mirror capture canvas Y alignment 0..100 (% of available vertical slack; 50 = centered). */
+    public final int mirrorCanvasYPct;
+    /** Experimental HUD Mirror capture canvas width 20..100 (% of Display 0 width; 100 = full screen). */
+    public final int mirrorCanvasWidthPct;
+    /** Experimental HUD Mirror capture canvas height 20..100 (% of Display 0 height; 100 = full screen). */
+    public final int mirrorCanvasHeightPct;
 
     public static final int DEFAULT_POS_X_PCT = 50;
     public static final int DEFAULT_POS_Y_PCT = -20;
@@ -143,6 +151,10 @@ public final class HudNavConfig {
     public static final int DEFAULT_BRIGHTNESS_BOOST_PCT = DEFAULT_BRIGHTNESS_BOOST_DAY_PCT;
     public static final int DEFAULT_WIDESCREEN_MARGIN_H = 296;
     public static final int DEFAULT_EDGE_FADE_PCT = 8;
+    public static final int DEFAULT_MIRROR_CANVAS_X_PCT = 50;
+    public static final int DEFAULT_MIRROR_CANVAS_Y_PCT = 50;
+    public static final int DEFAULT_MIRROR_CANVAS_WIDTH_PCT = 100;
+    public static final int DEFAULT_MIRROR_CANVAS_HEIGHT_PCT = 100;
 
     public HudNavConfig(
             boolean enabled,
@@ -412,6 +424,68 @@ public final class HudNavConfig {
             boolean previewPills,
             int widescreenMarginH
     ) {
+        this(
+                enabled,
+                cropPreset,
+                position,
+                size,
+                vertical,
+                posXPct,
+                posYPct,
+                widthPct,
+                heightPct,
+                mapZoomPct,
+                cropFocusYPct,
+                mainPanXPct,
+                opacityPct,
+                nightBrightnessPct,
+                blackCrush,
+                brightnessBoostDayPct,
+                brightnessBoostNightPct,
+                edgeFadePct,
+                autoFadeOnBlindSpot,
+                onlyWhileNavigating,
+                showArrivalPill,
+                showCameraAlerts,
+                previewPills,
+                widescreenMarginH,
+                DEFAULT_MIRROR_CANVAS_X_PCT,
+                DEFAULT_MIRROR_CANVAS_Y_PCT,
+                DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                DEFAULT_MIRROR_CANVAS_HEIGHT_PCT
+        );
+    }
+
+    public HudNavConfig(
+            boolean enabled,
+            String cropPreset,
+            String position,
+            String size,
+            String vertical,
+            int posXPct,
+            int posYPct,
+            int widthPct,
+            int heightPct,
+            int mapZoomPct,
+            int cropFocusYPct,
+            int mainPanXPct,
+            int opacityPct,
+            int nightBrightnessPct,
+            int blackCrush,
+            int brightnessBoostDayPct,
+            int brightnessBoostNightPct,
+            int edgeFadePct,
+            boolean autoFadeOnBlindSpot,
+            boolean onlyWhileNavigating,
+            boolean showArrivalPill,
+            boolean showCameraAlerts,
+            boolean previewPills,
+            int widescreenMarginH,
+            int mirrorCanvasXPct,
+            int mirrorCanvasYPct,
+            int mirrorCanvasWidthPct,
+            int mirrorCanvasHeightPct
+    ) {
         this.enabled = enabled;
         this.cropPreset = sanitizeCrop(cropPreset);
         this.position = sanitizePos(position);
@@ -437,6 +511,24 @@ public final class HudNavConfig {
         this.showCameraAlerts = showCameraAlerts;
         this.previewPills = previewPills;
         this.widescreenMarginH = clampInt(widescreenMarginH, 0, 360);
+        this.mirrorCanvasXPct = clampInt(mirrorCanvasXPct, 0, 100);
+        this.mirrorCanvasYPct = clampInt(mirrorCanvasYPct, 0, 100);
+        this.mirrorCanvasWidthPct = clampInt(mirrorCanvasWidthPct, 20, 100);
+        this.mirrorCanvasHeightPct = clampInt(mirrorCanvasHeightPct, 20, 100);
+    }
+
+    /** Returns a copy with updated Display 0 Mirror capture canvas bounds, preserving all other settings. */
+    public HudNavConfig withMirrorCanvas(int xPct, int yPct, int widthPct, int heightPct) {
+        return new HudNavConfig(
+                enabled, cropPreset, position, size, vertical,
+                posXPct, posYPct, this.widthPct, this.heightPct,
+                mapZoomPct, cropFocusYPct, mainPanXPct,
+                opacityPct, nightBrightnessPct, blackCrush,
+                brightnessBoostDayPct, brightnessBoostNightPct, edgeFadePct,
+                autoFadeOnBlindSpot, onlyWhileNavigating,
+                showArrivalPill, showCameraAlerts, previewPills, widescreenMarginH,
+                xPct, yPct, widthPct, heightPct
+        );
     }
 
     /** Returns the active Day or Night RGB brightness boost percentage ({@code 100..180}). */
@@ -469,7 +561,11 @@ public final class HudNavConfig {
                 false,
                 false,
                 false,
-                DEFAULT_WIDESCREEN_MARGIN_H
+                DEFAULT_WIDESCREEN_MARGIN_H,
+                DEFAULT_MIRROR_CANVAS_X_PCT,
+                DEFAULT_MIRROR_CANVAS_Y_PCT,
+                DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                DEFAULT_MIRROR_CANVAS_HEIGHT_PCT
         );
     }
 
@@ -486,7 +582,15 @@ public final class HudNavConfig {
     }
 
     public static HudNavConfig fromJson(String json) {
-        HudNavConfig d = defaults();
+        return fromJson(json, defaults());
+    }
+
+    /**
+     * Parses JSON using {@code fallback} for any omitted fields so external phone updates can
+     * preserve the car's custom drag-and-pinch {@code mirrorCanvas*} capture box.
+     */
+    public static HudNavConfig fromJson(String json, HudNavConfig fallback) {
+        HudNavConfig d = fallback != null ? fallback : defaults();
         if (json == null || json.trim().isEmpty()) {
             return d;
         }
@@ -506,10 +610,10 @@ public final class HudNavConfig {
                     pos,
                     sz,
                     vert,
-                    optInt(o, "posXPct", legacyPosToX(pos)),
-                    optInt(o, "posYPct", legacyVertToY(vert)),
-                    optInt(o, "widthPct", legacySizeToWidth(sz)),
-                    optInt(o, "heightPct", legacySizeToHeight(sz)),
+                    optInt(o, "posXPct", o.has("position") ? legacyPosToX(pos) : d.posXPct),
+                    optInt(o, "posYPct", o.has("vertical") ? legacyVertToY(vert) : d.posYPct),
+                    optInt(o, "widthPct", o.has("size") ? legacySizeToWidth(sz) : d.widthPct),
+                    optInt(o, "heightPct", o.has("size") ? legacySizeToHeight(sz) : d.heightPct),
                     optInt(o, "mapZoomPct", d.mapZoomPct),
                     optInt(o, "cropFocusYPct", d.cropFocusYPct),
                     optInt(o, "mainPanXPct", d.mainPanXPct),
@@ -524,7 +628,11 @@ public final class HudNavConfig {
                     optBool(o, "showArrivalPill", d.showArrivalPill),
                     optBool(o, "showCameraAlerts", d.showCameraAlerts),
                     optBool(o, "previewPills", d.previewPills),
-                    optInt(o, "widescreenMarginH", d.widescreenMarginH)
+                    optInt(o, "widescreenMarginH", d.widescreenMarginH),
+                    optInt(o, "mirrorCanvasXPct", d.mirrorCanvasXPct),
+                    optInt(o, "mirrorCanvasYPct", d.mirrorCanvasYPct),
+                    optInt(o, "mirrorCanvasWidthPct", d.mirrorCanvasWidthPct),
+                    optInt(o, "mirrorCanvasHeightPct", d.mirrorCanvasHeightPct)
             );
         } catch (Throwable ignored) {
             return d;
@@ -558,7 +666,85 @@ public final class HudNavConfig {
         o.addProperty("showCameraAlerts", showCameraAlerts);
         o.addProperty("previewPills", previewPills);
         o.addProperty("widescreenMarginH", widescreenMarginH);
+        o.addProperty("mirrorCanvasXPct", mirrorCanvasXPct);
+        o.addProperty("mirrorCanvasYPct", mirrorCanvasYPct);
+        o.addProperty("mirrorCanvasWidthPct", mirrorCanvasWidthPct);
+        o.addProperty("mirrorCanvasHeightPct", mirrorCanvasHeightPct);
         return o.toString();
+    }
+
+    /** Normalized [0..1] capture rectangle on Display 0 for Experimental HUD Screen Mirror. */
+    public CropRectF computeMirrorSourceCropRect() {
+        float w = mirrorCanvasWidthPct / 100f;
+        float h = mirrorCanvasHeightPct / 100f;
+        float left = Math.max(0f, Math.min(1f - w, (1f - w) * (mirrorCanvasXPct / 100f)));
+        float top = Math.max(0f, Math.min(1f - h, (1f - h) * (mirrorCanvasYPct / 100f)));
+        return new CropRectF(left, top, left + w, top + h);
+    }
+
+    /** Maps this config's Mirror capture canvas into pixel bounds on a {@code screenW x screenH} Display 0. */
+    public HudRect canvasToScreenRect(int screenW, int screenH) {
+        int safeW = Math.max(1, screenW);
+        int safeH = Math.max(1, screenH);
+        CropRectF c = computeMirrorSourceCropRect();
+        int w = Math.max(1, Math.round(c.width() * safeW));
+        int h = Math.max(1, Math.round(c.height() * safeH));
+        int left = Math.max(0, Math.min(safeW - w, Math.round(c.left * safeW)));
+        int top = Math.max(0, Math.min(safeH - h, Math.round(c.top * safeH)));
+        return new HudRect(left, top, w, h);
+    }
+
+    /** Converts a dragged Display 0 pixel rectangle back into clamped {@code [xPct, yPct, widthPct, heightPct]}. */
+    public static int[] screenRectToCanvas(int screenW, int screenH, int left, int top, int width, int height) {
+        int safeW = Math.max(1, screenW);
+        int safeH = Math.max(1, screenH);
+        int wPct = clampInt(Math.round((width * 100f) / safeW), 20, 100);
+        int hPct = clampInt(Math.round((height * 100f) / safeH), 20, 100);
+        int slackX = Math.max(0, safeW - width);
+        int slackY = Math.max(0, safeH - height);
+        int xPct = slackX <= 1 ? 50 : clampInt(Math.round((left * 100f) / slackX), 0, 100);
+        int yPct = slackY <= 1 ? 50 : clampInt(Math.round((top * 100f) / slackY), 0, 100);
+        return new int[]{xPct, yPct, wPct, hPct};
+    }
+
+    /**
+     * Strictly 1:1 square-pixel {@code contain} projection for Experimental HUD Screen Mirror:
+     * fits 100% of the user's chosen {@link #computeMirrorSourceCropRect()} inside
+     * {@code panelWidth x panelHeight} at {@code zoom = 100%}, expanding cleanly without distortion
+     * as {@link #mapZoomPct} increases.
+     */
+    public ViewportProjection computeMirrorViewportProjection(
+            int srcWidth,
+            int srcHeight,
+            int panelWidth,
+            int panelHeight
+    ) {
+        int safePanelW = Math.max(1, panelWidth);
+        int safePanelH = Math.max(1, panelHeight);
+        CropRectF canvas = computeMirrorSourceCropRect();
+        if (srcWidth <= 0 || srcHeight <= 0) {
+            return new ViewportProjection(0, 0, safePanelW, safePanelH, canvas);
+        }
+        float zoom = Math.max(0.60f, Math.min(2.20f, mapZoomPct / 100f));
+        float canvasPxW = canvas.width() * srcWidth;
+        float canvasPxH = canvas.height() * srcHeight;
+        float containScale = Math.min(safePanelW / canvasPxW, safePanelH / canvasPxH);
+        float scale = containScale * zoom;
+        float virtW = canvasPxW * scale;
+        float virtH = canvasPxH * scale;
+        int drawW = Math.min(safePanelW, Math.max(1, Math.round(virtW)));
+        int drawH = Math.min(safePanelH, Math.max(1, Math.round(virtH)));
+        int drawLeft = Math.max(0, (safePanelW - drawW) / 2);
+        int drawTop = Math.max(0, (safePanelH - drawH) / 2);
+
+        float visW = Math.min(canvas.width(), Math.max(0.05f, (drawW / scale) / srcWidth));
+        float visH = Math.min(canvas.height(), Math.max(0.05f, (drawH / scale) / srcHeight));
+        float slackX = Math.max(0f, canvas.width() - visW);
+        float slackY = Math.max(0f, canvas.height() - visH);
+        float left = canvas.left + slackX * 0.5f;
+        float top = canvas.top + slackY * (cropFocusYPct / 100f);
+        return new ViewportProjection(drawLeft, drawTop, drawW, drawH,
+                new CropRectF(left, top, left + visW, top + visH));
     }
 
     /**
