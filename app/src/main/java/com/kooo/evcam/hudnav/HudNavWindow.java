@@ -1033,10 +1033,17 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         }
     }
 
+    private HudNavConfig.ViewportProjection computeProjectionForPanel(int panelW, int panelH) {
+        if (mirrorMode) {
+            return config.computeMirrorViewportProjection(cachedWidth, cachedHeight, panelW, panelH);
+        }
+        return config.computeViewportProjection(
+                isClusterVideoSource(), cachedWidth, cachedHeight, panelW, panelH);
+    }
+
     private HudNavConfig.ViewportProjection computeCurrentProjection(int hudW, int hudH) {
         HudNavConfig.HudRect panel = config.computeHudRect(hudW, hudH);
-        return config.computeViewportProjection(
-                isClusterVideoSource(), cachedWidth, cachedHeight, panel.width, panel.height);
+        return computeProjectionForPanel(panel.width, panel.height);
     }
 
     private void applyCropTransform() {
@@ -1047,8 +1054,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         int hudH = getHeight() > 0 ? getHeight() : 480;
         boolean cluster = isClusterVideoSource();
         HudNavConfig.HudRect panel = config.computeHudRect(hudW, hudH);
-        HudNavConfig.ViewportProjection proj = config.computeViewportProjection(
-                cluster, cachedWidth, cachedHeight, panel.width, panel.height);
+        HudNavConfig.ViewportProjection proj = computeProjectionForPanel(panel.width, panel.height);
         HudNavConfig.CropRectF crop = proj.sourceCrop;
         float sx = 1f / crop.width();
         float sy = 1f / crop.height();
@@ -1058,7 +1064,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         textureView.setTransform(cropMatrix);
 
         String sig = String.format(Locale.US,
-                "proj src=%s %dx%d panel=%dx%d -> draw=%dx%d (tv=%dx%d) crop=%.2f..%.2f,%.2f..%.2f mH=%d z=%d%% panX=%d%% boost=%d/%d%%",
+                "proj src=%s %dx%d panel=%dx%d -> draw=%dx%d (tv=%dx%d) crop=%.2f..%.2f,%.2f..%.2f mH=%d z=%d%% panX=%d%% boost=%d/%d%% canvas=%d,%d/%dx%d%%",
                 mirrorMode ? "mirror" : (cluster ? "cluster" : "main"),
                 cachedWidth, cachedHeight,
                 panel.width, panel.height,
@@ -1066,7 +1072,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                 tw, th,
                 crop.left, crop.right, crop.top, crop.bottom,
                 config.widescreenMarginH, config.mapZoomPct,
-                config.mainPanXPct, config.brightnessBoostDayPct, config.brightnessBoostNightPct);
+                config.mainPanXPct, config.brightnessBoostDayPct, config.brightnessBoostNightPct,
+                config.mirrorCanvasXPct, config.mirrorCanvasYPct,
+                config.mirrorCanvasWidthPct, config.mirrorCanvasHeightPct);
         if (!sig.equals(lastLoggedProjSignature)) {
             lastLoggedProjSignature = sig;
             emitStatus(sig);
@@ -1145,8 +1153,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private void drawMapPanel(Canvas canvas, HudNavConfig.HudRect rect) {
-        HudNavConfig.ViewportProjection proj = config.computeViewportProjection(
-                isClusterVideoSource(), cachedWidth, cachedHeight, rect.width, rect.height);
+        HudNavConfig.ViewportProjection proj = computeProjectionForPanel(rect.width, rect.height);
         int w = proj.drawWidth;
         int h = proj.drawHeight;
         if (w <= 0 || h <= 0) return;

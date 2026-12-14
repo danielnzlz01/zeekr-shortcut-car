@@ -144,6 +144,12 @@
     <string name="set_section_hud_mirror">HUD 投屏（试验性）</string>
     <string name="set_hud_screen_mirror_title">中控屏投射到 AR-HUD</string>
     <string name="set_hud_screen_mirror_summary">直接将中控屏（如原厂 Android Auto / Waze）按 OpenZeekr 的裁剪、缩放与昼夜亮度参数投射到 HUD</string>
+    <string name="set_hud_mirror_canvas_title">中控屏投射区域</string>
+    <string name="set_hud_mirror_canvas_summary">拖动框、边角或双指缩放，自由选择投射到 HUD 的中控屏范围（默认全屏）</string>
+    <string name="set_hud_mirror_canvas_full_value" formatted="false">全屏（100% × 100%）</string>
+    <string name="set_hud_mirror_canvas_value">宽 %1$d%% · 高 %2$d%%</string>
+    <string name="hud_mirror_canvas_editor_hint">拖动框内移动，拖动任意边或角自由调整宽高，或双指缩放；HUD 实时预览</string>
+    <string name="hud_mirror_canvas_full">全屏</string>
     <string name="hud_mirror_notif_title">AR-HUD 屏幕投射中</string>
     <string name="hud_mirror_notif_text">正在将中控屏实时投射到 HUD（试验性）</string>
     <string name="msg_hud_mirror_on">HUD 投屏已开启</string>

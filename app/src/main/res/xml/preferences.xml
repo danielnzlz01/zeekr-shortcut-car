@@ -255,6 +255,11 @@
                 android:title="@string/set_hud_screen_mirror_title"
                 android:summary="@string/set_hud_screen_mirror_summary"
                 app:persistent="false" />
+
+            <com.kooo.evcam.settings.ValueActionPreference
+                android:key="pref_hud_mirror_canvas"
+                android:title="@string/set_hud_mirror_canvas_title"
+                android:summary="@string/set_hud_mirror_canvas_summary" />
         </PreferenceCategory>
     </PreferenceScreen>
 

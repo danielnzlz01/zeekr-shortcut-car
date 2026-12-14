@@ -1761,4 +1761,35 @@ public class CarMovesTest {
         assertEquals(1, (int) fake.get(AUTO_SEAT_VENT, PASSENGER));
         assertNull(fake.get(VENT, DRIVER));
     }
+
+    @Test
+    public void climateHandoffSetsDeltaManualFanSpeedAndFiltersAutoSeatVentNames() {
+        assertEquals(3, CarMoves.computeHandoffFanSpeed(21.0f, null));
+        assertEquals(2, CarMoves.computeHandoffFanSpeed(21.0f, 21.5f));
+        assertEquals(3, CarMoves.computeHandoffFanSpeed(21.0f, 22.5f));
+        assertEquals(4, CarMoves.computeHandoffFanSpeed(21.0f, 24.0f));
+        assertEquals(5, CarMoves.computeHandoffFanSpeed(21.0f, 25.5f));
+        assertEquals(6, CarMoves.computeHandoffFanSpeed(21.0f, 29.0f));
+
+        FakeCar fake = new FakeCar();
+        fake.set(CLIMATE_POWER, ROW_1, 1);
+        fake.set(AUTO, ROW_1, 1);
+        fake.set(CIRCULATION, ALL, CIRCULATION + CarMoves.CIRCULATION_AUTO);
+        fake.set(DEFROST_FRONT, ALL, 0);
+        fake.floats.put(TEMP + "@" + DRIVER, 24.0f);
+        fake.floats.put(TEMP + "@" + PASSENGER, 24.0f);
+
+        CarMoves.Result res = run(fake, CarMoves.climateHandoff(21.0f, 26.0f));
+        assertEquals(CarMoves.Result.DONE, res);
+        assertEquals(0, (int) fake.get(AUTO, ROW_1));
+        assertEquals(FAN_SPEED + 5, (int) fake.get(FAN_SPEED, ROW_1));
+        assertEquals(CIRCULATION + CarMoves.CIRCULATION_INNER, (int) fake.get(CIRCULATION, ALL));
+
+        assertTrue(CarMoves.isAutoSeatVentFunctionName("HVAC_FUNC_AUTO_SEAT_VENTILATION"));
+        assertTrue(CarMoves.isAutoSeatVentFunctionName("HVAC_FUNC_SEAT_VENTILATION_AUTO"));
+        assertFalse(CarMoves.isAutoSeatVentFunctionName("HVAC_FUNC_SEAT_AIRVENT_SWITCH"));
+        assertFalse(CarMoves.isAutoSeatVentFunctionName("HVAC_FUNC_AUTO_SEAT_VENTILATION_TIME"));
+        assertTrue(CarMoves.isAutoSeatVentValueName("SEAT_VENTILATION_LEVEL_AUTO"));
+        assertFalse(CarMoves.isAutoSeatVentValueName("HVAC_FUNC_AUTO_SEAT_VENTILATION"));
+    }
 }

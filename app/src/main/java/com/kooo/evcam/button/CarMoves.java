@@ -1614,11 +1614,32 @@ public final class CarMoves {
     public static final int SEAT_VENT_AUTO = -1;
 
     /**
+     * Option 2B delta-based manual fan speed ({@code 1..9}) on car entry after Smart Climate Hold
+     * disables HVAC {@code AUTO}: starts gentle when cabin already reached target, brisker if still warm/cold.
+     */
+    public static int computeHandoffFanSpeed(float targetTempC, Float cabinTempC) {
+        if (cabinTempC == null || Float.isNaN(cabinTempC)) {
+            return 3;
+        }
+        float delta = Math.abs(cabinTempC - targetTempC);
+        if (delta >= 6.0f) return 6;
+        if (delta >= 4.0f) return 5;
+        if (delta >= 2.5f) return 4;
+        if (delta >= 1.0f) return 3;
+        return 2;
+    }
+
+    /** Backwards-compatible 1-arg overload using default mid-low handoff fan speed (3). */
+    public static Job climateHandoff(float targetTempC) {
+        return climateHandoff(targetTempC, null);
+    }
+
+    /**
      * 远程预冷/预热无缝接力（Smart Heat/Cool Handoff）：上车时把手机设定的目标温度交给车机原生空调
-     * 持续保持（开启前排电源 + 关闭 AUTO + 写入主副驾温度 + 切到内循环 + 主驾座椅通风切回自动），
+     * 持续保持（开启前排电源 + 关闭 AUTO + 写入主副驾温度 + 按温差设手动风量 + 切到内循环 + 主驾座椅通风切回自动），
      * 直到车主在车内手动关闭空调。
      */
-    public static Job climateHandoff(float targetTempC) {
+    public static Job climateHandoff(float targetTempC, Float cabinTempC) {
         return c -> {
             float to = Math.round(Math.max(TEMP_MIN, Math.min(TEMP_MAX, targetTempC)) * 2f) / 2f;
             int row1 = c.zone(CarNames.ROW_1);
@@ -1653,6 +1674,15 @@ public final class CarMoves {
                 c.sleeper.sleep(BACK_STEP_MS);
             }
 
+            // Set delta-based manual fan speed (1..9) since AUTO is disabled.
+            int fanStep = computeHandoffFanSpeed(to, cabinTempC);
+            boolean fanOk = false;
+            Integer fanId = c.function("HVAC_FUNC_FAN_SPEED", "IHvac");
+            if (fanId != null) {
+                int fanVal = fanId + fanStep;
+                fanOk = c.write(fanId, row1, fanVal) || c.write(fanId, c.all(), fanVal);
+            }
+
             // Switch air intake to inner recirculation (respecting Front Defrost safety guard)
             // instead of leaving Zeekr HVAC on "A" (auto circulation) which lets city fumes in.
             Integer curCirc = value(c, Target.CIRCULATION);
@@ -1674,8 +1704,8 @@ public final class CarMoves {
                 }
             }
 
-            c.note(String.format(Locale.US, "handoff %.1fC drv=%b pas=%b autoOff=%b recirc=%s seatVentAuto=%b",
-                    to, drvOk, pasOk, autoOff, recircRes, seatVentAutoOk));
+            c.note(String.format(Locale.US, "handoff %.1fC drv=%b pas=%b autoOff=%b fan=%d(%b) recirc=%s seatVentAuto=%b",
+                    to, drvOk, pasOk, autoOff, fanStep, fanOk, recircRes, seatVentAutoOk));
             return Result.DONE;
         };
     }
@@ -1693,33 +1723,193 @@ public final class CarMoves {
         return c.access.write(autoId, 0);
     }
 
+    private static volatile java.util.Map<String, Integer> cachedHvacSeatVentFields;
+    private static volatile boolean loggedSeatVentProbeOnce;
+
+    /** Reflects all {@code public static int} fields containing {@code SEAT} or {@code VENT} on ECARX {@code IHvac}. */
+    static java.util.Map<String, Integer> discoverHvacSeatVentConstants() {
+        java.util.Map<String, Integer> cached = cachedHvacSeatVentFields;
+        if (cached != null) {
+            return cached;
+        }
+        java.util.TreeMap<String, Integer> found = new java.util.TreeMap<>();
+        try {
+            Class<?> cls = Class.forName("com.ecarx.xui.adaptapi.car.hvac.IHvac");
+            for (java.lang.reflect.Field f : cls.getFields()) {
+                int mod = f.getModifiers();
+                if (!java.lang.reflect.Modifier.isStatic(mod) || f.getType() != int.class) {
+                    continue;
+                }
+                String name = f.getName();
+                if (name.contains("SEAT") || name.contains("VENT")) {
+                    try {
+                        found.put(name, f.getInt(null));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Host JVM unit tests without BOOTCLASSPATH IHvac
+        }
+        cachedHvacSeatVentFields = found;
+        return found;
+    }
+
+    /** True when an {@code IHvac} constant name represents an Auto Seat Ventilation function ID. */
+    static boolean isAutoSeatVentFunctionName(String name) {
+        if (name == null || !name.startsWith("HVAC_FUNC_")) return false;
+        if (name.contains("AIRVENT") || name.contains("TIME") || name.contains("HEAT") || name.contains("MASSAGE")) {
+            return false;
+        }
+        return name.contains("AUTO") && name.contains("VENT");
+    }
+
+    /** True when an {@code IHvac} constant name represents an Auto level value for {@code HVAC_FUNC_SEAT_VENTILATION}. */
+    static boolean isAutoSeatVentValueName(String name) {
+        if (name == null || name.startsWith("HVAC_FUNC_")) return false;
+        if (name.contains("AIRVENT") || name.contains("TIME") || name.contains("HEAT") || name.contains("MASSAGE")) {
+            return false;
+        }
+        return name.contains("AUTO") && name.contains("VENT");
+    }
+
     /**
      * Switches a seat's ventilation to Zeekr native Auto mode via ECARX {@code IHvac} reflection.
-     * Probes known ECARX auto seat-ventilation constants safely without forcing manual levels 1..3.
+     * Dynamically discovers matching {@code *AUTO*VENT*} functions and enum values on {@code IHvac}
+     * and logs a one-time BlackBox snapshot of all {@code IHvac} seat/vent constants + live DRIVER readbacks.
      */
     static boolean setSeatVentAuto(Car c, int zone) {
-        Integer autoVentId = c.function("HVAC_FUNC_AUTO_SEAT_VENTILATION", "IHvac");
-        if (autoVentId == null) {
-            autoVentId = c.function("HVAC_FUNC_AUTO_SEAT_VENTILATION_SWITCH", "IHvac");
+        java.util.Map<String, Integer> discovered = discoverHvacSeatVentConstants();
+
+        // 1. Try known + dynamically discovered HVAC_FUNC_*AUTO*VENT* switch/function IDs.
+        java.util.LinkedHashMap<String, Integer> fnCandidates = new java.util.LinkedHashMap<>();
+        String[] knownFns = {
+                "HVAC_FUNC_AUTO_SEAT_VENTILATION",
+                "HVAC_FUNC_AUTO_SEAT_VENTILATION_SWITCH",
+                "HVAC_FUNC_SEAT_VENTILATION_AUTO",
+                "HVAC_FUNC_SEAT_VENTILATION_AUTO_SWITCH"
+        };
+        for (String name : knownFns) {
+            Integer id = c.function(name, "IHvac");
+            if (id != null) {
+                fnCandidates.put(name, id);
+            }
         }
-        if (autoVentId != null) {
-            boolean ok = c.write(autoVentId, zone, 1) || c.write(autoVentId, c.all(), 1);
-            c.note("seatVentAuto(fn=" + hex(autoVentId) + ")=" + ok);
+        for (java.util.Map.Entry<String, Integer> e : discovered.entrySet()) {
+            if (isAutoSeatVentFunctionName(e.getKey())) {
+                fnCandidates.putIfAbsent(e.getKey(), e.getValue());
+            }
+        }
+        for (java.util.Map.Entry<String, Integer> e : fnCandidates.entrySet()) {
+            int fnId = e.getValue();
+            boolean ok = c.write(fnId, zone, 1) || c.write(fnId, c.all(), 1);
+            c.note("seatVentAuto(" + e.getKey() + "=" + hex(fnId) + ")=" + ok);
             if (ok) {
+                logSeatVentProbeOnce(c, zone, discovered);
                 return true;
             }
         }
+
+        // 2. Try known + dynamically discovered enum values on HVAC_FUNC_SEAT_VENTILATION.
         Integer ventId = c.function("HVAC_FUNC_SEAT_VENTILATION", "IHvac");
-        Integer autoVal = c.function("SEAT_VENTILATION_LEVEL_AUTO", "IHvac");
-        if (ventId != null && autoVal != null) {
-            boolean ok = c.write(ventId, zone, autoVal);
-            c.note("seatVentAuto(lvl=" + hex(autoVal) + ")=" + ok);
-            if (ok) {
-                return true;
+        if (ventId != null) {
+            java.util.LinkedHashMap<String, Integer> valCandidates = new java.util.LinkedHashMap<>();
+            String[] knownVals = {
+                    "SEAT_VENTILATION_LEVEL_AUTO",
+                    "SEAT_VENTILATION_AUTO",
+                    "HVAC_SEAT_VENTILATION_AUTO"
+            };
+            for (String name : knownVals) {
+                Integer v = c.function(name, "IHvac");
+                if (v != null) {
+                    valCandidates.put(name, v);
+                }
+            }
+            for (java.util.Map.Entry<String, Integer> e : discovered.entrySet()) {
+                if (isAutoSeatVentValueName(e.getKey())) {
+                    valCandidates.putIfAbsent(e.getKey(), e.getValue());
+                }
+            }
+            for (java.util.Map.Entry<String, Integer> e : valCandidates.entrySet()) {
+                int val = e.getValue();
+                boolean ok = c.write(ventId, zone, val);
+                c.note("seatVentAuto(lvl " + e.getKey() + "=" + hex(val) + ")=" + ok);
+                if (ok) {
+                    logSeatVentProbeOnce(c, zone, discovered);
+                    return true;
+                }
             }
         }
+
+        logSeatVentProbeOnce(c, zone, discovered);
         c.note("seatVentAuto=unavailable");
         return false;
+    }
+
+    private static void logSeatVentProbeOnce(Car c, int zone, java.util.Map<String, Integer> discovered) {
+        if (loggedSeatVentProbeOnce) return;
+        loggedSeatVentProbeOnce = true;
+        StringBuilder sb = new StringBuilder("IHvac seat/vent probe:");
+        int shown = 0;
+        for (java.util.Map.Entry<String, Integer> e : discovered.entrySet()) {
+            if (!e.getKey().contains("VENT")) continue;
+            if (shown++ >= 24) {
+                sb.append(" ...(+").append(discovered.size() - shown + 1).append(')');
+                break;
+            }
+            int id = e.getValue();
+            sb.append(' ').append(e.getKey()).append('=').append(hex(id));
+            if (e.getKey().startsWith("HVAC_FUNC_")) {
+                Integer cur = c.read(id, zone);
+                if (cur != null) {
+                    sb.append("[drv=").append(hex(cur)).append(']');
+                }
+            }
+        }
+        if (shown == 0) {
+            sb.append(" none");
+        }
+        BlackBox.note(sb.toString());
+    }
+
+    /**
+     * Builds a diagnostic dump of all ECARX {@code IHvac} constants containing {@code SEAT} or {@code VENT},
+     * along with live {@code DRIVER} readback values for every {@code HVAC_FUNC_*} ID.
+     */
+    public static String hvacSeatVentDiagnostics(CarAccess access) {
+        java.util.Map<String, Integer> fields = discoverHvacSeatVentConstants();
+        if (fields.isEmpty()) {
+            return "  (IHvac not available on this device / no SEAT|VENT constants)\n";
+        }
+        int drv = CarNames.zone(CarNames.DRIVER);
+        int all = CarNames.zone(CarNames.ALL);
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, Integer> e : fields.entrySet()) {
+            String name = e.getKey();
+            int val = e.getValue();
+            sb.append("  ").append(name).append(" = ").append(hex(val));
+            if (access != null && name.startsWith("HVAC_FUNC_")) {
+                Integer drvVal = null;
+                Integer allVal = null;
+                try {
+                    drvVal = access.read(val, drv);
+                } catch (Throwable ignored) {
+                }
+                if (drvVal == null) {
+                    try {
+                        allVal = access.read(val, all);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (drvVal != null) {
+                    sb.append("  [drv=").append(hex(drvVal)).append(" (").append(drvVal).append(")]");
+                } else if (allVal != null) {
+                    sb.append("  [all=").append(hex(allVal)).append(" (").append(allVal).append(")]");
+                }
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
     }
 
     /**

@@ -11,6 +11,12 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.36-alpha] - 2026-12-14
+
+- Experimental HUD Screen Mirror Custom Capture Canvas & On-Car Drag-and-Pinch Editor (`HudMirrorCanvasEditor` / `HudNavConfig` / `HudNavWindow` / `HudNavServer`): mirror mode now defaults to 100% × 100% full Display 0 with true 1:1 `contain` projection instead of the cropped AA Waze main-display fallback; added a full-screen translucent drag-and-pinch capture box editor (independent width & height resizing with live Display 3 preview, accessible from **Settings → Blind-Spot / HUD → Capture area on center screen**) and preserved custom car-side capture bounds when OpenZeekr syncs visual/HUD sliders over BT or `ntfy`.
+- Smart Climate Hold Delta Fan Speed & Parked Recirculation (`CarMoves` / `ReadyToDrive` / `SnapshotCommands`): `climateHandoff` now sets a cabin-delta manual fan speed (`2..6` out of `1..9`) when disabling `HVAC_FUNC_AUTO` on entry, and triggers inner recirculation immediately when `climate_handoff` arrives while parked & awake (keeping the Front Defrost safety guard).
+- Dynamic ECARX `IHvac` Seat-Ventilation Auto Discovery & Diagnostics Probe (`CarMoves` / `DiagnosticsCollector`): dynamically scans `IHvac` for matching `*AUTO*VENT*` function IDs and enum values, logs discovered constants + live `DRIVER` readbacks to BlackBox once per session, and dumps all `IHvac` `SEAT`/`VENT` constants + live `DRIVER` values in the Diagnostics report.
+
 ## [4.25.5.35-alpha] - 2026-12-13
 
 - Smart Climate Hold Handoff & Native Auto Seat Ventilation (`CarMoves` / `ReadyToDrive` / `CarConfigStore` / `SnapshotCommands`): on entry after Smart Hold, disables `HVAC_FUNC_AUTO`, switches air intake to inner recirculation (`CIRCULATION_INNER`, keeping the Front Defrost safety guard), and returns driver seat ventilation to Zeekr native Auto (`setSeatVentAuto`); also updates Ready-to-Drive "Auto" seat ventilation to use native Auto instead of forcing manual Level 2/3, and adds a `lastHandoffHandledSec` watermark so delayed `ntfy` `climate_handoff` messages cannot re-arm after handoff already completed.

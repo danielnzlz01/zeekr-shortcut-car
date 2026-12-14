@@ -124,6 +124,12 @@
     <string name="set_section_hud_mirror">Cermin skrin HUD (Eksperimental)</string>
     <string name="set_hud_screen_mirror_title">Cerminkan skrin tengah ke AR-HUD</string>
     <string name="set_hud_screen_mirror_summary">Memancarkan aplikasi skrin tengah (seperti Android Auto Waze asal) ke AR-HUD menggunakan tetapan potong, zum dan kecerahan siang/malam OpenZeekr</string>
+    <string name="set_hud_mirror_canvas_title">Kawasan tangkapan pada skrin tengah</string>
+    <string name="set_hud_mirror_canvas_summary">Seret bingkai, mana-mana tepi/sudut, atau cubit untuk memilih lebar dan tinggi yang dipancarkan ke HUD (lalai: skrin penuh)</string>
+    <string name="set_hud_mirror_canvas_full_value" formatted="false">Skrin penuh (100% × 100%)</string>
+    <string name="set_hud_mirror_canvas_value">Lebar %1$d%% · Tinggi %2$d%%</string>
+    <string name="hud_mirror_canvas_editor_hint">Seret untuk gerak, seret mana-mana tepi/sudut untuk lebar &amp; tinggi bebas, atau cubit untuk skala (pratonton HUD langsung)</string>
+    <string name="hud_mirror_canvas_full">Skrin penuh</string>
     <string name="hud_mirror_notif_title">Cermin Skrin AR-HUD Aktif</string>
     <string name="hud_mirror_notif_text">Memancarkan skrin tengah ke AR-HUD (Eksperimental)</string>
     <string name="msg_hud_mirror_on">Cermin skrin HUD dimulakan</string>

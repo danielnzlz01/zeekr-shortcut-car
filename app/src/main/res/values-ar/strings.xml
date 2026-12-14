@@ -131,6 +131,12 @@
     <string name="set_section_hud_mirror">عكس الشاشة على HUD (تجريبي)</string>
     <string name="set_hud_screen_mirror_title">عكس الشاشة المركزية على AR-HUD</string>
     <string name="set_hud_screen_mirror_summary">يعرض تطبيقات الشاشة المركزية (مثل Android Auto Waze الأصلي) على شاشة HUD باستخدام إعدادات OpenZeekr للقص والتكبير والسطوع النهاري والليلي</string>
+    <string name="set_hud_mirror_canvas_title">منطقة الالتقاط على الشاشة المركزية</string>
+    <string name="set_hud_mirror_canvas_summary">اسحب الإطار أو أي حافة أو زاوية أو استخدم إصبعين لاختيار العرض والارتفاع المطلوب عرضهما على HUD (الافتراضي: ملء الشاشة)</string>
+    <string name="set_hud_mirror_canvas_full_value" formatted="false">ملء الشاشة (100% × 100%)</string>
+    <string name="set_hud_mirror_canvas_value">العرض %1$d%% · الارتفاع %2$d%%</string>
+    <string name="hud_mirror_canvas_editor_hint">اسحب للتحريك أو اسحب أي حافة/زاوية لضبط العرض والارتفاع بحرية أو استخدم إصبعين للتكبير</string>
+    <string name="hud_mirror_canvas_full">ملء الشاشة</string>
     <string name="hud_mirror_notif_title">عكس الشاشة على AR-HUD نشط</string>
     <string name="hud_mirror_notif_text">جارٍ عكس الشاشة المركزية على AR-HUD (تجريبي)</string>
     <string name="msg_hud_mirror_on">تم تشغيل عكس الشاشة على HUD</string>
