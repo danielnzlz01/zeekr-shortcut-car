@@ -243,6 +243,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public final long eventTimeSec;
         public final String eventId;
         public final String sunshadeAction;
+        public final boolean sunshadeAuto;
         public final int sunriseOffsetMin;
         public final int sunsetOffsetMin;
         public final long cfgVersion;
@@ -251,11 +252,20 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
                     long timestampSec, long eventTimeSec, String eventId, String sunshadeAction) {
-            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction, 0, 0, 0L, null, "");
+            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction, false, 0, 0, 0L, null, "");
         }
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
                     long timestampSec, long eventTimeSec, String eventId, String sunshadeAction,
+                    int sunriseOffsetMin, int sunsetOffsetMin, long cfgVersion, JsonObject rawPayload,
+                    String attachmentUrl) {
+            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction,
+                    false, sunriseOffsetMin, sunsetOffsetMin, cfgVersion, rawPayload, attachmentUrl);
+        }
+
+        CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
+                    long timestampSec, long eventTimeSec, String eventId, String sunshadeAction,
+                    boolean sunshadeAuto,
                     int sunriseOffsetMin, int sunsetOffsetMin, long cfgVersion, JsonObject rawPayload,
                     String attachmentUrl) {
             this.kind = kind;
@@ -266,6 +276,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             this.eventTimeSec = eventTimeSec;
             this.eventId = eventId;
             this.sunshadeAction = sunshadeAction == null ? "" : sunshadeAction;
+            this.sunshadeAuto = sunshadeAuto;
             this.sunriseOffsetMin = Math.max(-120, Math.min(120, sunriseOffsetMin));
             this.sunsetOffsetMin = Math.max(-120, Math.min(120, sunsetOffsetMin));
             this.cfgVersion = Math.max(0L, cfgVersion);
@@ -370,12 +381,20 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
 
                 String sunshadeAction = "";
+                boolean sunshadeAuto = false;
                 if (kind == CommandKind.SUNSHADE) {
                     String rawAct = getString(payload, "action").toLowerCase(Locale.ROOT);
                     if (!"open".equals(rawAct) && !"close".equals(rawAct)) {
                         return null;
                     }
                     sunshadeAction = rawAct;
+                    JsonElement autoEl = payload.get("auto");
+                    if (autoEl != null && autoEl.isJsonPrimitive()) {
+                        try {
+                            sunshadeAuto = autoEl.getAsBoolean();
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
                 }
 
                 int riseOffset = (int) getLong(payload, "riseOffsetMin", 0L);
@@ -390,7 +409,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
                 String eventId = sanitizeToken(getString(payload, "eventId"), 32);
                 return new CommandSpec(kind, reqId, view, quality, effectiveTs, eventTimeSec, eventId,
-                        sunshadeAction, riseOffset, setOffset, cfgVersion, payload, attUrl);
+                        sunshadeAction, sunshadeAuto, riseOffset, setOffset, cfgVersion, payload, attUrl);
             } catch (RuntimeException e) {
                 return null;
             }
@@ -1988,6 +2007,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 sendSunshadeAck(spec, CarMoves.Result.UNAVAILABLE, "car parked/asleep", sink);
                 return;
             }
+            if (spec.sunshadeAuto && com.kooo.evcam.automation.AutoSunshade.isManualOverrideActive()) {
+                BlackBox.note("自动遮阳帘：本行程已有手动操作，跳过自动远程指令 (" + spec.sunshadeAction + ")");
+                sendSunshadeSkippedManualAck(spec, sink);
+                return;
+            }
+            if (!spec.sunshadeAuto) {
+                com.kooo.evcam.automation.AutoSunshade.clearManualOverride();
+            }
             boolean open = "open".equals(spec.sunshadeAction);
             CarMoves.runRemote(app, "sunshade_" + spec.sunshadeAction, CarMoves.sunshade(open),
                     (res, detail) -> {
@@ -2226,6 +2253,20 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, sunshadeReplyTags(spec, ok), NtfyRequest.PRIORITY_LOW);
+        });
+    }
+
+    private void sendSunshadeSkippedManualAck(CommandSpec spec, ReplySink sink) {
+        worker.execute(() -> {
+            String tags = sunshadeReplyTags(spec, true) + ",skipped_manual";
+            String title = "Sunshade skipped (manual override)";
+            String body = "Manual override active for this drive";
+            if (sink != null) {
+                sink.onReply(true, spec.reqId, tags, title, body, 0L, null);
+                return;
+            }
+            AlertChannel channel = AlertStore.of(app).channel();
+            channel.sendText(title, body, tags, NtfyRequest.PRIORITY_LOW);
         });
     }
 

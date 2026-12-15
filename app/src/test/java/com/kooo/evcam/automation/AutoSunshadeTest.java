@@ -246,4 +246,47 @@ public class AutoSunshadeTest {
         // Nighttime OPEN is never deferred inside a covered garage
         assertFalse(AutoSunshade.shouldDeferDrivingClose(AutoSunshade.Action.OPEN, true, "Home Garage"));
     }
+
+    @Test
+    public void manualOverrideDetectionRespectsGraceWindowAndStepThreshold() {
+        long now = 50_000L;
+        // Outside grace window, moved by >= 3 steps -> manual override detected!
+        assertTrue(AutoSunshade.detectManualShadeChange(26, 1, false, now, now - 20_000L));
+        assertTrue(AutoSunshade.detectManualShadeChange(10, 13, false, now, 0L));
+        // Small sensor jitter (< 3 steps) -> ignored
+        assertFalse(AutoSunshade.detectManualShadeChange(10, 12, false, now, 0L));
+        // Within 15s post-automation grace window -> ignored (our own motor moving)
+        assertFalse(AutoSunshade.detectManualShadeChange(26, 1, false, now, now - 10_000L));
+        // While automation is actively in flight -> ignored
+        assertFalse(AutoSunshade.detectManualShadeChange(26, 1, true, now, 0L));
+        // Out-of-range / null steps -> ignored
+        assertFalse(AutoSunshade.detectManualShadeChange(null, 10, false, now, 0L));
+        assertFalse(AutoSunshade.detectManualShadeChange(0, 10, false, now, 0L));
+    }
+
+    @Test
+    public void rainWiperSustainedOpenGateRespectsSustainDurationNightOverrideAndCabinHeat() {
+        long t0 = 100_000L;
+        // Sustained >= 25s active wipers, daytime, closed shade (step 1), cool cabin -> OPEN!
+        assertTrue(AutoSunshade.shouldTriggerRainOpen(true, t0 + 25_000L, t0, 25_000L,
+                false, false, false, 1, 23f, 30));
+        // Brief washer burst (< 25s) -> do NOT open
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 15_000L, t0, 25_000L,
+                false, false, false, 1, 23f, 30));
+        // Nighttime -> handled by night logic, not rain trigger
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
+                true, false, false, 1, 23f, 30));
+        // Manual override active -> respect driver!
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
+                false, true, false, 1, 23f, 30));
+        // Already opened today -> do not re-trigger
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
+                false, false, true, 1, 23f, 30));
+        // Shade already open (> 5) -> no need
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
+                false, false, false, 20, 23f, 30));
+        // Hot cabin (>= 30C) -> keep shade closed
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
+                false, false, false, 1, 31f, 30));
+    }
 }

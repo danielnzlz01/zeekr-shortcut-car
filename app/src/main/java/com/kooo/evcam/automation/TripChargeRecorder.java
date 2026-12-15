@@ -143,6 +143,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         public final Integer idleSec;
         public final String driveMode;
         public final Integer sportPct;
+        public final Integer standardPct;
         public final Float avgThrottlePct;
         public final Integer frictionBrakePct;
         public final Float avgInC;
@@ -157,7 +158,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
 
         public static final TripRichMeta EMPTY = new TripRichMeta(
                 null, null, null, null, null, null, null, null,
-                null, null, null, null, null, "", null, null, null,
+                null, null, null, null, null, "", null, null, null, null,
                 null, null, null, null, null, null, null, null, "");
 
         public TripRichMeta(Float startSocF, Float endSocF,
@@ -165,6 +166,21 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                             Integer elevGainM, Integer elevLossM,
                             Float sumDistV2, Float cityDistKm, Float arterialDistKm, Float highwayDistKm,
                             Integer idleSec, String driveMode, Integer sportPct,
+                            Float avgThrottlePct, Integer frictionBrakePct,
+                            Float avgInC, Float startInC, Float avgBattC, Float startBattC,
+                            Integer hvacOnPct, Float avgHvacSetC, Integer avgShadeOpenPct,
+                            Integer nightPct, String routePts) {
+            this(startSocF, endSocF, startLat, startLon, endLat, endLon, elevGainM, elevLossM,
+                    sumDistV2, cityDistKm, arterialDistKm, highwayDistKm, idleSec, driveMode,
+                    sportPct, null, avgThrottlePct, frictionBrakePct, avgInC, startInC,
+                    avgBattC, startBattC, hvacOnPct, avgHvacSetC, avgShadeOpenPct, nightPct, routePts);
+        }
+
+        public TripRichMeta(Float startSocF, Float endSocF,
+                            Double startLat, Double startLon, Double endLat, Double endLon,
+                            Integer elevGainM, Integer elevLossM,
+                            Float sumDistV2, Float cityDistKm, Float arterialDistKm, Float highwayDistKm,
+                            Integer idleSec, String driveMode, Integer sportPct, Integer standardPct,
                             Float avgThrottlePct, Integer frictionBrakePct,
                             Float avgInC, Float startInC, Float avgBattC, Float startBattC,
                             Integer hvacOnPct, Float avgHvacSetC, Integer avgShadeOpenPct,
@@ -184,6 +200,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             this.idleSec = idleSec;
             this.driveMode = driveMode == null ? "" : driveMode;
             this.sportPct = sportPct;
+            this.standardPct = standardPct;
             this.avgThrottlePct = avgThrottlePct;
             this.frictionBrakePct = frictionBrakePct;
             this.avgInC = avgInC;
@@ -283,6 +300,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             if (meta.idleSec != null && meta.idleSec > 0) o.addProperty("idleSec", meta.idleSec);
             if (!meta.driveMode.isEmpty()) o.addProperty("driveMode", meta.driveMode);
             if (meta.sportPct != null && meta.sportPct > 0) o.addProperty("sportPct", meta.sportPct);
+            if (meta.standardPct != null && meta.standardPct > 0) o.addProperty("standardPct", meta.standardPct);
             if (meta.avgThrottlePct != null) o.addProperty("avgThrottlePct", round1(meta.avgThrottlePct));
             if (meta.frictionBrakePct != null) o.addProperty("frictionBrakePct", meta.frictionBrakePct);
             if (meta.avgInC != null) o.addProperty("avgInC", round1(meta.avgInC));
@@ -317,6 +335,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                         optIntObj(o, "idleSec"),
                         optStr(o, "driveMode"),
                         optIntObj(o, "sportPct"),
+                        optIntObj(o, "standardPct"),
                         optFloatObj(o, "avgThrottlePct"),
                         optIntObj(o, "frictionBrakePct"),
                         optFloatObj(o, "avgInC"),
@@ -481,6 +500,10 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         private int tripModeStandardTicks;
         private int tripModeSportTicks;
         private int tripModeSnowTicks;
+        private double tripModeComfortKm;
+        private double tripModeStandardKm;
+        private double tripModeSportKm;
+        private double tripModeSnowKm;
         private float tripThrottleSum;
         private int tripThrottleCount;
         private int tripFrictionBrakeTicks;
@@ -493,6 +516,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         private Float tripStartBattC;
         private int tripHvacOnTicks;
         private int tripHvacTotalTicks;
+        private long tripHvacOnSec;
+        private long tripHvacTotalSec;
         private float tripHvacSetSum;
         private int tripHvacSetCount;
         private int tripShadeSum;
@@ -672,6 +697,10 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             tripModeStandardTicks = 0;
             tripModeSportTicks = 0;
             tripModeSnowTicks = 0;
+            tripModeComfortKm = 0.0;
+            tripModeStandardKm = 0.0;
+            tripModeSportKm = 0.0;
+            tripModeSnowKm = 0.0;
             tripThrottleSum = 0f;
             tripThrottleCount = 0;
             tripFrictionBrakeTicks = 0;
@@ -684,6 +713,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             tripStartBattC = null;
             tripHvacOnTicks = 0;
             tripHvacTotalTicks = 0;
+            tripHvacOnSec = 0L;
+            tripHvacTotalSec = 0L;
             tripHvacSetSum = 0f;
             tripHvacSetCount = 0;
             tripShadeSum = 0;
@@ -780,10 +811,19 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                 else if (s.powerFlow == Signal.POWER_FLOW_REGEN) tripRegenTicks++;
             }
             if (s.driveMode != null && drivingSignal) {
-                if (s.driveMode == Signal.DRIVE_MODE_COMFORT) tripModeComfortTicks++;
-                else if (s.driveMode == Signal.DRIVE_MODE_STANDARD) tripModeStandardTicks++;
-                else if (s.driveMode == Signal.DRIVE_MODE_SPORT) tripModeSportTicks++;
-                else if (s.driveMode == Signal.DRIVE_MODE_SNOW) tripModeSnowTicks++;
+                if (s.driveMode == Signal.DRIVE_MODE_COMFORT) {
+                    tripModeComfortTicks++;
+                    if (stepDistKm > 0.0) tripModeComfortKm += stepDistKm;
+                } else if (s.driveMode == Signal.DRIVE_MODE_STANDARD) {
+                    tripModeStandardTicks++;
+                    if (stepDistKm > 0.0) tripModeStandardKm += stepDistKm;
+                } else if (s.driveMode == Signal.DRIVE_MODE_SPORT) {
+                    tripModeSportTicks++;
+                    if (stepDistKm > 0.0) tripModeSportKm += stepDistKm;
+                } else if (s.driveMode == Signal.DRIVE_MODE_SNOW) {
+                    tripModeSnowTicks++;
+                    if (stepDistKm > 0.0) tripModeSnowKm += stepDistKm;
+                }
             }
             if (s.throttlePct != null && s.throttlePct >= 0f && s.throttlePct <= 100f && drivingSignal) {
                 tripThrottleSum += s.throttlePct;
@@ -814,8 +854,14 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             }
             if (s.hvacOn != null) {
                 tripHvacTotalTicks++;
+                if (dtSec > 0L) {
+                    tripHvacTotalSec += dtSec;
+                }
                 if (s.hvacOn) {
                     tripHvacOnTicks++;
+                    if (dtSec > 0L) {
+                        tripHvacOnSec += dtSec;
+                    }
                     if (s.hvacSetTempC != null && s.hvacSetTempC >= 14f && s.hvacSetTempC <= 32f) {
                         tripHvacSetSum += s.hvacSetTempC;
                         tripHvacSetCount++;
@@ -888,6 +934,16 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         }
 
         private String resolveDominantDriveMode() {
+            double totalKm = tripModeComfortKm + tripModeStandardKm + tripModeSportKm + tripModeSnowKm;
+            if (totalKm >= 0.1) {
+                double maxKm = 0.0;
+                String best = "";
+                if (tripModeComfortKm > maxKm) { maxKm = tripModeComfortKm; best = "comfort"; }
+                if (tripModeStandardKm > maxKm) { maxKm = tripModeStandardKm; best = "standard"; }
+                if (tripModeSportKm > maxKm) { maxKm = tripModeSportKm; best = "sport"; }
+                if (tripModeSnowKm > maxKm) { best = "snow"; }
+                return best;
+            }
             int max = 0;
             String best = "";
             if (tripModeComfortTicks > max) { max = tripModeComfortTicks; best = "comfort"; }
@@ -924,13 +980,32 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             }
             String routePts = encodeCompactWaypoints(tripRouteWaypoints, MAX_ROUTE_WAYPOINTS);
 
+            double totalModeKm = tripModeComfortKm + tripModeStandardKm + tripModeSportKm + tripModeSnowKm;
             int totalModeTicks = tripModeComfortTicks + tripModeStandardTicks + tripModeSportTicks + tripModeSnowTicks;
-            Integer sportPct = totalModeTicks > 0 ? Math.round((tripModeSportTicks * 100f) / totalModeTicks) : null;
+            Integer sportPct;
+            Integer standardPct;
+            if (totalModeKm >= 0.1) {
+                sportPct = (int) Math.round((tripModeSportKm * 100.0) / totalModeKm);
+                standardPct = (int) Math.round((tripModeStandardKm * 100.0) / totalModeKm);
+            } else if (totalModeTicks > 0) {
+                sportPct = Math.round((tripModeSportTicks * 100f) / totalModeTicks);
+                standardPct = Math.round((tripModeStandardTicks * 100f) / totalModeTicks);
+            } else {
+                sportPct = null;
+                standardPct = null;
+            }
             Float avgThrottle = tripThrottleCount > 0 ? (tripThrottleSum / tripThrottleCount) : null;
             Integer frictionBrakePct = tripDecelTicks > 0 ? Math.round((tripFrictionBrakeTicks * 100f) / tripDecelTicks) : null;
             Float avgIn = tripInTempCount > 0 ? (tripInTempSum / tripInTempCount) : null;
             Float avgBatt = tripBattTempCount > 0 ? (tripBattTempSum / tripBattTempCount) : null;
-            Integer hvacOnPct = tripHvacTotalTicks > 0 ? Math.round((tripHvacOnTicks * 100f) / tripHvacTotalTicks) : null;
+            Integer hvacOnPct;
+            if (tripHvacTotalSec > 0L) {
+                hvacOnPct = (int) Math.round((tripHvacOnSec * 100.0) / tripHvacTotalSec);
+            } else if (tripHvacTotalTicks > 0) {
+                hvacOnPct = Math.round((tripHvacOnTicks * 100f) / tripHvacTotalTicks);
+            } else {
+                hvacOnPct = null;
+            }
             Float avgHvacSet = tripHvacSetCount > 0 ? (tripHvacSetSum / tripHvacSetCount) : null;
             Integer avgShade = tripShadeCount > 0 ? Math.round(tripShadeSum / (float) tripShadeCount) : null;
             Integer nightPct = tripDayNightTicks > 0 ? Math.round((tripNightTicks * 100f) / tripDayNightTicks) : null;
@@ -951,6 +1026,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                     tripIdleSec > 0L ? (int) tripIdleSec : null,
                     resolveDominantDriveMode(),
                     sportPct,
+                    standardPct,
                     avgThrottle,
                     frictionBrakePct,
                     avgIn,
@@ -1080,7 +1156,11 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                     cachedHvacSetTempC,
                     r.code(Signal.DAY_NIGHT)
             );
+            boolean wasInTrip = engine.isInTrip();
             handleOutcome(engine.step(sample));
+            if (!wasInTrip && engine.isInTrip()) {
+                lastHvacPollElapsedMs = 0L;
+            }
             maybePollHvacWhileDriving();
         });
     }
