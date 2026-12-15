@@ -14,6 +14,7 @@ import android.widget.Toast;
 import com.kooo.evcam.AppLog;
 import com.kooo.evcam.R;
 import com.kooo.evcam.blackbox.BlackBox;
+import com.kooo.evcam.settings.Languages;
 import com.kooo.evcam.zeekr.HudScreen;
 
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -78,7 +79,7 @@ public final class HudMirror {
         }
         if (HudScreen.find(app) == null) {
             BlackBox.note("HUD 投屏（试验性）：未找到 Display 3（HUD 关闭或不可用）");
-            Toast.makeText(app, R.string.msg_hud_mirror_no_display, Toast.LENGTH_SHORT).show();
+            Toast.makeText(Languages.localized(app), R.string.msg_hud_mirror_no_display, Toast.LENGTH_SHORT).show();
             notifyState(false);
             return;
         }
@@ -97,7 +98,7 @@ public final class HudMirror {
     public static void stop(Context context) {
         HudMirrorService.stopRunning("user toggle");
         if (context != null) {
-            Toast.makeText(context.getApplicationContext(), R.string.msg_hud_mirror_off, Toast.LENGTH_SHORT).show();
+            Toast.makeText(Languages.localized(context.getApplicationContext()), R.string.msg_hud_mirror_off, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -109,7 +110,7 @@ public final class HudMirror {
     static void failed(Context app) {
         notifyState(false);
         if (app != null) {
-            Toast.makeText(app, R.string.msg_hud_mirror_failed, Toast.LENGTH_SHORT).show();
+            Toast.makeText(Languages.localized(app), R.string.msg_hud_mirror_failed, Toast.LENGTH_SHORT).show();
         }
     }
 

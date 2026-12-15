@@ -30,9 +30,9 @@ public class HudNavTest {
         assertFalse(def.enabled);
         assertEquals(HudNavConfig.CROP_SPLIT_LEFT_RAIL, def.cropPreset);
         assertEquals(50, def.posXPct);
-        assertEquals(-20, def.posYPct);
+        assertEquals(0, def.posYPct);
         assertEquals(100, def.widthPct);
-        assertEquals(80, def.heightPct);
+        assertEquals(100, def.heightPct);
         assertEquals(100, def.mapZoomPct);
         assertEquals(72, def.cropFocusYPct);
         assertEquals(50, def.mainPanXPct);
@@ -45,12 +45,12 @@ public class HudNavTest {
         assertFalse(def.showCameraAlerts);
         assertFalse(def.previewPills);
 
-        // Visible HUD (1:1) default places panel cleanly at y = 0..384 on 1440x480 Display 3
+        // Full HUD (1:1) default places panel cleanly at y = 0..480 on 1440x480 Display 3
         HudNavConfig.HudRect visRect = def.computeHudRect(1440, 480);
         assertEquals(0, visRect.left);
         assertEquals(0, visRect.top);
         assertEquals(1440, visRect.width);
-        assertEquals(384, visRect.height);
+        assertEquals(480, visRect.height);
 
         HudNavConfig custom = new HudNavConfig(
                 true,
@@ -98,15 +98,15 @@ public class HudNavTest {
 
     @Test
     public void clusterProjectionLocksTrueOneToOneAspectRatioAcrossZoomRange() {
-        // 1. Visible HUD (1:1): 1280x720 into 1440x384 at 100% width & 100% zoom -> exact 683x384 (zero stretch!)
+        // 1. Full HUD (1:1): 1280x720 into 1440x480 at 100% width & 100% zoom -> exact 853x480 (zero stretch!)
         HudNavConfig visibleHud = HudNavConfig.defaults();
         HudNavConfig.HudRect visRect = visibleHud.computeHudRect(1440, 480);
         assertEquals(1440, visRect.width);
-        assertEquals(384, visRect.height);
+        assertEquals(480, visRect.height);
         HudNavConfig.ViewportProjection p100 = visibleHud.computeViewportProjection(true, 1280, 720, visRect.width, visRect.height);
-        assertEquals(683, p100.drawWidth);
-        assertEquals(384, p100.drawHeight);
-        assertEquals((1440 - 683) / 2, p100.drawLeft);
+        assertEquals(853, p100.drawWidth);
+        assertEquals(480, p100.drawHeight);
+        assertEquals((1440 - 853) / 2, p100.drawLeft);
         assertEquals(0, p100.drawTop);
         assertEquals(0f, p100.sourceCrop.left, 0.001f);
         assertEquals(1f, p100.sourceCrop.right, 0.001f);
@@ -515,8 +515,8 @@ public class HudNavTest {
         assertEquals(100, def.mirrorCanvasWidthPct);
         assertEquals(100, def.mirrorCanvasHeightPct);
         HudNavConfig.ViewportProjection full = def.computeMirrorViewportProjection(1728, 1080, 1440, 480);
-        assertEquals(Math.round(1728f * (384f / 1080f)), full.drawWidth);
-        assertEquals(384, full.drawHeight);
+        assertEquals(Math.round(1728f * (480f / 1080f)), full.drawWidth);
+        assertEquals(480, full.drawHeight);
         assertEquals(0f, full.sourceCrop.left, 0.001f);
         assertEquals(1f, full.sourceCrop.right, 0.001f);
         assertEquals(0f, full.sourceCrop.top, 0.001f);
@@ -538,7 +538,21 @@ public class HudNavTest {
         assertEquals(360, cropped.drawHeight); // 75% of 480px (non-cropping HUD size)
         assertEquals(0, cropped.drawLeft); // posXPct=0 -> far left
 
-        // 3. External phone hud_cfg JSON omitting mirrorCanvas* preserves car's dragged capture box
+        // 3. On-car drag-and-pinch editor enforces 100% HUD display size on preview/save
+        HudNavConfig resized = withAaSliders.withMirrorCanvasAndFullSize(52, 85, 25, 20);
+        assertEquals(100, resized.heightPct);
+        HudNavConfig.ViewportProjection boxProj = resized.computeMirrorViewportProjection(1728, 1080, 1440, 480);
+        assertEquals(480, boxProj.drawHeight);
+        assertEquals(960, boxProj.drawWidth);
+        float[] xf = HudNavWindow.computeMirrorCanvasTransform(
+                1440f, 480f, boxProj.drawWidth, boxProj.drawHeight, boxProj.sourceCrop);
+        // Top-left of selected crop maps to (0, 0), bottom-right maps to (drawWidth, drawHeight)
+        assertEquals(0f, xf[0] * (boxProj.sourceCrop.left * 1440f + xf[2]), 0.01f);
+        assertEquals(0f, xf[1] * (boxProj.sourceCrop.top * 480f + xf[3]), 0.01f);
+        assertEquals(boxProj.drawWidth, xf[0] * (boxProj.sourceCrop.right * 1440f + xf[2]), 0.05f);
+        assertEquals(boxProj.drawHeight, xf[1] * (boxProj.sourceCrop.bottom * 480f + xf[3]), 0.05f);
+
+        // 4. External phone hud_cfg JSON omitting mirrorCanvas* preserves car's dragged capture box
         HudNavConfig synced = HudNavConfig.fromJson(
                 "{\"opacityPct\":92,\"brightnessBoostDayPct\":150,\"brightnessBoostNightPct\":112}",
                 withAaSliders);

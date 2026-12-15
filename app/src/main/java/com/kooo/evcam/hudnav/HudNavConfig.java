@@ -140,9 +140,9 @@ public final class HudNavConfig {
     public final int mirrorCanvasHeightPct;
 
     public static final int DEFAULT_POS_X_PCT = 50;
-    public static final int DEFAULT_POS_Y_PCT = -20;
+    public static final int DEFAULT_POS_Y_PCT = 0;
     public static final int DEFAULT_WIDTH_PCT = 100;
-    public static final int DEFAULT_HEIGHT_PCT = 80;
+    public static final int DEFAULT_HEIGHT_PCT = 100;
     public static final int DEFAULT_MAP_ZOOM_PCT = 100;
     public static final int DEFAULT_CROP_FOCUS_Y_PCT = 72;
     public static final int DEFAULT_MAIN_PAN_X_PCT = 50;
@@ -522,6 +522,23 @@ public final class HudNavConfig {
         return new HudNavConfig(
                 enabled, cropPreset, position, size, vertical,
                 posXPct, posYPct, this.widthPct, this.heightPct,
+                mapZoomPct, cropFocusYPct, mainPanXPct,
+                opacityPct, nightBrightnessPct, blackCrush,
+                brightnessBoostDayPct, brightnessBoostNightPct, edgeFadePct,
+                autoFadeOnBlindSpot, onlyWhileNavigating,
+                showArrivalPill, showCameraAlerts, previewPills, widescreenMarginH,
+                xPct, yPct, widthPct, heightPct
+        );
+    }
+
+    /**
+     * Returns a copy with updated Display 0 Mirror capture canvas bounds AND enforces
+     * {@code heightPct = 100%} so resizing via the on-car drag-and-pinch editor fills full HUD height.
+     */
+    public HudNavConfig withMirrorCanvasAndFullSize(int xPct, int yPct, int widthPct, int heightPct) {
+        return new HudNavConfig(
+                enabled, cropPreset, position, size, vertical,
+                posXPct, posYPct, this.widthPct, 100,
                 mapZoomPct, cropFocusYPct, mainPanXPct,
                 opacityPct, nightBrightnessPct, blackCrush,
                 brightnessBoostDayPct, brightnessBoostNightPct, edgeFadePct,

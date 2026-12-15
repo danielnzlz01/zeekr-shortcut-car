@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.38-alpha] - 2026-12-14
+
+- HUD Mirror Drag-and-Pinch Editor & Exact GPU Canvas Crop (`HudMirrorCanvasEditor` / `HudNavWindow` / `HudNavConfig` / `HudNavServer`): moved `Full screen / Cancel / Save` controls and hint to top center above the persistent Zeekr bottom HVAC dock; wrapped editor and HUD Mirror toasts/notifications with `Languages.localized(...)` so the app's English setting is respected on Android 12; kept `TextureView` at fixed full-HUD dimensions with locked `VirtualDisplay` buffer size and applied exact 1:1 crop + scale directly on `Canvas` so dragged regions never clip to the top-left corner; defaulted HUD display size to `100%` and enforced `100%` during editor preview/save.
+- Verified Zeekr 7X Native Seat Ventilation Auto (`CarMoves`): write `SEAT_VENTILATION_LEVEL_AUTO` (`0x1005010F`) directly to `HVAC_FUNC_SEAT_VENTILATION` (`0x10050100`) first instead of trying unsupported `HVAC_FUNC_AUTO_SEAT_VENTILATION` (`0x10050300`, `0xFF`), and preserve active Auto (`funcId + 0x0F`) in `setLevelIfOff`.
+
 ## [4.25.5.37-alpha] - 2026-12-14
 
 - Exact 1:1 HUD Screen Mirror Crop & Non-Interfering Placement (`HudMirrorCanvasEditor` / `HudNavConfig` / `HudNavWindow`): disabled Zeekr OS status-bar/dock insets on the drag-and-pinch overlay and mapped box coordinates against physical Display 0 `realMetrics()` + `getLocationOnScreen` for pixel-exact crop parity; removed AA zoom/width/pan re-cropping in mirror mode so 100% of the dragged region renders cleanly across full HUD width using only horizontal/vertical position and non-cropping HUD display size.

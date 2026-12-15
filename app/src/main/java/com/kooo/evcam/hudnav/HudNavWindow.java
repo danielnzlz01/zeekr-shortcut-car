@@ -243,13 +243,17 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             updateCrushPaint();
             int hudW = getWidth() > 0 ? getWidth() : 1440;
             int hudH = getHeight() > 0 ? getHeight() : 480;
-            HudNavConfig.ViewportProjection proj = computeCurrentProjection(hudW, hudH);
-            boolean sizeChanged = proj.drawWidth != textureView.getMeasuredWidth()
-                    || proj.drawHeight != textureView.getMeasuredHeight();
-            if (sizeChanged) {
-                requestLayout();
-            } else {
+            if (mirrorMode) {
                 applyCropTransform();
+            } else {
+                HudNavConfig.ViewportProjection proj = computeCurrentProjection(hudW, hudH);
+                boolean sizeChanged = proj.drawWidth != textureView.getMeasuredWidth()
+                        || proj.drawHeight != textureView.getMeasuredHeight();
+                if (sizeChanged) {
+                    requestLayout();
+                } else {
+                    applyCropTransform();
+                }
             }
             applyVisibilityAndAlpha();
             invalidate();
@@ -558,6 +562,12 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     @Override
     public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface, int width, int height) {
+        if (mirrorMode) {
+            try {
+                surface.setDefaultBufferSize(Math.max(1, cachedWidth), Math.max(1, cachedHeight));
+            } catch (Throwable ignored) {
+            }
+        }
         applyCropTransform();
     }
 
@@ -1061,12 +1071,20 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                 : config.computeHudRect(hudW, hudH);
         HudNavConfig.ViewportProjection proj = computeProjectionForPanel(panel.width, panel.height);
         HudNavConfig.CropRectF crop = proj.sourceCrop;
-        float sx = 1f / crop.width();
-        float sy = 1f / crop.height();
-        cropMatrix.reset();
-        cropMatrix.setScale(sx, sy);
-        cropMatrix.postTranslate(-crop.left * tw * sx, -crop.top * th * sy);
-        textureView.setTransform(cropMatrix);
+        if (mirrorMode) {
+            // In mirrorMode, TextureView stays fixed at full HUD size with identity transform;
+            // drawTextureChild applies the exact 1:1 sub-rect crop & scale directly on Canvas so
+            // VirtualDisplay never suffers TextureView resize / setDefaultBufferSize clipping.
+            cropMatrix.reset();
+            textureView.setTransform(cropMatrix);
+        } else {
+            float sx = 1f / crop.width();
+            float sy = 1f / crop.height();
+            cropMatrix.reset();
+            cropMatrix.setScale(sx, sy);
+            cropMatrix.postTranslate(-crop.left * tw * sx, -crop.top * th * sy);
+            textureView.setTransform(cropMatrix);
+        }
 
         String sig = String.format(Locale.US,
                 "proj src=%s %dx%d panel=%dx%d -> draw=%dx%d (tv=%dx%d) crop=%.2f..%.2f,%.2f..%.2f mH=%d z=%d%% panX=%d%% boost=%d/%d%% canvas=%d,%d/%dx%d%%",
@@ -1086,10 +1104,47 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         }
     }
 
+    /**
+     * Pure helper computing the exact Canvas {@code [scaleX, scaleY, translateX, translateY]}
+     * that maps normalized sub-rect {@code crop} inside a fixed {@code tvW x tvH} TextureView
+     * onto a {@code drawW x drawH} HUD panel (applied as {@code canvas.scale(sx, sy)} followed by
+     * {@code canvas.translate(tx, ty)}).
+     */
+    static float[] computeMirrorCanvasTransform(
+            float tvW,
+            float tvH,
+            float drawW,
+            float drawH,
+            HudNavConfig.CropRectF crop
+    ) {
+        float safeTvW = Math.max(1f, tvW);
+        float safeTvH = Math.max(1f, tvH);
+        float cw = crop != null ? Math.max(0.05f, crop.width()) : 1f;
+        float ch = crop != null ? Math.max(0.05f, crop.height()) : 1f;
+        float left = crop != null ? crop.left : 0f;
+        float top = crop != null ? crop.top : 0f;
+        float scaleX = drawW / (cw * safeTvW);
+        float scaleY = drawH / (ch * safeTvH);
+        float tx = -left * safeTvW;
+        float ty = -top * safeTvH;
+        return new float[]{scaleX, scaleY, tx, ty};
+    }
+
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         super.onMeasure(widthSpec, heightSpec);
-        HudNavConfig.ViewportProjection proj = computeCurrentProjection(getMeasuredWidth(), getMeasuredHeight());
+        int measuredW = Math.max(1, getMeasuredWidth());
+        int measuredH = Math.max(1, getMeasuredHeight());
+        if (mirrorMode) {
+            // Keep TextureView at fixed full-HUD dimensions so dragging/resizing the capture box
+            // never triggers TextureView.onSizeChanged -> SurfaceTexture.setDefaultBufferSize().
+            textureView.measure(
+                    MeasureSpec.makeMeasureSpec(measuredW, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(measuredH, MeasureSpec.EXACTLY)
+            );
+            return;
+        }
+        HudNavConfig.ViewportProjection proj = computeCurrentProjection(measuredW, measuredH);
         textureView.measure(
                 MeasureSpec.makeMeasureSpec(Math.max(1, proj.drawWidth), MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(Math.max(1, proj.drawHeight), MeasureSpec.EXACTLY)
@@ -1159,6 +1214,23 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         return new HudNavConfig.HudRect(localLeft, localTop, localRight - localLeft, localBottom - localTop);
     }
 
+    private void drawTextureChild(Canvas canvas, int drawW, int drawH, HudNavConfig.CropRectF crop) {
+        if (mirrorMode) {
+            int tvW = textureView.getWidth();
+            int tvH = textureView.getHeight();
+            if (tvW > 0 && tvH > 0 && crop != null) {
+                float[] xf = computeMirrorCanvasTransform(tvW, tvH, drawW, drawH, crop);
+                int s = canvas.save();
+                canvas.scale(xf[0], xf[1]);
+                canvas.translate(xf[2], xf[3]);
+                drawChild(canvas, textureView, getDrawingTime());
+                canvas.restoreToCount(s);
+                return;
+            }
+        }
+        drawChild(canvas, textureView, getDrawingTime());
+    }
+
     private void drawMapPanel(Canvas canvas, HudNavConfig.HudRect rect) {
         HudNavConfig.ViewportProjection proj = computeProjectionForPanel(rect.width, rect.height);
         int w = proj.drawWidth;
@@ -1187,10 +1259,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         int fadeLayer = needsLayer ? canvas.saveLayer(0f, 0f, w, h, null) : canvas.save();
         if (crushPaint != null) {
             int crushLayer = canvas.saveLayer(0f, 0f, w, h, crushPaint);
-            drawChild(canvas, textureView, getDrawingTime());
+            drawTextureChild(canvas, w, h, proj.sourceCrop);
             canvas.restoreToCount(crushLayer);
         } else {
-            drawChild(canvas, textureView, getDrawingTime());
+            drawTextureChild(canvas, w, h, proj.sourceCrop);
         }
         if (fade > 0f) {
             eraseEdges(canvas, w, h, fade);
