@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.41-alpha] - 2026-12-15
+
+- Solar Elevation Angle Auto-Sunshade (`SolarTimes` / `AutoSunshade` / `AutoSunshadeStore` / `CarConfigStore` / `SnapshotCommands` / `AutoSunshadeRows`): replaced flat sunrise/sunset minute offsets with GPS-aware NOAA solar elevation angle cutoffs (`amCloseElevDeg` default `12°`, `pmOpenElevDeg` default `22°`, range `0°–35°`) so morning close and afternoon open track actual panoramic-roof sun geometry across all seasons and travel locations worldwide (with high-latitude safe clamping and live `car_cfg` / `sunshade_cfg` phone sync).
+
 ## [4.25.5.40-alpha] - 2026-12-15
 
 - Auto Sunshade Manual Override Guard & Dynamic Rain/Wiper Auto-Open (`AutoSunshade` / `CarMoves` / `SnapshotCommands`): detects manual driver sunroof shade adjustments (`SUNROOF_SHADE` delta `>= 3` outside a 15s post-automation grace window) and pauses mid-drive automatic sunshade commands (`"auto": true`) with a `skipped_manual` reply until the drive ends (explicit manual commands clear the override); dynamically reflects ECARX `ISensor`/`IVehicle`/`IBcm`/`IWiper` `*WIPER*`/`*RAIN*` constants, appends live wiper/rain readbacks to `hvac_probe`, and automatically opens the sunshade offline during daytime drives after 25s of continuous active wiping/rain (when cabin `< 30°C`).

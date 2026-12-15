@@ -289,4 +289,40 @@ public class AutoSunshadeTest {
         assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
                 false, false, false, 1, 31f, 30));
     }
+
+    @Test
+    public void solarElevationAnglesWorkWorldwideAndParseSunshadeCfg() {
+        // 1. Mexico City Dec 15: AM 12° (~08:04), PM 22° (~16:09) -> 16:30 is already OPEN (isNight=true)!
+        SolarTimes.Evaluation cdmxMidday = SolarTimes.evaluateByElevation(
+                at(2026, 12, 15, 12, 0), LAT, LON, CDMX, 12, 22);
+        assertFalse(cdmxMidday.isNight);
+        assertFalse(cdmxMidday.usedFallback);
+        String amClock = SolarTimes.formatTime(cdmxMidday.todaySunriseMs, CDMX);
+        String pmClock = SolarTimes.formatTime(cdmxMidday.todaySunsetMs, CDMX);
+        assertTrue("Expected AM close ~08:0x, got " + amClock, amClock.startsWith("08:0"));
+        assertTrue("Expected PM open ~16:0x/16:1x, got " + pmClock,
+                pmClock.startsWith("16:0") || pmClock.startsWith("16:1"));
+
+        SolarTimes.Evaluation cdmxLateAfternoon = SolarTimes.evaluateByElevation(
+                at(2026, 12, 15, 16, 30), LAT, LON, CDMX, 12, 22);
+        assertTrue("16:30 in CDMX winter is below 22° -> should open!", cdmxLateAfternoon.isNight);
+
+        // 2. Travel to Seattle (47.6° N, -122.3° W) on Dec 21: max noon sun is ~19°, below 22° -> stays open!
+        TimeZone pst = TimeZone.getTimeZone("America/Los_Angeles");
+        Calendar c = Calendar.getInstance(pst, Locale.US);
+        c.clear();
+        c.set(2026, Calendar.DECEMBER, 21, 13, 0, 0);
+        SolarTimes.Evaluation seattleWinter = SolarTimes.evaluateByElevation(
+                c.getTimeInMillis(), 47.6062, -122.3321, pst, 12, 22);
+        assertFalse(seattleWinter.usedFallback);
+        assertTrue("Seattle winter sun peaks <22° -> PM open already active at 13:00", seattleWinter.isNight);
+
+        // 3. sunshade_cfg JSON parses amCloseElevDeg / pmOpenElevDeg with 0..35 clamp
+        long now = 1_796_150_000L;
+        String cfgLine = "{\"cmd\":\"sunshade_cfg\",\"reqId\":\"cfgElev1\",\"amCloseElevDeg\":12,\"pmOpenElevDeg\":50,\"ts\":" + (now - 10) + "}";
+        com.kooo.evcam.alarm.SnapshotCommands.CommandSpec spec =
+                com.kooo.evcam.alarm.SnapshotCommands.CommandSpec.parseNdjsonLine(cfgLine, now);
+        assertEquals(12, spec.amCloseElevDeg);
+        assertEquals(35, spec.pmOpenElevDeg); // clamped to MAX_ELEV_DEG
+    }
 }

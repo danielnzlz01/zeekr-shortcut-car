@@ -149,13 +149,13 @@ final class AutoSunshadeRows {
         Preference enabledRow = fragment.findPreference(KEY_ENABLED);
         if (enabledRow != null) {
             if (enabled) {
-                SolarTimes.Evaluation solar = SolarTimes.evaluate(
+                SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
                         System.currentTimeMillis(),
                         store.lat(),
                         store.lon(),
                         TimeZone.getDefault(),
-                        store.sunriseOffsetMin(),
-                        store.sunsetOffsetMin());
+                        store.amCloseElevDeg(),
+                        store.pmOpenElevDeg());
                 TimeZone tz = TimeZone.getDefault();
                 String rise = SolarTimes.formatTime(solar.todaySunriseMs, tz);
                 String set = SolarTimes.formatTime(solar.todaySunsetMs, tz);
@@ -190,13 +190,13 @@ final class AutoSunshadeRows {
         Preference riseOffset = fragment.findPreference(KEY_SUNRISE_OFFSET);
         if (riseOffset != null) {
             riseOffset.setVisible(true);
-            riseOffset.setSummary(formatOffset(store.sunriseOffsetMin()));
+            riseOffset.setSummary(formatElevDeg(store.amCloseElevDeg(), true));
         }
 
         Preference setOffset = fragment.findPreference(KEY_SUNSET_OFFSET);
         if (setOffset != null) {
             setOffset.setVisible(true);
-            setOffset.setSummary(formatOffset(store.sunsetOffsetMin()));
+            setOffset.setSummary(formatElevDeg(store.pmOpenElevDeg(), false));
         }
 
         Preference syncStatus = fragment.findPreference(KEY_OZ_STATUS);
@@ -382,5 +382,12 @@ final class AutoSunshadeRows {
                             (detail == null || detail.isEmpty()) ? "" : (" (" + detail + ")"));
                     Toast.makeText(textCtx, msg, Toast.LENGTH_LONG).show();
                 }));
+    }
+
+    private static String formatElevDeg(int deg, boolean morning) {
+        if (deg <= 0) {
+            return morning ? "0° (Sunrise)" : "0° (Sunset)";
+        }
+        return deg + "°";
     }
 }

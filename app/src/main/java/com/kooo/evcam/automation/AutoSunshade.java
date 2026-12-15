@@ -222,9 +222,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             INSTANCE.lastObservedShadeStep = open ? 26 : 1;
             AutoSunshadeStore store = AutoSunshadeStore.of(appCtx);
             long nowMs = System.currentTimeMillis();
-            SolarTimes.Evaluation solar = SolarTimes.evaluate(
+            SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
                     nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
-                    store.sunriseOffsetMin(), store.sunsetOffsetMin());
+                    store.amCloseElevDeg(), store.pmOpenElevDeg());
             String nowClock = SolarTimes.formatTime(nowMs, TimeZone.getDefault());
             if (!open && !solar.isNight) {
                 store.markDayClosed(solar.dayKey);
@@ -542,9 +542,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return;
         }
         long nowMs = System.currentTimeMillis();
-        SolarTimes.Evaluation solar = SolarTimes.evaluate(
+        SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
                 nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
-                store.sunriseOffsetMin(), store.sunsetOffsetMin());
+                store.amCloseElevDeg(), store.pmOpenElevDeg());
         if (!solar.isNight) {
             if (!solar.dayKey.equals(closed)
                     && !solar.dayKey.equals(store.lastParkedSkippedDayKey())
@@ -576,9 +576,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return;
         }
         long nowMs = System.currentTimeMillis();
-        SolarTimes.Evaluation solar = SolarTimes.evaluate(
+        SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
                 nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
-                store.sunriseOffsetMin(), store.sunsetOffsetMin());
+                store.amCloseElevDeg(), store.pmOpenElevDeg());
         if (solar.isNight) {
             scheduleParkedSunriseIfNeeded();
             return;
@@ -738,9 +738,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         }
         AutoSunshadeStore store = AutoSunshadeStore.of(app);
         long nowMs = System.currentTimeMillis();
-        SolarTimes.Evaluation solar = SolarTimes.evaluate(
+        SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
                 nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
-                store.sunriseOffsetMin(), store.sunsetOffsetMin());
+                store.amCloseElevDeg(), store.pmOpenElevDeg());
         long delayMs = solar.nextTransitionMs - nowMs + 1_500L;
         if (delayMs > 0 && delayMs <= 18L * 3600_000L) {
             main.postDelayed(transitionTask, delayMs);
@@ -791,9 +791,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return;
         }
         long nowMs = System.currentTimeMillis();
-        SolarTimes.Evaluation solar = SolarTimes.evaluate(
+        SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
                 nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
-                store.sunriseOffsetMin(), store.sunsetOffsetMin());
+                store.amCloseElevDeg(), store.pmOpenElevDeg());
         if (solar.isNight) {
             rainWiperActiveSinceElapsedMs = 0L;
             return;
@@ -866,9 +866,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return;
         }
         long nowMs = System.currentTimeMillis();
-        SolarTimes.Evaluation solar = SolarTimes.evaluate(
+        SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
                 nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
-                store.sunriseOffsetMin(), store.sunsetOffsetMin());
+                store.amCloseElevDeg(), store.pmOpenElevDeg());
         Decision decision = evaluate(solar, store.lastOpenedNightKey(), store.lastClosedDayKey());
         if (decision.action == Action.NONE) {
             lastDeferredCoveredZone = "";

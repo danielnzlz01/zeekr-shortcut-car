@@ -246,13 +246,15 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public final boolean sunshadeAuto;
         public final int sunriseOffsetMin;
         public final int sunsetOffsetMin;
+        public final int amCloseElevDeg;
+        public final int pmOpenElevDeg;
         public final long cfgVersion;
         public final JsonObject rawPayload;
         public final String attachmentUrl;
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
                     long timestampSec, long eventTimeSec, String eventId, String sunshadeAction) {
-            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction, false, 0, 0, 0L, null, "");
+            this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction, false, 0, 0, -1, -1, 0L, null, "");
         }
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
@@ -260,13 +262,15 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     int sunriseOffsetMin, int sunsetOffsetMin, long cfgVersion, JsonObject rawPayload,
                     String attachmentUrl) {
             this(kind, reqId, view, quality, timestampSec, eventTimeSec, eventId, sunshadeAction,
-                    false, sunriseOffsetMin, sunsetOffsetMin, cfgVersion, rawPayload, attachmentUrl);
+                    false, sunriseOffsetMin, sunsetOffsetMin, -1, -1, cfgVersion, rawPayload, attachmentUrl);
         }
 
         CommandSpec(CommandKind kind, String reqId, ViewMode view, QualityTier quality,
                     long timestampSec, long eventTimeSec, String eventId, String sunshadeAction,
                     boolean sunshadeAuto,
-                    int sunriseOffsetMin, int sunsetOffsetMin, long cfgVersion, JsonObject rawPayload,
+                    int sunriseOffsetMin, int sunsetOffsetMin,
+                    int amCloseElevDeg, int pmOpenElevDeg,
+                    long cfgVersion, JsonObject rawPayload,
                     String attachmentUrl) {
             this.kind = kind;
             this.reqId = reqId;
@@ -279,6 +283,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             this.sunshadeAuto = sunshadeAuto;
             this.sunriseOffsetMin = Math.max(-120, Math.min(120, sunriseOffsetMin));
             this.sunsetOffsetMin = Math.max(-120, Math.min(120, sunsetOffsetMin));
+            this.amCloseElevDeg = amCloseElevDeg < 0 ? -1 : Math.max(0, Math.min(35, amCloseElevDeg));
+            this.pmOpenElevDeg = pmOpenElevDeg < 0 ? -1 : Math.max(0, Math.min(35, pmOpenElevDeg));
             this.cfgVersion = Math.max(0L, cfgVersion);
             this.rawPayload = rawPayload;
             this.attachmentUrl = attachmentUrl == null ? "" : attachmentUrl;
@@ -399,6 +405,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
                 int riseOffset = (int) getLong(payload, "riseOffsetMin", 0L);
                 int setOffset = (int) getLong(payload, "setOffsetMin", 0L);
+                int amElevDeg = payload.has("amCloseElevDeg") ? (int) getLong(payload, "amCloseElevDeg", -1L) : -1;
+                int pmElevDeg = payload.has("pmOpenElevDeg") ? (int) getLong(payload, "pmOpenElevDeg", -1L) : -1;
                 long cfgVersion = getLong(payload, "cfgVersion", 0L);
 
                 ViewMode view = ViewMode.fromWire(getString(payload, "view"));
@@ -409,7 +417,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
                 String eventId = sanitizeToken(getString(payload, "eventId"), 32);
                 return new CommandSpec(kind, reqId, view, quality, effectiveTs, eventTimeSec, eventId,
-                        sunshadeAction, sunshadeAuto, riseOffset, setOffset, cfgVersion, payload, attUrl);
+                        sunshadeAction, sunshadeAuto, riseOffset, setOffset, amElevDeg, pmElevDeg,
+                        cfgVersion, payload, attUrl);
             } catch (RuntimeException e) {
                 return null;
             }
@@ -1726,13 +1735,22 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
                 return;
             }
-            com.kooo.evcam.automation.AutoSunshadeStore.of(app)
-                    .setOffsets(spec.sunriseOffsetMin, spec.sunsetOffsetMin);
+            com.kooo.evcam.automation.AutoSunshadeStore sunStore =
+                    com.kooo.evcam.automation.AutoSunshadeStore.of(app);
+            String ackDetail;
+            if (spec.amCloseElevDeg >= 0 || spec.pmOpenElevDeg >= 0) {
+                int am = spec.amCloseElevDeg >= 0 ? spec.amCloseElevDeg : sunStore.amCloseElevDeg();
+                int pm = spec.pmOpenElevDeg >= 0 ? spec.pmOpenElevDeg : sunStore.pmOpenElevDeg();
+                sunStore.setElevationAngles(am, pm);
+                ackDetail = "am=" + am + "deg pm=" + pm + "deg";
+                BlackBox.note("自动遮阳帘：同步太阳高度角 " + ackDetail);
+            } else {
+                sunStore.setOffsets(spec.sunriseOffsetMin, spec.sunsetOffsetMin);
+                ackDetail = "rise=" + spec.sunriseOffsetMin + "m set=" + spec.sunsetOffsetMin + "m";
+                BlackBox.note("自动遮阳帘：同步手机偏移 " + ackDetail);
+            }
             com.kooo.evcam.automation.AutoSunshade.settingsChanged(app);
-            BlackBox.note("自动遮阳帘：同步手机偏移 rise=" + spec.sunriseOffsetMin
-                    + "m set=" + spec.sunsetOffsetMin + "m");
-            sendCfgAck(spec.reqId, spec.cfgVersion, true,
-                    "rise=" + spec.sunriseOffsetMin + "m set=" + spec.sunsetOffsetMin + "m", sink);
+            sendCfgAck(spec.reqId, spec.cfgVersion, true, ackDetail, sink);
             return;
         }
         if (spec.kind == CommandKind.CAR_CFG) {
