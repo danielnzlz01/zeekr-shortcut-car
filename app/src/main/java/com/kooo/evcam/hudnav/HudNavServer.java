@@ -121,7 +121,13 @@ public final class HudNavServer implements ScreenState.Listener {
                 + "% canvas=" + merged.mirrorCanvasWidthPct + "x" + merged.mirrorCanvasHeightPct + "%");
     }
 
-    /** Live-previews a dragged Display 0 capture canvas on Display 3 (enforcing 100% HUD display size) without saving yet. */
+    /** True when OpenZeekr's dedicated AA TCP projection stream is actively connected on port 19783. */
+    public static boolean hasActiveTcpClient() {
+        HudNavServer srv = instance;
+        return srv != null && srv.activeClient != null;
+    }
+
+    /** Live-previews a dragged Display 0 capture canvas on Display 3 (preserving user's HUD display size) without saving yet. */
     public static void previewMirrorCanvas(Context ctx, int xPct, int yPct, int widthPct, int heightPct) {
         if (ctx == null) return;
         HudNavServer srv = instance;
@@ -129,7 +135,7 @@ public final class HudNavServer implements ScreenState.Listener {
         HudNavWindow mw = srv.mirrorWindow;
         if (mw != null) {
             HudNavConfig cur = HudNavConfig.load(ctx);
-            mw.updateConfig(cur.withMirrorCanvasAndFullSize(xPct, yPct, widthPct, heightPct));
+            mw.updateConfig(cur.withMirrorCanvas(xPct, yPct, widthPct, heightPct));
         }
     }
 

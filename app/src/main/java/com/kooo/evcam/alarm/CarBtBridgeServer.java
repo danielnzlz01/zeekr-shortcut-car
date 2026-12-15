@@ -349,6 +349,7 @@ public final class CarBtBridgeServer {
                         buildReplyJson(false, "", "", "Unauthorized", "Auth token mismatch", 0L), null);
                 return;
             }
+            com.kooo.evcam.hudnav.HudMirror.onBluetoothConnected(appCtx);
 
             long nowSec = System.currentTimeMillis() / 1000L;
             boolean hasBin = req.binary != null && req.binary.length > 0;

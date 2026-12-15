@@ -245,7 +245,7 @@
                 android:summary="@string/set_hud_mirror_summary" />
         </PreferenceCategory>
 
-        <!-- Fork: Experimental HUD Screen Mirror (Display 0 -> Display 3) in its own category so cat_side_view_hud blocking doesn't disable it -->
+        <!-- Fork: Experimental HUD Screen Mirror (Display 0 -> Display 3) & HUD Reverse Camera in their own category so cat_side_view_hud blocking doesn't disable them -->
         <PreferenceCategory
             android:key="cat_hud_screen_mirror"
             android:title="@string/set_section_hud_mirror">
@@ -256,10 +256,20 @@
                 android:summary="@string/set_hud_screen_mirror_summary"
                 app:persistent="false" />
 
+            <SwitchPreferenceCompat
+                android:key="pref_hud_mirror_auto_bt"
+                android:title="@string/set_hud_mirror_auto_bt_title"
+                android:summary="@string/set_hud_mirror_auto_bt_summary" />
+
             <com.kooo.evcam.settings.ValueActionPreference
                 android:key="pref_hud_mirror_canvas"
                 android:title="@string/set_hud_mirror_canvas_title"
                 android:summary="@string/set_hud_mirror_canvas_summary" />
+
+            <SwitchPreferenceCompat
+                android:key="pref_hud_reverse_cam"
+                android:title="@string/set_hud_reverse_cam_title"
+                android:summary="@string/set_hud_reverse_cam_summary" />
         </PreferenceCategory>
     </PreferenceScreen>
 

@@ -9,11 +9,17 @@ package com.kooo.evcam.hudnav;
 
 import android.content.Context;
 import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.widget.Toast;
 
+import com.kooo.evcam.AppConfig;
 import com.kooo.evcam.AppLog;
 import com.kooo.evcam.R;
+import com.kooo.evcam.UserExit;
 import com.kooo.evcam.blackbox.BlackBox;
+import com.kooo.evcam.screen.ScreenState;
 import com.kooo.evcam.settings.Languages;
 import com.kooo.evcam.zeekr.HudScreen;
 
@@ -29,12 +35,29 @@ import java.util.concurrent.CopyOnWriteArraySet;
 public final class HudMirror {
 
     private static final String TAG = "HudMirror";
+    static final long BT_AUTO_COOLDOWN_MS = 30_000L;
+    private static final long BT_WAKE_DEFER_MS = 20_000L;
+    private static final long BT_LAUNCH_DELAY_MS = 1_200L;
 
     public interface StateListener {
         void onHudMirrorStateChanged(boolean active);
     }
 
     private static final CopyOnWriteArraySet<StateListener> LISTENERS = new CopyOnWriteArraySet<>();
+    private static final Object BT_LOCK = new Object();
+    private static volatile Handler mainHandler;
+    private static long lastBtAutoAttemptMs;
+    private static ScreenState.Listener pendingWakeListener;
+    private static Runnable pendingWakeTimeout;
+
+    private static Handler mainHandler() {
+        Handler h = mainHandler;
+        if (h == null) {
+            h = new Handler(Looper.getMainLooper());
+            mainHandler = h;
+        }
+        return h;
+    }
 
     private HudMirror() {
     }
@@ -70,6 +93,116 @@ public final class HudMirror {
         }
     }
 
+    /**
+     * Pure gate deciding whether a Bluetooth phone connection should automatically prompt for
+     * Experimental HUD Screen Mirror consent.
+     */
+    static boolean shouldAutoStartOnBt(
+            boolean enabled,
+            boolean userExited,
+            boolean mirrorActive,
+            boolean consentLaunching,
+            boolean aaTcpActive,
+            long nowMs,
+            long lastAttemptMs,
+            long cooldownMs
+    ) {
+        if (!enabled || userExited || mirrorActive || consentLaunching || aaTcpActive) {
+            return false;
+        }
+        return lastAttemptMs <= 0L || (nowMs - lastAttemptMs) >= cooldownMs;
+    }
+
+    /**
+     * Called when a paired phone connects over Bluetooth ({@code ACTION_ACL_CONNECTED} or
+     * {@code CarBtBridgeServer} RFCOMM connect). When {@link AppConfig#isHudMirrorAutoBt()} is
+     * enabled, automatically launches Android's 1-tap {@code MediaProjection} consent dialog on
+     * Display 0 (deferring briefly if the cabin screen is still dark while waking).
+     */
+    public static void onBluetoothConnected(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        boolean enabled = new AppConfig(app).isHudMirrorAutoBt();
+        boolean exited = UserExit.isExited(app);
+        long now = SystemClock.uptimeMillis();
+        synchronized (BT_LOCK) {
+            if (!shouldAutoStartOnBt(
+                    enabled,
+                    exited,
+                    isActive(),
+                    HudMirrorConsentActivity.isLaunching(),
+                    HudNavServer.hasActiveTcpClient(),
+                    now,
+                    lastBtAutoAttemptMs,
+                    BT_AUTO_COOLDOWN_MS
+            )) {
+                return;
+            }
+            if (ScreenState.dark()) {
+                deferUntilScreenOnLocked(app);
+                return;
+            }
+            lastBtAutoAttemptMs = now;
+        }
+        BlackBox.note("HUD 投屏（试验性）：蓝牙已连接，自动请求投屏授权");
+        mainHandler().postDelayed(() -> triggerAutoStartOnMain(app), BT_LAUNCH_DELAY_MS);
+    }
+
+    private static void deferUntilScreenOnLocked(Context app) {
+        if (pendingWakeListener != null) {
+            return;
+        }
+        BlackBox.note("HUD 投屏（试验性）：蓝牙连接时屏幕未亮，等待亮屏后自动请求授权");
+        ScreenState.Listener listener = new ScreenState.Listener() {
+            @Override
+            public void onScreenOff() {
+            }
+
+            @Override
+            public void onScreenOn() {
+                clearPendingWake();
+                onBluetoothConnected(app);
+            }
+        };
+        pendingWakeListener = listener;
+        pendingWakeTimeout = HudMirror::clearPendingWake;
+        ScreenState.addListener(listener);
+        mainHandler().postDelayed(pendingWakeTimeout, BT_WAKE_DEFER_MS);
+    }
+
+    private static void clearPendingWake() {
+        ScreenState.Listener listener;
+        Runnable timeout;
+        synchronized (BT_LOCK) {
+            listener = pendingWakeListener;
+            timeout = pendingWakeTimeout;
+            pendingWakeListener = null;
+            pendingWakeTimeout = null;
+        }
+        if (listener != null) {
+            ScreenState.removeListener(listener);
+        }
+        if (timeout != null) {
+            mainHandler().removeCallbacks(timeout);
+        }
+    }
+
+    private static void triggerAutoStartOnMain(Context app) {
+        if (!new AppConfig(app).isHudMirrorAutoBt()
+                || UserExit.isExited(app)
+                || ScreenState.dark()
+                || isActive()
+                || HudMirrorConsentActivity.isLaunching()
+                || HudNavServer.hasActiveTcpClient()) {
+            return;
+        }
+        if (HudScreen.find(app) == null) {
+            BlackBox.note("HUD 投屏（试验性）：蓝牙自动启动跳过（未找到 Display 3）");
+            return;
+        }
+        start(app);
+    }
+
     /** Launches the transparent MediaProjection consent activity if Display 3 is available. */
     public static void start(Context context) {
         if (context == null) return;
@@ -83,12 +216,16 @@ public final class HudMirror {
             notifyState(false);
             return;
         }
+        if (!HudMirrorConsentActivity.markLaunching()) {
+            return;
+        }
         BlackBox.note("HUD 投屏（试验性）：请求屏幕录制授权");
         Intent intent = new Intent(app, HudMirrorConsentActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
         try {
             app.startActivity(intent);
         } catch (RuntimeException e) {
+            HudMirrorConsentActivity.clearLaunching();
             AppLog.w(TAG, "HudMirror consent activity failed: " + e);
             failed(app);
         }

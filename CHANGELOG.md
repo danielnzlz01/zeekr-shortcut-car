@@ -11,6 +11,12 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.39-alpha] - 2026-12-15
+
+- Auto-Start HUD Screen Mirror on Bluetooth Connect (`HudMirror` / `HudMirrorConsentActivity` / `CarBtWakeReceiver` / `CarBtBridgeServer` / `AppConfig`): added optional **Auto-start HUD mirror on Bluetooth connect** toggle (`pref_hud_mirror_auto_bt`) that automatically opens Android's 1-tap `MediaProjection` consent dialog on phone Bluetooth connect (with 30s cooldown, duplicate-launch guard, 20s screen-wake deferral if cabin screen is still dark, and automatic skip while OpenZeekr AA TCP projection is active).
+- Centered Wide Reverse Rear Camera on AR-HUD (`ReverseHudTrigger` / `HudPicture` / `SideViewPicture` / `SideViewHudWindow` / `SideViewService` / `OverlayCoordinator` / `CameraKeeper`): added optional **Show rear camera on HUD in Reverse (R)** toggle (`pref_hud_reverse_cam`) projecting a centered, wide (`>= 75%` height, `>= 16:9`), 1:1 aspect-ratio de-warped rear camera view (`LaneCycle.REAR`) onto Display 3 whenever gear is `R`, with smooth fade-out on shift out, night dimming, edge fade, and synchronized Waze HUD Mirror cutout.
+- Preferred Mirror Defaults & Persistent Saved Custom Crop (`HudNavConfig` / `HudMirrorCanvasEditor` / `HudNavServer`): updated Mirror HUD defaults to `X 50%`, `Y -23%`, `Size 70%`, `Opacity 100%`, `Night 100%`, `Boost Day 100% / Night 158%`, `Edge Fade 0%`; stopped overwriting `heightPct` during editor save/preview; permanently remembered custom drag-and-pinch crop bounds (`savedMirrorCanvas*`) across Full-screen switches with a 1-tap **Saved crop** restore button in the on-car editor and `"useSavedMirrorCanvas": true` phone sync support.
+
 ## [4.25.5.38-alpha] - 2026-12-14
 
 - HUD Mirror Drag-and-Pinch Editor & Exact GPU Canvas Crop (`HudMirrorCanvasEditor` / `HudNavWindow` / `HudNavConfig` / `HudNavServer`): moved `Full screen / Cancel / Save` controls and hint to top center above the persistent Zeekr bottom HVAC dock; wrapped editor and HUD Mirror toasts/notifications with `Languages.localized(...)` so the app's English setting is respected on Android 12; kept `TextureView` at fixed full-HUD dimensions with locked `VirtualDisplay` buffer size and applied exact 1:1 crop + scale directly on `Canvas` so dragged regions never clip to the top-left corner; defaulted HUD display size to `100%` and enforced `100%` during editor preview/save.

@@ -1318,6 +1318,17 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
                 }
             });
         }
+        bindSwitch("pref_hud_mirror_auto_bt", appConfig.isHudMirrorAutoBt(), value -> {
+            appConfig.setHudMirrorAutoBt(value);
+        });
+        bindSwitch("pref_hud_reverse_cam", appConfig.isHudReverseCamEnabled(), value -> {
+            android.content.Context ctx = getContext();
+            if (ctx != null) {
+                com.kooo.evcam.overlay.OverlayCoordinator.setHudReverseCamEnabled(ctx, value);
+            } else {
+                appConfig.setHudReverseCamEnabled(value);
+            }
+        });
         ValueActionPreference canvasPref = findPreference("pref_hud_mirror_canvas");
         if (canvasPref != null) {
             showHudMirrorCanvas(canvasPref);

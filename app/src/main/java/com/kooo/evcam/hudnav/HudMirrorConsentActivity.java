@@ -23,8 +23,27 @@ import com.kooo.evcam.blackbox.BlackBox;
  */
 public class HudMirrorConsentActivity extends ComponentActivity {
 
+    private static volatile boolean launching;
+
+    static boolean isLaunching() {
+        return launching;
+    }
+
+    static boolean markLaunching() {
+        if (launching) {
+            return false;
+        }
+        launching = true;
+        return true;
+    }
+
+    static void clearLaunching() {
+        launching = false;
+    }
+
     private final ActivityResultLauncher<Intent> consent = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
+                clearLaunching();
                 if (result.getResultCode() == RESULT_OK && result.getData() != null) {
                     HudMirrorService.start(this, result.getResultCode(), result.getData());
                 } else {
@@ -38,11 +57,13 @@ public class HudMirrorConsentActivity extends ComponentActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        launching = true;
         if (savedInstanceState != null) {
             return;
         }
         MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
         if (manager == null) {
+            clearLaunching();
             HudMirror.failed(getApplicationContext());
             finish();
             return;
@@ -50,9 +71,16 @@ public class HudMirrorConsentActivity extends ComponentActivity {
         try {
             consent.launch(manager.createScreenCaptureIntent());
         } catch (RuntimeException e) {
+            clearLaunching();
             BlackBox.note("HUD 投屏（试验性）：系统授权框打不开（" + e + "）");
             HudMirror.failed(getApplicationContext());
             finish();
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        clearLaunching();
+        super.onDestroy();
     }
 }

@@ -107,8 +107,8 @@ public final class OverlayCoordinator {
             }
         }
 
-        if (config.isSideViewEnabled() && allowed) {
-            // 不用等相机：挂 D 挡才挂窗口、登记环视，开相机由通道调度做
+        if ((config.isSideViewEnabled() || config.isHudReverseCamEnabled()) && allowed) {
+            // 不用等相机：挂 D 挡（或 R 挡 HUD 后视）才挂窗口、登记环视，开相机由通道调度做
             startOrOwe(() -> SideViewService.start(context), "side view");
         }
 
@@ -200,9 +200,29 @@ public final class OverlayCoordinator {
         if (enabled && !canShowOverlay(context)) {
             return false;
         }
-        new AppConfig(context).setSideViewEnabled(enabled);
-        if (enabled) {
+        AppConfig cfg = new AppConfig(context);
+        cfg.setSideViewEnabled(enabled);
+        if (enabled || cfg.isHudReverseCamEnabled()) {
             SideViewService.start(context);
+            if (!enabled) {
+                SideViewService.applyConfig();
+            }
+        } else {
+            SideViewService.stop(context);
+        }
+        return true;
+    }
+
+    /** Toggles centered wide Reverse Rear Camera on HUD (Display 3), starting/stopping SideViewService as needed. */
+    public static boolean setHudReverseCamEnabled(Context context, boolean enabled) {
+        if (enabled && !canShowOverlay(context)) {
+            return false;
+        }
+        AppConfig cfg = new AppConfig(context);
+        cfg.setHudReverseCamEnabled(enabled);
+        if (enabled || cfg.isSideViewEnabled()) {
+            SideViewService.start(context);
+            SideViewService.applyConfig();
         } else {
             SideViewService.stop(context);
         }

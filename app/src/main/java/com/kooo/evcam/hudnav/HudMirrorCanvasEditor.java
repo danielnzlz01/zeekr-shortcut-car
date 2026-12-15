@@ -172,9 +172,10 @@ public final class HudMirrorCanvasEditor {
     private void save() {
         int[] c = frameView.currentCanvasPct();
         HudNavConfig updated = HudNavConfig.load(appCtx)
-                .withMirrorCanvasAndFullSize(c[0], c[1], c[2], c[3]);
+                .withSavedMirrorCanvas(c[0], c[1], c[2], c[3]);
         HudNavServer.applyExternalConfig(appCtx, updated);
-        BlackBox.note("HUD 投屏区域已保存: X=" + c[0] + "% Y=" + c[1] + "% " + c[2] + "×" + c[3] + "% (HUD=100%)");
+        BlackBox.note("HUD 投屏区域已保存: X=" + c[0] + "% Y=" + c[1] + "% " + c[2] + "×" + c[3]
+                + "% (HUD=" + updated.heightPct + "%)");
         dismiss(false);
         if (listener != null) {
             listener.onSaved();
@@ -183,6 +184,13 @@ public final class HudMirrorCanvasEditor {
 
     private void resetFullScreen() {
         frameView.setFullScreen();
+    }
+
+    private void restoreSavedCrop() {
+        HudNavConfig cfg = HudNavConfig.load(appCtx);
+        if (cfg.hasSavedMirrorCanvas()) {
+            frameView.setSavedCrop(cfg.withActiveSavedMirrorCanvas());
+        }
     }
 
     private DisplayMetrics realMetrics() {
@@ -221,7 +229,7 @@ public final class HudMirrorCanvasEditor {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Anchor buttons + hint near the top center so the Zeekr persistent bottom HVAC dock
-        // never covers the Full screen / Cancel / Save controls.
+        // never covers the Saved crop / Full screen / Cancel / Save controls.
         LinearLayout topControls = new LinearLayout(themedCtx);
         topControls.setOrientation(LinearLayout.VERTICAL);
         topControls.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -236,6 +244,15 @@ public final class HudMirrorCanvasEditor {
         bar.setGravity(Gravity.CENTER);
         topControls.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        HudNavConfig initialCfg = HudNavConfig.load(appCtx);
+        if (initialCfg.hasSavedMirrorCanvas()) {
+            MaterialButton savedBtn = new MaterialButton(themedCtx);
+            savedBtn.setText(R.string.hud_mirror_canvas_saved);
+            savedBtn.setOnClickListener(v -> restoreSavedCrop());
+            bar.addView(savedBtn, buttonParams());
+            CamDialogs.paintButton(savedBtn, false);
+        }
 
         MaterialButton fullBtn = new MaterialButton(themedCtx);
         fullBtn.setText(R.string.hud_mirror_canvas_full);
@@ -371,6 +388,27 @@ public final class HudMirrorCanvasEditor {
             userModified = true;
             forcedFullScreen = true;
             box.set(0f, 0f, w, h);
+            invalidate();
+            pushLivePreview();
+        }
+
+        void setSavedCrop(HudNavConfig cfg) {
+            int w = viewW();
+            int h = viewH();
+            if (cfg == null || w <= 0 || h <= 0) return;
+            DisplayMetrics rm = realMetrics();
+            int realW = Math.max(w, rm.widthPixels);
+            int realH = Math.max(h, rm.heightPixels);
+            readWindowOrigin();
+            HudNavConfig.HudRect r = cfg.canvasToScreenRect(realW, realH);
+            float l = Math.max(0f, Math.min(w - 1f, r.left - screenLoc[0]));
+            float t = Math.max(0f, Math.min(h - 1f, r.top - screenLoc[1]));
+            float rr = Math.max(l + 1f, Math.min(w, (r.left + r.width) - screenLoc[0]));
+            float rb = Math.max(t + 1f, Math.min(h, (r.top + r.height) - screenLoc[1]));
+            initialized = true;
+            userModified = true;
+            forcedFullScreen = false;
+            box.set(l, t, rr, rb);
             invalidate();
             pushLivePreview();
         }

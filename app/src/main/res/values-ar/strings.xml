@@ -135,8 +135,13 @@
     <string name="set_hud_mirror_canvas_summary">اسحب الإطار أو أي حافة أو زاوية أو استخدم إصبعين لاختيار العرض والارتفاع المطلوب عرضهما على HUD (الافتراضي: ملء الشاشة)</string>
     <string name="set_hud_mirror_canvas_full_value" formatted="false">ملء الشاشة (100% × 100%)</string>
     <string name="set_hud_mirror_canvas_value">العرض %1$d%% · الارتفاع %2$d%%</string>
+    <string name="set_hud_mirror_auto_bt_title">بدء عكس HUD تلقائياً عند اتصال البلوتوث</string>
+    <string name="set_hud_mirror_auto_bt_summary">يفتح تلقائياً نافذة تأكيد تسجيل الشاشة بنقرة واحدة عند اتصال هاتفك عبر البلوتوث (يُتخطى إذا كان بث OpenZeekr AA نشطاً)</string>
+    <string name="set_hud_reverse_cam_title">عرض الكاميرا الخلفية على HUD عند الرجوع (R)</string>
+    <string name="set_hud_reverse_cam_summary">يعرض الكاميرا الخلفية بشكل عريض ومتوسط مع الحفاظ على نسبة العرض إلى الارتفاع 1:1 على AR-HUD أثناء الرجوع للخلف</string>
     <string name="hud_mirror_canvas_editor_hint">اسحب للتحريك أو اسحب أي حافة/زاوية لضبط العرض والارتفاع بحرية أو استخدم إصبعين للتكبير</string>
     <string name="hud_mirror_canvas_full">ملء الشاشة</string>
+    <string name="hud_mirror_canvas_saved">القص المحفوظ</string>
     <string name="hud_mirror_notif_title">عكس الشاشة على AR-HUD نشط</string>
     <string name="hud_mirror_notif_text">جارٍ عكس الشاشة المركزية على AR-HUD (تجريبي)</string>
     <string name="msg_hud_mirror_on">تم تشغيل عكس الشاشة على HUD</string>
