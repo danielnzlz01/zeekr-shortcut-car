@@ -1825,13 +1825,50 @@ public final class CarMoves {
 
     /**
      * Switches a seat's ventilation to Zeekr native Auto mode via ECARX {@code IHvac} reflection.
-     * Dynamically discovers matching {@code *AUTO*VENT*} functions and enum values on {@code IHvac}
-     * and logs a one-time BlackBox snapshot of all {@code IHvac} seat/vent constants + live DRIVER readbacks.
+     * Verified on Zeekr 7X via live {@code IHvac} probe: {@code HVAC_FUNC_SEAT_VENTILATION}
+     * ({@code 0x10050100}) accepts {@code SEAT_VENTILATION_LEVEL_AUTO} ({@code 0x1005010F} =
+     * {@code funcId + 0x0F}), whereas {@code HVAC_FUNC_AUTO_SEAT_VENTILATION} ({@code 0x10050300})
+     * reports {@code 0xFF} (unsupported) and must only be used as a last-resort fallback.
      */
     static boolean setSeatVentAuto(Car c, int zone) {
         java.util.Map<String, Integer> discovered = discoverHvacSeatVentConstants();
 
-        // 1. Try known + dynamically discovered HVAC_FUNC_*AUTO*VENT* switch/function IDs.
+        // 1. Primary Zeekr 7X path: write SEAT_VENTILATION_LEVEL_AUTO (0x1005010F / ventId + 0x0F)
+        // directly to HVAC_FUNC_SEAT_VENTILATION (0x10050100).
+        Integer ventId = c.function("HVAC_FUNC_SEAT_VENTILATION", "IHvac");
+        if (ventId != null) {
+            java.util.LinkedHashMap<String, Integer> valCandidates = new java.util.LinkedHashMap<>();
+            String[] knownVals = {
+                    "SEAT_VENTILATION_LEVEL_AUTO",
+                    "SEAT_VENTILATION_AUTO",
+                    "HVAC_SEAT_VENTILATION_AUTO"
+            };
+            for (String name : knownVals) {
+                Integer v = c.function(name, "IHvac");
+                if (v != null) {
+                    valCandidates.put(name, v);
+                }
+            }
+            for (java.util.Map.Entry<String, Integer> e : discovered.entrySet()) {
+                if (isAutoSeatVentValueName(e.getKey())) {
+                    valCandidates.putIfAbsent(e.getKey(), e.getValue());
+                }
+            }
+            // Fallback to the verified Zeekr/ECARX offset (ventId + 0x0F = 0x1005010F) if reflection missed the field.
+            valCandidates.putIfAbsent("SEAT_VENTILATION_LEVEL_AUTO_OFFSET", ventId + 0x0F);
+
+            for (java.util.Map.Entry<String, Integer> e : valCandidates.entrySet()) {
+                int val = e.getValue();
+                boolean ok = c.write(ventId, zone, val);
+                c.note("seatVentAuto(lvl " + e.getKey() + "=" + hex(val) + ")=" + ok);
+                if (ok) {
+                    logSeatVentProbeOnce(c, zone, discovered);
+                    return true;
+                }
+            }
+        }
+
+        // 2. Last-resort fallback for other ECARX firmwares exposing a dedicated boolean auto function.
         java.util.LinkedHashMap<String, Integer> fnCandidates = new java.util.LinkedHashMap<>();
         String[] knownFns = {
                 "HVAC_FUNC_AUTO_SEAT_VENTILATION",
@@ -1852,42 +1889,15 @@ public final class CarMoves {
         }
         for (java.util.Map.Entry<String, Integer> e : fnCandidates.entrySet()) {
             int fnId = e.getValue();
+            Integer cur = c.read(fnId, zone);
+            if (cur != null && cur == 0xFF) {
+                continue;
+            }
             boolean ok = c.write(fnId, zone, 1) || c.write(fnId, c.all(), 1);
             c.note("seatVentAuto(" + e.getKey() + "=" + hex(fnId) + ")=" + ok);
             if (ok) {
                 logSeatVentProbeOnce(c, zone, discovered);
                 return true;
-            }
-        }
-
-        // 2. Try known + dynamically discovered enum values on HVAC_FUNC_SEAT_VENTILATION.
-        Integer ventId = c.function("HVAC_FUNC_SEAT_VENTILATION", "IHvac");
-        if (ventId != null) {
-            java.util.LinkedHashMap<String, Integer> valCandidates = new java.util.LinkedHashMap<>();
-            String[] knownVals = {
-                    "SEAT_VENTILATION_LEVEL_AUTO",
-                    "SEAT_VENTILATION_AUTO",
-                    "HVAC_SEAT_VENTILATION_AUTO"
-            };
-            for (String name : knownVals) {
-                Integer v = c.function(name, "IHvac");
-                if (v != null) {
-                    valCandidates.put(name, v);
-                }
-            }
-            for (java.util.Map.Entry<String, Integer> e : discovered.entrySet()) {
-                if (isAutoSeatVentValueName(e.getKey())) {
-                    valCandidates.putIfAbsent(e.getKey(), e.getValue());
-                }
-            }
-            for (java.util.Map.Entry<String, Integer> e : valCandidates.entrySet()) {
-                int val = e.getValue();
-                boolean ok = c.write(ventId, zone, val);
-                c.note("seatVentAuto(lvl " + e.getKey() + "=" + hex(val) + ")=" + ok);
-                if (ok) {
-                    logSeatVentProbeOnce(c, zone, discovered);
-                    return true;
-                }
             }
         }
 
@@ -2154,8 +2164,8 @@ public final class CarMoves {
     private static boolean setLevelIfOff(Car c, int funcId, int zone, int level) {
         int clamped = Math.max(1, Math.min(3, level));
         Integer cur = c.read(funcId, zone);
-        if (cur != null && cur != 0 && cur >= funcId + 1 && cur <= funcId + 3) {
-            c.note("already level " + (cur - funcId));
+        if (cur != null && cur != 0 && ((cur >= funcId + 1 && cur <= funcId + 3) || cur == funcId + 0x0F)) {
+            c.note(cur == funcId + 0x0F ? "already auto" : ("already level " + (cur - funcId)));
             return true;
         }
         Result res = c.set(funcId, zone, funcId + clamped);

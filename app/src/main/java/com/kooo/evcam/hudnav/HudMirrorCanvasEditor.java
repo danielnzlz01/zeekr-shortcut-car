@@ -116,7 +116,8 @@ public final class HudMirrorCanvasEditor {
 
     private HudMirrorCanvasEditor(Context context, Listener listener) {
         this.appCtx = context.getApplicationContext();
-        this.themedCtx = new ContextThemeWrapper(this.appCtx, R.style.Theme_Cam);
+        this.themedCtx = new ContextThemeWrapper(
+                com.kooo.evcam.settings.Languages.localized(this.appCtx), R.style.Theme_Cam);
         this.listener = listener;
         this.windowManager = (WindowManager) this.appCtx.getSystemService(Context.WINDOW_SERVICE);
         this.frameView = new CanvasFrameView(this.themedCtx);
@@ -170,9 +171,10 @@ public final class HudMirrorCanvasEditor {
 
     private void save() {
         int[] c = frameView.currentCanvasPct();
-        HudNavConfig updated = HudNavConfig.load(appCtx).withMirrorCanvas(c[0], c[1], c[2], c[3]);
+        HudNavConfig updated = HudNavConfig.load(appCtx)
+                .withMirrorCanvasAndFullSize(c[0], c[1], c[2], c[3]);
         HudNavServer.applyExternalConfig(appCtx, updated);
-        BlackBox.note("HUD 投屏区域已保存: X=" + c[0] + "% Y=" + c[1] + "% " + c[2] + "×" + c[3] + "%");
+        BlackBox.note("HUD 投屏区域已保存: X=" + c[0] + "% Y=" + c[1] + "% " + c[2] + "×" + c[3] + "% (HUD=100%)");
         dismiss(false);
         if (listener != null) {
             listener.onSaved();
@@ -218,31 +220,21 @@ public final class HudMirrorCanvasEditor {
         layout.addView(frameView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout bottom = new LinearLayout(themedCtx);
-        bottom.setOrientation(LinearLayout.VERTICAL);
-        bottom.setGravity(Gravity.CENTER_HORIZONTAL);
-        FrameLayout.LayoutParams bottomParams = new FrameLayout.LayoutParams(
+        // Anchor buttons + hint near the top center so the Zeekr persistent bottom HVAC dock
+        // never covers the Full screen / Cancel / Save controls.
+        LinearLayout topControls = new LinearLayout(themedCtx);
+        topControls.setOrientation(LinearLayout.VERTICAL);
+        topControls.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        bottomParams.bottomMargin = dp(MARGIN_DP);
-        layout.addView(bottom, bottomParams);
-
-        TextView hint = new TextView(themedCtx);
-        hint.setTextAppearance(R.style.TextAppearance_Cam_Caption);
-        hint.setTextColor(ContextCompat.getColor(themedCtx, R.color.status_overlay_text));
-        hint.setText(R.string.hud_mirror_canvas_editor_hint);
-        hint.setGravity(Gravity.CENTER);
-        hint.setPadding(dp(20), dp(10), dp(20), dp(10));
-        hint.setBackground(pill(LABEL_BG));
-        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hintParams.bottomMargin = dp(14);
-        bottom.addView(hint, hintParams);
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        topParams.topMargin = dp(48f);
+        layout.addView(topControls, topParams);
 
         LinearLayout bar = new LinearLayout(themedCtx);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER);
-        bottom.addView(bar, new LinearLayout.LayoutParams(
+        topControls.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         MaterialButton fullBtn = new MaterialButton(themedCtx);
@@ -262,6 +254,18 @@ public final class HudMirrorCanvasEditor {
         saveBtn.setOnClickListener(v -> save());
         bar.addView(saveBtn, buttonParams());
         CamDialogs.paintButton(saveBtn, true);
+
+        TextView hint = new TextView(themedCtx);
+        hint.setTextAppearance(R.style.TextAppearance_Cam_Caption);
+        hint.setTextColor(ContextCompat.getColor(themedCtx, R.color.status_overlay_text));
+        hint.setText(R.string.hud_mirror_canvas_editor_hint);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(dp(20), dp(10), dp(20), dp(10));
+        hint.setBackground(pill(LABEL_BG));
+        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintParams.topMargin = dp(10);
+        topControls.addView(hint, hintParams);
 
         return layout;
     }

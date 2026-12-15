@@ -1730,7 +1730,7 @@ public class CarMovesTest {
         assertEquals(21.5f, fake.floats.get(TEMP + "@" + DRIVER), 0.01f);
         assertEquals(21.5f, fake.floats.get(TEMP + "@" + PASSENGER), 0.01f);
         assertEquals(CIRCULATION + CarMoves.CIRCULATION_INNER, (int) fake.get(CIRCULATION, ALL));
-        assertEquals(1, (int) fake.get(AUTO_SEAT_VENT, DRIVER));
+        assertEquals(VENT + 0x0F, (int) fake.get(VENT, DRIVER));
     }
 
     @Test
@@ -1748,18 +1748,20 @@ public class CarMovesTest {
         assertEquals(0, (int) fake.get(AUTO, ROW_1));
         assertEquals(22.0f, fake.floats.get(TEMP + "@" + DRIVER), 0.01f);
         assertEquals(CIRCULATION + CarMoves.CIRCULATION_OUTER, (int) fake.get(CIRCULATION, ALL));
-        assertEquals(1, (int) fake.get(AUTO_SEAT_VENT, DRIVER));
+        assertEquals(VENT + 0x0F, (int) fake.get(VENT, DRIVER));
     }
 
     @Test
     public void smartComfortSeatsUsesNativeAutoForAutoVent() {
         FakeCar fake = new FakeCar();
+        // Simulate real Zeekr 7X where HVAC_FUNC_AUTO_SEAT_VENTILATION reads 0xFF (unsupported)
+        fake.set(AUTO_SEAT_VENT, DRIVER, 0xFF);
         CarMoves.Result res = run(fake, CarMoves.smartComfortSeats(
                 CarMoves.SEAT_VENT_AUTO, CarMoves.SEAT_VENT_AUTO, 0, 0, 0, 0, 0));
         assertEquals(CarMoves.Result.DONE, res);
-        assertEquals(1, (int) fake.get(AUTO_SEAT_VENT, DRIVER));
-        assertEquals(1, (int) fake.get(AUTO_SEAT_VENT, PASSENGER));
-        assertNull(fake.get(VENT, DRIVER));
+        assertEquals(VENT + 0x0F, (int) fake.get(VENT, DRIVER));
+        assertEquals(VENT + 0x0F, (int) fake.get(VENT, PASSENGER));
+        assertEquals(0xFF, (int) fake.get(AUTO_SEAT_VENT, DRIVER));
     }
 
     @Test

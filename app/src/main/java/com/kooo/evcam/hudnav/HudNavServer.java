@@ -121,7 +121,7 @@ public final class HudNavServer implements ScreenState.Listener {
                 + "% canvas=" + merged.mirrorCanvasWidthPct + "x" + merged.mirrorCanvasHeightPct + "%");
     }
 
-    /** Live-previews a dragged Display 0 capture canvas on Display 3 without saving yet. */
+    /** Live-previews a dragged Display 0 capture canvas on Display 3 (enforcing 100% HUD display size) without saving yet. */
     public static void previewMirrorCanvas(Context ctx, int xPct, int yPct, int widthPct, int heightPct) {
         if (ctx == null) return;
         HudNavServer srv = instance;
@@ -129,7 +129,7 @@ public final class HudNavServer implements ScreenState.Listener {
         HudNavWindow mw = srv.mirrorWindow;
         if (mw != null) {
             HudNavConfig cur = HudNavConfig.load(ctx);
-            mw.updateConfig(cur.withMirrorCanvas(xPct, yPct, widthPct, heightPct));
+            mw.updateConfig(cur.withMirrorCanvasAndFullSize(xPct, yPct, widthPct, heightPct));
         }
     }
 

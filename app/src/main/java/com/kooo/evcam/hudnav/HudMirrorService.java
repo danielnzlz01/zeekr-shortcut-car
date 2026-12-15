@@ -142,10 +142,11 @@ public class HudMirrorService extends Service {
             return START_NOT_STICKY;
         }
 
+        Context loc = com.kooo.evcam.settings.Languages.localized(this);
         Notification notification = new NotificationCompat.Builder(this, CameraForegroundService.channel(this))
                 .setSmallIcon(R.drawable.ic_stat_app)
-                .setContentTitle(getString(R.string.hud_mirror_notif_title))
-                .setContentText(getString(R.string.hud_mirror_notif_text))
+                .setContentTitle(loc.getString(R.string.hud_mirror_notif_title))
+                .setContentText(loc.getString(R.string.hud_mirror_notif_text))
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setSilent(true)
@@ -166,7 +167,7 @@ public class HudMirrorService extends Service {
         Display hudDisplay = HudScreen.find(this);
         if (hudDisplay == null) {
             BlackBox.note("HUD 投屏（试验性）：未找到 Display 3");
-            Toast.makeText(getApplicationContext(), R.string.msg_hud_mirror_no_display, Toast.LENGTH_SHORT).show();
+            Toast.makeText(loc, R.string.msg_hud_mirror_no_display, Toast.LENGTH_SHORT).show();
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -211,7 +212,7 @@ public class HudMirrorService extends Service {
         BlackBox.note("HUD 投屏（试验性）：已开启 Display 0 (" + mirrorWidth + "×" + mirrorHeight
                 + ") -> Display " + hudDisplay.getDisplayId());
         HudMirror.notifyState(true);
-        Toast.makeText(getApplicationContext(), R.string.msg_hud_mirror_on, Toast.LENGTH_SHORT).show();
+        Toast.makeText(loc, R.string.msg_hud_mirror_on, Toast.LENGTH_SHORT).show();
         return START_NOT_STICKY;
     }
 
