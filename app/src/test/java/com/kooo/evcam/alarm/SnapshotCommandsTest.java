@@ -90,7 +90,16 @@ public class SnapshotCommandsTest {
         assertNotNull(shSpec);
         assertEquals(SnapshotCommands.CommandKind.SUNSHADE, shSpec.kind);
         assertEquals("open", shSpec.sunshadeAction);
+        org.junit.Assert.assertFalse(shSpec.sunshadeAuto);
         assertTrue(SnapshotCommands.sunshadeReplyTags(shSpec, true).contains("act_open,ok"));
+
+        String sunshadeAutoCmd = "{\"event\":\"message\",\"time\":1733000100,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"sunshade\\\",\\\"reqId\\\":\\\"sh_auto\\\","
+                + "\\\"action\\\":\\\"close\\\",\\\"auto\\\":true,\\\"ts\\\":1733000090}\"}";
+        SnapshotCommands.CommandSpec shAutoSpec = SnapshotCommands.CommandSpec.parseNdjsonLine(sunshadeAutoCmd, now);
+        assertNotNull(shAutoSpec);
+        assertEquals("close", shAutoSpec.sunshadeAction);
+        assertTrue(shAutoSpec.sunshadeAuto);
 
         String sunshadeBad = "{\"event\":\"message\",\"time\":1733000100,"
                 + "\"message\":\"{\\\"cmd\\\":\\\"sunshade\\\",\\\"reqId\\\":\\\"sh_2\\\",\\\"action\\\":\\\"tilt\\\"}\"}";

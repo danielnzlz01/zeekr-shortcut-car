@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.40-alpha] - 2026-12-15
+
+- Auto Sunshade Manual Override Guard & Dynamic Rain/Wiper Auto-Open (`AutoSunshade` / `CarMoves` / `SnapshotCommands`): detects manual driver sunroof shade adjustments (`SUNROOF_SHADE` delta `>= 3` outside a 15s post-automation grace window) and pauses mid-drive automatic sunshade commands (`"auto": true`) with a `skipped_manual` reply until the drive ends (explicit manual commands clear the override); dynamically reflects ECARX `ISensor`/`IVehicle`/`IBcm`/`IWiper` `*WIPER*`/`*RAIN*` constants, appends live wiper/rain readbacks to `hvac_probe`, and automatically opens the sunshade offline during daytime drives after 25s of continuous active wiping/rain (when cabin `< 30°C`).
+- Distance-Weighted Drive Mode Splits & Time-Weighted AC Duty Cycle (`TripChargeRecorder`): computes dominant `driveMode`, `sportPct`, and new `standardPct` weighted by actual distance driven (`stepDistKm`, falling back to ticks below `0.1 km`) so traffic-light idle time no longer skews mode attribution; weights `hvacOnPct` by elapsed seconds (`dtSec`) and polls HVAC immediately at trip start (`t = 0s`).
+
 ## [4.25.5.39-alpha] - 2026-12-15
 
 - Auto-Start HUD Screen Mirror on Bluetooth Connect (`HudMirror` / `HudMirrorConsentActivity` / `CarBtWakeReceiver` / `CarBtBridgeServer` / `AppConfig`): added optional **Auto-start HUD mirror on Bluetooth connect** toggle (`pref_hud_mirror_auto_bt`) that automatically opens Android's 1-tap `MediaProjection` consent dialog on phone Bluetooth connect (with 30s cooldown, duplicate-launch guard, 20s screen-wake deferral if cabin screen is still dark, and automatic skip while OpenZeekr AA TCP projection is active).

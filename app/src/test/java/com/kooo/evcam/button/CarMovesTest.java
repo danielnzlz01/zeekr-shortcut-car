@@ -1807,4 +1807,35 @@ public class CarMovesTest {
         assertTrue(CarMoves.isAutoSeatVentValueName("SEAT_VENTILATION_LEVEL_AUTO"));
         assertFalse(CarMoves.isAutoSeatVentValueName("HVAC_FUNC_AUTO_SEAT_VENTILATION"));
     }
+
+    @Test
+    public void rainWiperCandidateFilterAndActiveDecoderDistinguishRuntimeSensorsFromSettings() {
+        // Runtime sensors & state/gear/speed functions -> accepted
+        assertTrue(CarMoves.isWiperOrRainRuntimeCandidate("ISensor.SENSOR_TYPE_RAIN"));
+        assertTrue(CarMoves.isWiperOrRainRuntimeCandidate("ISensor.SENSOR_TYPE_WIPER_STATE"));
+        assertTrue(CarMoves.isWiperOrRainRuntimeCandidate("IBcm.BCM_FUNC_FRONT_WIPER_STATE"));
+        assertTrue(CarMoves.isWiperOrRainRuntimeCandidate("IWiper.WIPER_FUNC_FRONT_SPEED"));
+        assertTrue(CarMoves.isWiperOrRainRuntimeCandidate("IVehicle.SETTING_FUNC_RAIN_LEVEL"));
+
+        // Static preferences, rear wiper, service mode, washer, rain-close -> excluded
+        assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IBcm.BCM_FUNC_AUTO_WIPER_SENSITIVITY"));
+        assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IBcm.BCM_FUNC_WIPER_SERVICE_MODE"));
+        assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IBcm.BCM_FUNC_REAR_WIPER_STATE"));
+        assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IBcm.BCM_FUNC_FRONT_WASHER_SWITCH"));
+        assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IVehicle.SETTING_FUNC_RAIN_CLOSE_WINDOW"));
+        assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IBcm.BCM_FUNC_AUTO_WIPER"));
+
+        // Active reading decoder
+        int funcId = 0x21050100;
+        assertFalse(CarMoves.isWiperOrRainReadingActive(funcId, 0, null));
+        assertFalse(CarMoves.isWiperOrRainReadingActive(funcId, 0xFF, null));
+        assertFalse(CarMoves.isWiperOrRainReadingActive(funcId, -1, null));
+        assertFalse(CarMoves.isWiperOrRainReadingActive(funcId, funcId, null));
+        assertTrue(CarMoves.isWiperOrRainReadingActive(funcId, funcId + 1, null));
+        assertTrue(CarMoves.isWiperOrRainReadingActive(funcId, 2, null));
+        assertFalse(CarMoves.isWiperOrRainReadingActive(funcId, 99, null));
+        assertTrue(CarMoves.isWiperOrRainReadingActive(funcId, null, 2.0f));
+        assertFalse(CarMoves.isWiperOrRainReadingActive(funcId, null, 0.0f));
+        assertFalse(CarMoves.isWiperOrRainReadingActive(funcId, null, Float.NaN));
+    }
 }

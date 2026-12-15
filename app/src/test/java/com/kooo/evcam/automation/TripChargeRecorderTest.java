@@ -230,8 +230,9 @@ public class TripChargeRecorderTest {
         assertEquals(8.0f, tr.meta.highwayDistKm, 0.1f);
         assertEquals(Integer.valueOf(20), tr.meta.idleSec);
         assertEquals("sport", tr.meta.driveMode);
-        assertEquals(Integer.valueOf(60), tr.meta.sportPct); // 3 of 5 driving ticks in Sport
-        assertEquals(Integer.valueOf(80), tr.meta.hvacOnPct); // 4 of 5 ticks HVAC on
+        assertEquals(Integer.valueOf(100), tr.meta.sportPct); // ~12 km Sport vs ~0.006 km Comfort red-light crawl
+        assertEquals(Integer.valueOf(0), tr.meta.standardPct);
+        assertEquals(Integer.valueOf(73), tr.meta.hvacOnPct); // 80s ON (20+30+30) out of 110s clamped dtSec
         assertEquals(21.0f, tr.meta.avgHvacSetC, 0.05f);
         assertEquals(Integer.valueOf(40), tr.meta.nightPct); // 2 of 5 ticks NIGHT
         assertFalse(tr.meta.routePts.isEmpty());
@@ -243,9 +244,60 @@ public class TripChargeRecorderTest {
         assertEquals(tr.meta.elevLossM, parsed.meta.elevLossM);
         assertEquals("sport", parsed.meta.driveMode);
         assertEquals(tr.meta.sportPct, parsed.meta.sportPct);
+        assertNull(parsed.meta.standardPct); // 0% omitted from JSON for compactness
         assertEquals(tr.meta.hvacOnPct, parsed.meta.hvacOnPct);
         assertEquals(tr.meta.startSocF, parsed.meta.startSocF, 0.05f);
         assertEquals(tr.meta.endSocF, parsed.meta.endSocF, 0.05f);
         assertEquals(tr.meta.routePts, parsed.meta.routePts);
+    }
+
+    @Test
+    public void distanceWeightedModesAndTimeWeightedHvacSurviveTrafficIdle() {
+        TripChargeRecorder.Engine eng = new TripChargeRecorder.Engine(20L, 1L);
+
+        // Start in Comfort, 10 rapid 2s ticks while stopped at a red light (0 km moved, 20s total, HVAC OFF)
+        eng.step(new TripChargeRecorder.Sample(
+                1000L, "D", 0f, 2000.0f, 70f, 350f, Signal.POWER_FLOW_IDLE, 22f, 25f, false, "",
+                null, null, null, 23f, Signal.DRIVE_MODE_COMFORT, 0f, 10f, 0, false, null, Signal.DAY));
+        for (int i = 1; i <= 10; i++) {
+            eng.step(new TripChargeRecorder.Sample(
+                    1000L + i * 2L, "D", 0f, 2000.0f, 70f, 350f, Signal.POWER_FLOW_IDLE, 22f, 25f, false, "",
+                    null, null, null, 23f, Signal.DRIVE_MODE_COMFORT, 0f, 10f, 0, false, null, Signal.DAY));
+        }
+        // Drive 4 km in Comfort (20s step, HVAC OFF -> 40s OFF total)
+        eng.step(new TripChargeRecorder.Sample(
+                1040L, "D", 48f, 2004.0f, 69f, 345f, Signal.POWER_FLOW_DRIVE, 22f, 25f, false, "",
+                null, null, null, 23f, Signal.DRIVE_MODE_COMFORT, 20f, 0f, 0, false, null, Signal.DAY));
+        // Switch to Sport for 12 km highway (2 x 30s steps = 60s ON)
+        eng.step(new TripChargeRecorder.Sample(
+                1070L, "D", 108f, 2010.0f, 67f, 335f, Signal.POWER_FLOW_DRIVE, 22f, 27f, false, "",
+                null, null, null, 21f, Signal.DRIVE_MODE_SPORT, 40f, 0f, 0, true, 21f, Signal.DAY));
+        eng.step(new TripChargeRecorder.Sample(
+                1100L, "D", 108f, 2016.0f, 65f, 325f, Signal.POWER_FLOW_DRIVE, 22f, 27f, false, "",
+                null, null, null, 21f, Signal.DRIVE_MODE_SPORT, 40f, 0f, 0, true, 21f, Signal.DAY));
+        // Switch to Standard for 4 km (20s step, HVAC ON -> 80s ON total out of 120s)
+        eng.step(new TripChargeRecorder.Sample(
+                1120L, "D", 72f, 2020.0f, 64f, 320f, Signal.POWER_FLOW_DRIVE, 22f, 27f, false, "",
+                null, null, null, 21f, Signal.DRIVE_MODE_STANDARD, 25f, 0f, 0, true, 21f, Signal.DAY));
+
+        TripChargeRecorder.StepOutcome done = eng.onParkOrSleep(1140L);
+        assertNotNull(done.completedTrip);
+        TripChargeRecorder.TripRecord tr = done.completedTrip;
+
+        // Distance breakdown: 4 km Comfort (20%), 12 km Sport (60%), 4 km Standard (20%)
+        // Even though Comfort had 12 ticks vs 2 Sport ticks, Sport dominates by distance!
+        assertEquals("sport", tr.meta.driveMode);
+        assertEquals(Integer.valueOf(60), tr.meta.sportPct);
+        assertEquals(Integer.valueOf(20), tr.meta.standardPct);
+
+        // Time breakdown for HVAC: 40s OFF + 80s ON = 67% ON (tick-weighted would have reported 3/15 = 20%!)
+        assertEquals(Integer.valueOf(67), tr.meta.hvacOnPct);
+
+        // Non-zero standardPct & sportPct round-trip through JSON
+        TripChargeRecorder.TripRecord parsed = TripChargeRecorder.TripRecord.fromJson(tr.toJson());
+        assertNotNull(parsed);
+        assertEquals(Integer.valueOf(60), parsed.meta.sportPct);
+        assertEquals(Integer.valueOf(20), parsed.meta.standardPct);
+        assertEquals(Integer.valueOf(67), parsed.meta.hvacOnPct);
     }
 }
