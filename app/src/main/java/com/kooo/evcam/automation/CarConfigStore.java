@@ -658,10 +658,12 @@ public final class CarConfigStore {
                 .putLong(KEY_CFG_VERSION, nextVer)
                 .putLong(KEY_SYNCED_AT_MS, nowMs);
 
-        // Sunshade toggle, offsets & optional fallback coords (nested "sunshade" or top-level for backwards compat)
+        // Sunshade toggle, elevation cutoffs & optional fallback coords (nested "sunshade" or top-level)
         JsonObject sun = optObj(payload, "sunshade");
         JsonObject sunSrc = sun != null ? sun : payload;
         Boolean sunEnabled = optBool(sunSrc, "enabled");
+        Integer amElev = optIntObj(sunSrc, "amCloseElevDeg");
+        Integer pmElev = optIntObj(sunSrc, "pmOpenElevDeg");
         Integer rise = optIntObj(sunSrc, "riseOffsetMin");
         Integer set = optIntObj(sunSrc, "setOffsetMin");
         Double sunLat = optDoubleObj(sunSrc, "lat");
@@ -670,10 +672,16 @@ public final class CarConfigStore {
         if (skipCovered != null) {
             ed.putBoolean(KEY_SUNSHADE_SKIP_COVERED, skipCovered);
         }
-        if (sunEnabled != null || rise != null || set != null || (sunLat != null && sunLon != null)) {
+        if (sunEnabled != null || amElev != null || pmElev != null
+                || rise != null || set != null || (sunLat != null && sunLon != null)) {
             AutoSunshadeStore sunStore = AutoSunshadeStore.of(context);
             if (sunEnabled != null) {
                 sunStore.setEnabled(sunEnabled);
+            }
+            if (amElev != null || pmElev != null) {
+                int nextAm = amElev != null ? amElev : sunStore.amCloseElevDeg();
+                int nextPm = pmElev != null ? pmElev : sunStore.pmOpenElevDeg();
+                sunStore.setElevationAngles(nextAm, nextPm);
             }
             if (rise != null || set != null) {
                 int nextRise = rise != null ? rise : sunStore.sunriseOffsetMin();

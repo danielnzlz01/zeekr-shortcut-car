@@ -1633,8 +1633,8 @@
     <string name="auto_sunshade_test_close">Test: Close sunshade now</string>
     <string name="auto_sunshade_testing_open">Testing sunshade open…</string>
     <string name="auto_sunshade_testing_close">Testing sunshade close…</string>
-    <string name="auto_sunshade_sunrise_offset_title">Sunrise offset</string>
-    <string name="auto_sunshade_sunset_offset_title">Sunset offset</string>
+    <string name="auto_sunshade_sunrise_offset_title">Morning close sun angle</string>
+    <string name="auto_sunshade_sunset_offset_title">Afternoon open sun angle</string>
     <string name="auto_sunshade_location_auto_fmt">%1$s (auto GPS · tap to refresh)</string>
     <string name="auto_sunshade_location_refreshed">Coordinates refreshed from car GPS</string>
     <string name="oz_sync_group">OpenZeekr Synced Settings (Read-Only)</string>

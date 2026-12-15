@@ -1671,8 +1671,8 @@
     <string name="auto_sunshade_test_close">اختبار: إغلاق الستارة الشمسية الآن</string>
     <string name="auto_sunshade_testing_open">جارٍ اختبار فتح الستارة…</string>
     <string name="auto_sunshade_testing_close">جارٍ اختبار إغلاق الستارة…</string>
-    <string name="auto_sunshade_sunrise_offset_title">إزاحة الشروق</string>
-    <string name="auto_sunshade_sunset_offset_title">إزاحة الغروب</string>
+    <string name="auto_sunshade_sunrise_offset_title">زاوية الشمس للإغلاق صباحًا</string>
+    <string name="auto_sunshade_sunset_offset_title">زاوية الشمس للفتح مساءً</string>
     <string name="auto_sunshade_location_auto_fmt">%1$s (تحديث GPS تلقائي · انقر للتحديث)</string>
     <string name="auto_sunshade_location_refreshed">تم تحديث الإحداثيات من GPS السيارة</string>
     <string name="oz_sync_group">إعدادات OpenZeekr المتزامنة (للقراءة فقط)</string>

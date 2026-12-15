@@ -23,6 +23,8 @@ public final class AutoSunshadeStore {
     private static final String K_LON = "lon";
     private static final String K_SUNRISE_OFFSET = "sunrise_offset_min";
     private static final String K_SUNSET_OFFSET = "sunset_offset_min";
+    private static final String K_AM_CLOSE_ELEV_DEG = "am_close_elev_deg";
+    private static final String K_PM_OPEN_ELEV_DEG = "pm_open_elev_deg";
     private static final String K_LAST_OPENED_NIGHT = "last_opened_night";
     private static final String K_LAST_CLOSED_DAY = "last_closed_day";
     private static final String K_LAST_PARKED_SKIPPED_DAY = "last_parked_skipped_day";
@@ -96,6 +98,23 @@ public final class AutoSunshadeStore {
         prefs.edit()
                 .putInt(K_SUNRISE_OFFSET, Math.max(-120, Math.min(120, sunriseMin)))
                 .putInt(K_SUNSET_OFFSET, Math.max(-120, Math.min(120, sunsetMin)))
+                .apply();
+    }
+
+    public int amCloseElevDeg() {
+        return Math.max(SolarTimes.MIN_ELEV_DEG, Math.min(SolarTimes.MAX_ELEV_DEG,
+                prefs.getInt(K_AM_CLOSE_ELEV_DEG, SolarTimes.DEFAULT_AM_CLOSE_ELEV_DEG)));
+    }
+
+    public int pmOpenElevDeg() {
+        return Math.max(SolarTimes.MIN_ELEV_DEG, Math.min(SolarTimes.MAX_ELEV_DEG,
+                prefs.getInt(K_PM_OPEN_ELEV_DEG, SolarTimes.DEFAULT_PM_OPEN_ELEV_DEG)));
+    }
+
+    public void setElevationAngles(int amDeg, int pmDeg) {
+        prefs.edit()
+                .putInt(K_AM_CLOSE_ELEV_DEG, Math.max(SolarTimes.MIN_ELEV_DEG, Math.min(SolarTimes.MAX_ELEV_DEG, amDeg)))
+                .putInt(K_PM_OPEN_ELEV_DEG, Math.max(SolarTimes.MIN_ELEV_DEG, Math.min(SolarTimes.MAX_ELEV_DEG, pmDeg)))
                 .apply();
     }
 
