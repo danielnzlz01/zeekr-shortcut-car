@@ -91,4 +91,23 @@ public class HudPictureTest {
         assertEquals(117.5f, HudPicture.fadePx(80, 456, 235), 1e-3f);
         assertEquals(0f, HudPicture.fadePx(10, 0, 235), 0f);
     }
+
+    /** 倒车 HUD 后视居中宽幅：至少 75% 高度、至少 16:9 宽高比、水平精确居中且不超出 HUD。 */
+    @Test
+    public void placeCenterCentersWideRearCameraWithinHudBounds() {
+        HudPicture.Rect r = HudPicture.placeCenter(1440, 480, AppConfig.HUD_DEFAULT_HEIGHT,
+                AppConfig.HUD_DEFAULT_SHAPE, AppConfig.HUD_DEFAULT_VERTICAL);
+        assertEquals("min 75% of 480px", 360, r.height);
+        assertTrue("wide >= 16:9", r.width >= Math.round(360 * 1.78f));
+        assertEquals("horizontally centered", (1440 - r.width) / 2, r.left);
+        assertTrue(r.top >= 0 && r.top + r.height <= 480);
+        assertTrue(r.left >= 0 && r.left + r.width <= 1440);
+
+        // User-selected larger height (90%) and wider shape (220%) expands further while staying centered inside 1440x480
+        HudPicture.Rect larger = HudPicture.placeCenter(1440, 480, 90, 220, 50);
+        assertEquals(432, larger.height);
+        assertEquals(950, larger.width);
+        assertEquals((1440 - 950) / 2, larger.left);
+        assertEquals((480 - 432) / 2, larger.top);
+    }
 }

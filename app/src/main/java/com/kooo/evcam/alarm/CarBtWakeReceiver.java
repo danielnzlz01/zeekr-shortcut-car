@@ -31,16 +31,20 @@ public final class CarBtWakeReceiver extends BroadcastReceiver {
             return;
         }
         Context app = context.getApplicationContext();
+        String action = intent.getAction();
         boolean exited = UserExit.isExited(app);
+        if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(action) && !exited) {
+            try {
+                ScreenState.refresh();
+            } catch (RuntimeException ignored) {
+            }
+            com.kooo.evcam.hudnav.HudMirror.onBluetoothConnected(app);
+        }
         boolean ready = AlertStore.of(app).ready();
-        if (!shouldWakeOnBluetoothConnect(intent.getAction(), exited, ready)) {
+        if (!shouldWakeOnBluetoothConnect(action, exited, ready)) {
             return;
         }
         BlackBox.note("远程抓拍：蓝牙连接唤醒，检查指令通道");
-        try {
-            ScreenState.refresh();
-        } catch (RuntimeException ignored) {
-        }
         SnapshotCommands.wakeFromBluetooth(app);
         try {
             Telemetry.get().reconcileNow(false, () -> SnapshotCommands.wakeFromBluetooth(app));

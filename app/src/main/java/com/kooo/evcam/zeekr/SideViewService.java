@@ -96,9 +96,10 @@ public class SideViewService extends Service {
     private static volatile SideViewService instance;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    /** 判定：中控屏一份（两块画布共用）、HUD 一份（不看最低车速）。 */
+    /** 判定：中控屏一份（两块画布共用）、HUD 一份（不看最低车速），另加一份倒车 HUD 后视判定。 */
     private final SideViewTrigger centerTrigger = new SideViewTrigger();
     private final SideViewTrigger hudTrigger = new SideViewTrigger();
+    private final ReverseHudTrigger reverseHudTrigger = new ReverseHudTrigger();
     /** 中控屏第一块（左侧，只剩它时显示优先的那一侧）、第二块（右侧）、HUD。 */
     private final Output center = new Output(ChannelRules.Kind.SIDE);
     private final Output centerSecond = new Output(ChannelRules.Kind.SIDE_SECOND);
@@ -168,6 +169,7 @@ public class SideViewService extends Service {
                 if (svc.hud.window instanceof SideViewHudWindow) {
                     ((SideViewHudWindow) svc.hud.window).applyConfig();
                 }
+                svc.syncLamps();
                 svc.evaluate();
             });
         }
@@ -195,6 +197,7 @@ public class SideViewService extends Service {
         }
         return "side view: listening=" + svc.listening
                 + " mode=" + svc.appConfig.getSideViewMode()
+                + " reverseHud=" + svc.appConfig.isHudReverseCamEnabled()
                 + " lamps=" + (svc.lampsHeld ? Telemetry.get().lamps() : "off")
                 + " claimed=" + CameraKeeper.get(svc).needs(CameraKeeper.Use.SIDE_VIEW)
                 + " center{" + svc.center.describe() + "} second{" + svc.centerSecond.describe()
@@ -228,7 +231,7 @@ public class SideViewService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (!appConfig.isSideViewEnabled()) {
+        if (!appConfig.isSideViewEnabled() && !appConfig.isHudReverseCamEnabled()) {
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -256,7 +259,8 @@ public class SideViewService extends Service {
         Telemetry.get().acquire(this, TELEMETRY_USER);
         Telemetry.get().addListener(readingsListener);
         syncLamps();
-        AppLog.i(TAG, "盲区画面：开始听转向灯、挡位和后视镜上的灯（情境 " + appConfig.getSideViewMode() + "）");
+        AppLog.i(TAG, "盲区画面：开始听转向灯、挡位和后视镜上的灯（情境 " + appConfig.getSideViewMode()
+                + "，倒车 HUD " + appConfig.isHudReverseCamEnabled() + "）");
         evaluate();
     }
 
@@ -271,6 +275,7 @@ public class SideViewService extends Service {
         syncLamps();
         centerTrigger.reset();
         hudTrigger.reset();
+        reverseHudTrigger.reset();
         center.stop();
         centerSecond.stop();
         hud.stop();
@@ -279,9 +284,9 @@ public class SideViewService extends Service {
         AppLog.i(TAG, "盲区画面：停止监听");
     }
 
-    /** 后视镜上的灯读不读：听着（亮屏）就读（三档都用得到：往有车的一侧打转向灯、开门预警，项目所有者 2026-11-09），不然放开。 */
+    /** 后视镜上的灯读不读：听着（亮屏）且开了盲区画面就读，不然放开。 */
     private void syncLamps() {
-        boolean want = listening && !destroyed;
+        boolean want = listening && !destroyed && appConfig.isSideViewEnabled();
         if (want == lampsHeld) {
             return;
         }
@@ -296,10 +301,11 @@ public class SideViewService extends Service {
     }
 
     /**
-     * 主线程上：照最新的读数判一次（{@link SideViewTrigger}），两个出口各自挂、显示、收起、移走窗口。
+     * 主线程上：照最新的读数判一次（{@link SideViewTrigger} 与 {@link ReverseHudTrigger}），两个出口各自挂、显示、收起、移走窗口。
      *
      * <p>用哪几个出口：显示位置含中控屏的用中控屏；含 HUD、而且找得到 HUD 的用 HUD；只选 HUD 时，找不到 HUD、
-     * 或者这一段 HUD 用不了（{@link Output#refused}），退回中控屏。</p>
+     * 或者这一段 HUD 用不了（{@link Output#refused}），退回中控屏。倒车挡位时若开启了 HUD 倒车后视，优先在 Display 3
+     * 居中宽幅显示后视镜头。</p>
      */
     private void evaluate() {
         handler.removeCallbacks(evaluateRunnable);
@@ -312,37 +318,60 @@ public class SideViewService extends Service {
         boolean dark = ScreenState.dark();
         night = Integer.valueOf(Signal.NIGHT).equals(r.code(Signal.DAY_NIGHT));
 
+        boolean sideViewOn = appConfig.isSideViewEnabled();
+        boolean reverseHudOn = appConfig.isHudReverseCamEnabled();
         String target = appConfig.getSideViewTarget();
         boolean onCluster = AppConfig.sideViewOnCluster(target);
-        hud.useScreen(onCluster);
-        Display second = onCluster ? clusterDisplay(now) : AppConfig.sideViewOnHud(target) ? hudDisplay(now) : null;
-        boolean useHud = second != null;
-        boolean useCenter = AppConfig.sideViewOnCenter(target) || !useHud || hud.refused();
+        Display hudDisp = hudDisplay(now);
+        Display second = onCluster ? clusterDisplay(now) : AppConfig.sideViewOnHud(target) ? hudDisp : null;
+        boolean useHud = sideViewOn && second != null;
+        boolean useCenter = sideViewOn && (AppConfig.sideViewOnCenter(target) || !useHud || hud.refused());
 
         MirrorLamps lamps = Telemetry.get().lamps();
         SideViewDecision.Input in = input(s, r, lamps, appConfig.getSideViewMinSpeed());
         // HUD 不看最低车速：低速也显示（FerixzTanz 的规则）
         SideViewDecision.Input hudIn = input(s, r, lamps, 0);
-        SideViewTrigger.Result centerResult = centerTrigger.update(now, in, dark);
-        SideViewTrigger.Result hudResult = hudTrigger.update(now, hudIn, dark);
+        SideViewTrigger.Result centerResult = sideViewOn ? centerTrigger.update(now, in, dark) : null;
+        SideViewTrigger.Result hudResult = sideViewOn ? hudTrigger.update(now, hudIn, dark) : null;
+        boolean wantReverseHud = reverseHudOn && !dark && hudDisp != null && ReverseHudTrigger.isReverseGear(s.gear);
+        ReverseHudTrigger.Result revResult = reverseHudTrigger.update(now, wantReverseHud, hudIn.fade);
         ChannelRules.Condition surround = surroundCondition();
+
         // 中控屏：两块画布左右各管一侧；第二块这一段让出来了，第一块显示优先的那一侧
         boolean pair = !centerSecond.refused();
         center.evaluate(useCenter ? centerResult : null, in,
-                pair ? new int[]{LaneCycle.LEFT} : new int[]{centerResult.lane}, surround);
+                centerResult == null ? new int[]{LaneCycle.LEFT}
+                        : pair ? new int[]{LaneCycle.LEFT} : new int[]{centerResult.lane}, surround);
         centerSecond.evaluate(useCenter ? centerResult : null, in, new int[]{LaneCycle.RIGHT}, surround);
-        hud.evaluate(useHud ? hudResult : null, hudIn,
-                onCluster ? new int[]{hudResult.lane} : new int[]{LaneCycle.LEFT, LaneCycle.RIGHT}, surround);
+
+        if (revResult.shown) {
+            hud.useScreen(false);
+            hud.evaluateReverse(revResult, surround);
+        } else {
+            if (hud.window != null && hud.window.isShowing(LaneCycle.REAR)) {
+                hud.window.conceal(LaneCycle.REAR);
+                BlackBox.note("倒车 HUD 画面：收起后视");
+            }
+            hud.useScreen(onCluster);
+            hud.evaluate(useHud ? hudResult : null, hudIn,
+                    hudResult == null ? new int[]{LaneCycle.LEFT, LaneCycle.RIGHT}
+                            : onCluster ? new int[]{hudResult.lane} : new int[]{LaneCycle.LEFT, LaneCycle.RIGHT},
+                    surround);
+        }
         if (hud.window instanceof SideViewHudWindow) {
             ((SideViewHudWindow) hud.window).setNight(night);
         }
-        noteRefusal(useCenter && centerResult.shown, useHud && hudResult.shown);
-        noteSurroundUnavailable((useCenter && centerResult.shown && !center.refused())
-                || (useHud && hudResult.shown && !hud.refused()), surround);
+        boolean centerWants = useCenter && centerResult != null && centerResult.shown;
+        boolean hudWants = revResult.shown || (useHud && hudResult != null && hudResult.shown);
+        noteRefusal(centerWants, hudWants);
+        noteSurroundUnavailable((centerWants && !center.refused()) || (hudWants && !hud.refused()), surround);
 
-        long wakeAt = centerResult.wakeAt;
-        if (hudResult.wakeAt > 0 && (wakeAt == 0 || hudResult.wakeAt < wakeAt)) {
+        long wakeAt = centerResult != null ? centerResult.wakeAt : 0L;
+        if (hudResult != null && hudResult.wakeAt > 0 && (wakeAt == 0 || hudResult.wakeAt < wakeAt)) {
             wakeAt = hudResult.wakeAt;
+        }
+        if (revResult.wakeAt > 0 && (wakeAt == 0 || revResult.wakeAt < wakeAt)) {
+            wakeAt = revResult.wakeAt;
         }
         if (wakeAt > 0) {
             handler.postAtTime(evaluateRunnable, wakeAt);
@@ -618,6 +647,58 @@ public class SideViewService extends Service {
             }
         }
 
+        /**
+         * 倒车 HUD 后视模式：在 Display 3 居中宽幅显示后视镜头，收起左右盲区画面，离开倒车挡后按 {@code rev.fadeMs} 平滑淡出。
+         */
+        void evaluateReverse(ReverseHudTrigger.Result rev, ChannelRules.Condition surround) {
+            if (refused()) {
+                return;
+            }
+            SideViewOutputWindow w = window;
+            if (w != null && !w.isAttached()) {
+                BlackBox.noteImportant("倒车 HUD 画面：窗口被系统收掉了，这一段不再挂");
+                refuse();
+                return;
+            }
+            boolean canShow = SideViewDecision.surroundCanShow(surround);
+            noteHeldBack(!canShow && rev.shown, surround);
+            if (w == null) {
+                BlackBox.note(canShow
+                        ? "倒车 HUD 画面：显示后视（窗口没备着，现在挂）"
+                        : "倒车 HUD 画面：环视出不了画面，窗口先备着");
+                open(LaneCycle.REAR, canShow);
+                w = window;
+                if (w == null) {
+                    return;
+                }
+            }
+            for (int lane : new int[]{LaneCycle.LEFT, LaneCycle.RIGHT}) {
+                if (w.isShowing(lane)) {
+                    w.conceal(lane);
+                }
+                w.setAlert(lane, SideViewAlert.NONE);
+                noteEdge(w, lane, null);
+            }
+            if (!canShow) {
+                if (w.isShowing(LaneCycle.REAR)) {
+                    noteIfNoFrame();
+                    w.conceal(LaneCycle.REAR);
+                }
+                return;
+            }
+            if (!w.isShowing(LaneCycle.REAR)) {
+                BlackBox.note("倒车 HUD 画面：显示后视");
+                noteShown();
+                w.show(LaneCycle.REAR);
+            } else if (rev.fadeMs == 0L && w.isFading(LaneCycle.REAR)) {
+                BlackBox.note("倒车 HUD 画面：淡出中重新挂入倒挡，恢复后视");
+                w.show(LaneCycle.REAR);
+            }
+            if (rev.fadeMs > 0L) {
+                w.fadeOut(LaneCycle.REAR, rev.fadeMs);
+            }
+        }
+
         private void apply(SideViewTrigger.Result result, SideViewDecision.Input in, int[] lanes,
                            ChannelRules.Condition surround) {
             SideViewOutputWindow w = window;
@@ -689,8 +770,9 @@ public class SideViewService extends Service {
                 }
             }
             // 不归它管了的、不再显示的那几侧收起（只剩第一块时它换到另一侧，show 已经挪过去了）；环视出不了画面时都收起
-            for (int lane : new int[]{LaneCycle.LEFT, LaneCycle.RIGHT}) {
-                if (w.isShowing(lane) && !(canShow && manages(lanes, lane) && result.side(lane).shown)) {
+            for (int lane : new int[]{LaneCycle.LEFT, LaneCycle.RIGHT, LaneCycle.REAR}) {
+                boolean wantLane = lane != LaneCycle.REAR && canShow && manages(lanes, lane) && result.side(lane).shown;
+                if (w.isShowing(lane) && !wantLane) {
                     noteIfNoFrame();
                     w.conceal(lane);
                     BlackBox.note("盲区画面" + label() + "：收起「" + LaneCycle.labelOf(lane) + "」"

@@ -30,27 +30,32 @@ public class HudNavTest {
         assertFalse(def.enabled);
         assertEquals(HudNavConfig.CROP_SPLIT_LEFT_RAIL, def.cropPreset);
         assertEquals(50, def.posXPct);
-        assertEquals(0, def.posYPct);
+        assertEquals(-23, def.posYPct);
         assertEquals(100, def.widthPct);
-        assertEquals(100, def.heightPct);
+        assertEquals(70, def.heightPct);
         assertEquals(100, def.mapZoomPct);
         assertEquals(72, def.cropFocusYPct);
         assertEquals(50, def.mainPanXPct);
+        assertEquals(100, def.opacityPct);
+        assertEquals(100, def.nightBrightnessPct);
         assertEquals(55, def.blackCrush);
-        assertEquals(130, def.brightnessBoostPct);
-        assertEquals(HudNavConfig.DEFAULT_EDGE_FADE_PCT, def.edgeFadePct);
+        assertEquals(100, def.brightnessBoostDayPct);
+        assertEquals(158, def.brightnessBoostNightPct);
+        assertEquals(100, def.brightnessBoostPct);
+        assertEquals(0, def.edgeFadePct);
         assertEquals(HudNavConfig.DEFAULT_WIDESCREEN_MARGIN_H, def.widescreenMarginH);
         assertFalse(def.autoFadeOnBlindSpot);
         assertFalse(def.showArrivalPill);
         assertFalse(def.showCameraAlerts);
         assertFalse(def.previewPills);
+        assertFalse(def.hasSavedMirrorCanvas());
 
-        // Full HUD (1:1) default places panel cleanly at y = 0..480 on 1440x480 Display 3
+        // Default panel height = 70% of 480 (336px), centered Y = 72 + round(240 * -0.23) = 17
         HudNavConfig.HudRect visRect = def.computeHudRect(1440, 480);
         assertEquals(0, visRect.left);
-        assertEquals(0, visRect.top);
+        assertEquals(17, visRect.top);
         assertEquals(1440, visRect.width);
-        assertEquals(480, visRect.height);
+        assertEquals(336, visRect.height);
 
         HudNavConfig custom = new HudNavConfig(
                 true,
@@ -98,8 +103,11 @@ public class HudNavTest {
 
     @Test
     public void clusterProjectionLocksTrueOneToOneAspectRatioAcrossZoomRange() {
-        // 1. Full HUD (1:1): 1280x720 into 1440x480 at 100% width & 100% zoom -> exact 853x480 (zero stretch!)
-        HudNavConfig visibleHud = HudNavConfig.defaults();
+        // 1. Full HUD (1:1): 1280x720 into 1440x480 at 100% width & 100% height -> exact 853x480 (zero stretch!)
+        HudNavConfig visibleHud = new HudNavConfig(
+                true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
+                HudNavConfig.POS_CENTER, HudNavConfig.SIZE_MEDIUM, HudNavConfig.VERT_MIDDLE,
+                50, 0, 100, 100, 100, 72, 100, 100, 55, 0, false, false, false, false, false);
         HudNavConfig.HudRect visRect = visibleHud.computeHudRect(1440, 480);
         assertEquals(1440, visRect.width);
         assertEquals(480, visRect.height);
@@ -470,10 +478,10 @@ public class HudNavTest {
     @Test
     public void dualDayAndNightBrightnessBoostRoundTripsAndFallsBackFromLegacyJson() {
         HudNavConfig def = HudNavConfig.defaults();
-        assertEquals(130, def.brightnessBoostDayPct);
-        assertEquals(105, def.brightnessBoostNightPct);
-        assertEquals(130, def.effectiveBrightnessBoostPct(false));
-        assertEquals(105, def.effectiveBrightnessBoostPct(true));
+        assertEquals(100, def.brightnessBoostDayPct);
+        assertEquals(158, def.brightnessBoostNightPct);
+        assertEquals(100, def.effectiveBrightnessBoostPct(false));
+        assertEquals(158, def.effectiveBrightnessBoostPct(true));
 
         HudNavConfig custom = new HudNavConfig(
                 true, HudNavConfig.CROP_SPLIT_LEFT_RAIL,
@@ -487,7 +495,7 @@ public class HudNavTest {
         assertEquals(165, parsed.effectiveBrightnessBoostPct(false));
         assertEquals(115, parsed.effectiveBrightnessBoostPct(true));
 
-        // Legacy payload with only brightnessBoostPct populates day boost and keeps default night boost (105%)
+        // Legacy payload with only brightnessBoostPct populates day boost and keeps default night boost (158%)
         HudNavConfig legacy = HudNavConfig.fromJson("{\"enabled\":true,\"brightnessBoostPct\":150}");
         assertEquals(150, legacy.brightnessBoostDayPct);
         assertEquals(HudNavConfig.DEFAULT_BRIGHTNESS_BOOST_NIGHT_PCT, legacy.brightnessBoostNightPct);
@@ -510,13 +518,13 @@ public class HudNavTest {
 
     @Test
     public void mirrorCanvasDefaultsToFullScreenContainAndPreservesCarBoundsOnPhoneSync() {
-        // 1. Default Mirror canvas is 100% x 100% full screen with true 1:1 contain inside 80% HUD height (384px)
+        // 1. Default Mirror canvas is 100% x 100% full screen with true 1:1 contain inside 70% HUD height (336px)
         HudNavConfig def = HudNavConfig.defaults();
         assertEquals(100, def.mirrorCanvasWidthPct);
         assertEquals(100, def.mirrorCanvasHeightPct);
         HudNavConfig.ViewportProjection full = def.computeMirrorViewportProjection(1728, 1080, 1440, 480);
-        assertEquals(Math.round(1728f * (480f / 1080f)), full.drawWidth);
-        assertEquals(480, full.drawHeight);
+        assertEquals(Math.round(1728f * (336f / 1080f)), full.drawWidth);
+        assertEquals(336, full.drawHeight);
         assertEquals(0f, full.sourceCrop.left, 0.001f);
         assertEquals(1f, full.sourceCrop.right, 0.001f);
         assertEquals(0f, full.sourceCrop.top, 0.001f);
@@ -538,7 +546,7 @@ public class HudNavTest {
         assertEquals(360, cropped.drawHeight); // 75% of 480px (non-cropping HUD size)
         assertEquals(0, cropped.drawLeft); // posXPct=0 -> far left
 
-        // 3. On-car drag-and-pinch editor enforces 100% HUD display size on preview/save
+        // 3. Canvas transform maps selected crop corners exactly to (0,0)..(drawWidth,drawHeight)
         HudNavConfig resized = withAaSliders.withMirrorCanvasAndFullSize(52, 85, 25, 20);
         assertEquals(100, resized.heightPct);
         HudNavConfig.ViewportProjection boxProj = resized.computeMirrorViewportProjection(1728, 1080, 1440, 480);
@@ -546,7 +554,6 @@ public class HudNavTest {
         assertEquals(960, boxProj.drawWidth);
         float[] xf = HudNavWindow.computeMirrorCanvasTransform(
                 1440f, 480f, boxProj.drawWidth, boxProj.drawHeight, boxProj.sourceCrop);
-        // Top-left of selected crop maps to (0, 0), bottom-right maps to (drawWidth, drawHeight)
         assertEquals(0f, xf[0] * (boxProj.sourceCrop.left * 1440f + xf[2]), 0.01f);
         assertEquals(0f, xf[1] * (boxProj.sourceCrop.top * 480f + xf[3]), 0.01f);
         assertEquals(boxProj.drawWidth, xf[0] * (boxProj.sourceCrop.right * 1440f + xf[2]), 0.05f);
@@ -563,6 +570,73 @@ public class HudNavTest {
         assertEquals(70, synced.mirrorCanvasHeightPct);
         assertEquals(pcts[0], synced.mirrorCanvasXPct);
         assertEquals(pcts[1], synced.mirrorCanvasYPct);
+    }
+
+    @Test
+    public void savedMirrorCanvasPersistsAcrossFullScreenSwitchesAndRestoresFromPhone() {
+        // 1. Saving a custom Waze split-screen crop preserves user heightPct (70%) and stores savedMirrorCanvas*
+        HudNavConfig saved = HudNavConfig.defaults().withSavedMirrorCanvas(12, 34, 58, 76);
+        assertEquals(70, saved.heightPct);
+        assertTrue(saved.hasSavedMirrorCanvas());
+        assertEquals(12, saved.mirrorCanvasXPct);
+        assertEquals(34, saved.mirrorCanvasYPct);
+        assertEquals(58, saved.mirrorCanvasWidthPct);
+        assertEquals(76, saved.mirrorCanvasHeightPct);
+        assertEquals(58, saved.savedMirrorCanvasWidthPct);
+        assertEquals(76, saved.savedMirrorCanvasHeightPct);
+
+        // 2. Round-trip JSON persists both active and saved custom crop
+        HudNavConfig persisted = HudNavConfig.fromJson(saved.toJson());
+        assertTrue(persisted.hasSavedMirrorCanvas());
+        assertEquals(58, persisted.savedMirrorCanvasWidthPct);
+        assertEquals(76, persisted.savedMirrorCanvasHeightPct);
+
+        // 3. Switching active capture to Full screen (from car or phone) NEVER erases savedMirrorCanvas*
+        HudNavConfig fullFromPhone = HudNavConfig.fromJson(
+                "{\"mirrorCanvasXPct\":50,\"mirrorCanvasYPct\":50,\"mirrorCanvasWidthPct\":100,\"mirrorCanvasHeightPct\":100}",
+                persisted);
+        assertEquals(100, fullFromPhone.mirrorCanvasWidthPct);
+        assertEquals(100, fullFromPhone.mirrorCanvasHeightPct);
+        assertTrue(fullFromPhone.hasSavedMirrorCanvas());
+        assertEquals(12, fullFromPhone.savedMirrorCanvasXPct);
+        assertEquals(58, fullFromPhone.savedMirrorCanvasWidthPct);
+
+        // 4. Phone sending useSavedMirrorCanvas=true restores the saved custom Waze crop in 1 tap
+        HudNavConfig restored = HudNavConfig.fromJson(
+                "{\"useSavedMirrorCanvas\":true,\"heightPct\":70,\"posYPct\":-23}",
+                fullFromPhone);
+        assertEquals(12, restored.mirrorCanvasXPct);
+        assertEquals(34, restored.mirrorCanvasYPct);
+        assertEquals(58, restored.mirrorCanvasWidthPct);
+        assertEquals(76, restored.mirrorCanvasHeightPct);
+        assertEquals(70, restored.heightPct);
+        assertEquals(-23, restored.posYPct);
+
+        // 5. Local helper withActiveSavedMirrorCanvas also restores cleanly
+        HudNavConfig localRestored = fullFromPhone.withActiveSavedMirrorCanvas();
+        assertEquals(12, localRestored.mirrorCanvasXPct);
+        assertEquals(58, localRestored.mirrorCanvasWidthPct);
+    }
+
+    @Test
+    public void hudMirrorBtAutoStartGateRespectsGuardsAndCooldown() {
+        long cd = HudMirror.BT_AUTO_COOLDOWN_MS;
+        // First connect when enabled and idle -> allowed
+        assertTrue(HudMirror.shouldAutoStartOnBt(true, false, false, false, false, 10_000L, 0L, cd));
+        // Disabled -> blocked
+        assertFalse(HudMirror.shouldAutoStartOnBt(false, false, false, false, false, 10_000L, 0L, cd));
+        // User exited -> blocked
+        assertFalse(HudMirror.shouldAutoStartOnBt(true, true, false, false, false, 10_000L, 0L, cd));
+        // Mirror already active -> blocked
+        assertFalse(HudMirror.shouldAutoStartOnBt(true, false, true, false, false, 10_000L, 0L, cd));
+        // Consent dialog already launching -> blocked
+        assertFalse(HudMirror.shouldAutoStartOnBt(true, false, false, true, false, 10_000L, 0L, cd));
+        // OpenZeekr AA TCP active -> blocked
+        assertFalse(HudMirror.shouldAutoStartOnBt(true, false, false, false, true, 10_000L, 0L, cd));
+        // Within 30s cooldown -> blocked
+        assertFalse(HudMirror.shouldAutoStartOnBt(true, false, false, false, false, 25_000L, 10_000L, cd));
+        // At/after 30s cooldown -> allowed again
+        assertTrue(HudMirror.shouldAutoStartOnBt(true, false, false, false, false, 40_000L, 10_000L, cd));
     }
 
     private static float[] applyMatrixRgba(float[] m, float r, float g, float b, float a) {

@@ -120,6 +120,8 @@ public class AppConfig {
     private static final String KEY_HUD_CONTRAST_NIGHT = "side_view_hud_contrast_night";  // 夜间对比度
     private static final String KEY_HUD_NIGHT = "side_view_hud_night";            // 夜间亮度：夜间在透明度上再乘的比例
     private static final String KEY_HUD_FADE = "side_view_hud_fade";              // 边缘渐隐，短边的百分比
+    private static final String KEY_HUD_MIRROR_AUTO_BT = "hud_mirror_auto_bt";    // 蓝牙连接自动启动 HUD 投屏
+    private static final String KEY_HUD_REVERSE_CAM = "side_view_hud_reverse_cam"; // 倒挡 HUD 后视摄像头
     private static final String KEY_REARVIEW_Y = "rearview_y";
 
     // 时间角标配置
@@ -1709,6 +1711,24 @@ public class AppConfig {
 
     public void setHudMirrored(boolean on) {
         prefs.edit().putBoolean(KEY_HUD_MIRROR, on).apply();
+    }
+
+    /** Auto-prompt Experimental HUD Screen Mirror when the paired phone connects over Bluetooth. */
+    public boolean isHudMirrorAutoBt() {
+        return prefs.getBoolean(KEY_HUD_MIRROR_AUTO_BT, false);
+    }
+
+    public void setHudMirrorAutoBt(boolean on) {
+        prefs.edit().putBoolean(KEY_HUD_MIRROR_AUTO_BT, on).apply();
+    }
+
+    /** Project the centered wide rear camera onto Display 3 HUD automatically while in Reverse gear. */
+    public boolean isHudReverseCamEnabled() {
+        return prefs.getBoolean(KEY_HUD_REVERSE_CAM, false);
+    }
+
+    public void setHudReverseCamEnabled(boolean on) {
+        prefs.edit().putBoolean(KEY_HUD_REVERSE_CAM, on).apply();
     }
 
     public int getHudHeight() {

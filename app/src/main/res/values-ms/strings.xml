@@ -128,8 +128,13 @@
     <string name="set_hud_mirror_canvas_summary">Seret bingkai, mana-mana tepi/sudut, atau cubit untuk memilih lebar dan tinggi yang dipancarkan ke HUD (lalai: skrin penuh)</string>
     <string name="set_hud_mirror_canvas_full_value" formatted="false">Skrin penuh (100% × 100%)</string>
     <string name="set_hud_mirror_canvas_value">Lebar %1$d%% · Tinggi %2$d%%</string>
+    <string name="set_hud_mirror_auto_bt_title">Mula automatik cermin HUD apabila Bluetooth bersambung</string>
+    <string name="set_hud_mirror_auto_bt_summary">Membuka gesaan kebenaran rakaman skrin 1-ketik Android secara automatik apabila telefon bersambung melalui Bluetooth (dilangkau jika OpenZeekr AA aktif)</string>
+    <string name="set_hud_reverse_cam_title">Papar kamera belakang pada HUD semasa Undur (R)</string>
+    <string name="set_hud_reverse_cam_summary">Memancarkan paparan kamera belakang lebar di tengah dengan nisbah aspek 1:1 tepat pada AR-HUD semasa gear undur dengan pudar keluar lancar</string>
     <string name="hud_mirror_canvas_editor_hint">Seret untuk gerak, seret mana-mana tepi/sudut untuk lebar &amp; tinggi bebas, atau cubit untuk skala (pratonton HUD langsung)</string>
     <string name="hud_mirror_canvas_full">Skrin penuh</string>
+    <string name="hud_mirror_canvas_saved">Potongan disimpan</string>
     <string name="hud_mirror_notif_title">Cermin Skrin AR-HUD Aktif</string>
     <string name="hud_mirror_notif_text">Memancarkan skrin tengah ke AR-HUD (Eksperimental)</string>
     <string name="msg_hud_mirror_on">Cermin skrin HUD dimulakan</string>

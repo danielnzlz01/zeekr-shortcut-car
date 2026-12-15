@@ -125,18 +125,43 @@ final class SideViewPicture {
      * 角度在容器重画时照设置读（内存里的值；开发者选项锁着时是默认值）；没变的时候 SideViewFraming 不重算。
      */
     void draw(Canvas canvas, int width, int height, int lane, FisheyeMesh.Painter painter) {
+        draw(canvas, width, height, width, height, lane, painter);
+    }
+
+    /**
+     * Draws {@code lane} into {@code dstWidth x dstHeight} sampling from a TextureView sized
+     * {@code srcWidth x srcHeight}. For {@link LaneCycle#REAR}, uses {@link RearViewGeometry.Viewport#forWindow}
+     * and straight fisheye correction (matching Super Mirror) so wide HUD rear camera panels keep
+     * true 1:1 aspect ratio without sideways blind-spot yaw.
+     */
+    void draw(Canvas canvas, int dstWidth, int dstHeight, int srcWidth, int srcHeight,
+              int lane, FisheyeMesh.Painter painter) {
         if (!live()) {
             painter.paint(canvas);
             canvas.drawColor(0xFF000000);
             return;
         }
+        int safeSrcW = srcWidth > 0 ? srcWidth : dstWidth;
+        int safeSrcH = srcHeight > 0 ? srcHeight : dstHeight;
+        if (lane == LaneCycle.REAR) {
+            RearViewGeometry.Viewport vp = RearViewGeometry.Viewport.forWindow(
+                    dstWidth, dstHeight, RearViewGeometry.DEFAULT_PAN);
+            RearViewGeometry.ShaderRects r = RearViewGeometry.toShaderRects(plan, lane, vp);
+            mesh.setCorrection(appConfig.getRearViewFov(), appConfig.getFisheyeProjection());
+            mesh.prepare(FisheyeProjection.MESH_DIVISIONS,
+                    r.laneOffsetX * safeSrcW, r.laneOffsetY * safeSrcH,
+                    r.laneScaleX * safeSrcW, r.laneScaleY * safeSrcH,
+                    r.viewOffsetX, r.viewOffsetY, r.viewScaleX, r.viewScaleY);
+            mesh.draw(canvas, 0f, 0f, dstWidth, dstHeight, painter);
+            return;
+        }
         framing.configure(appConfig.getSideViewFov(), appConfig.getSideViewBack(), appConfig.getSideViewUp(),
-                lane, width / (float) height);
+                lane, dstWidth / (float) dstHeight);
         RearViewGeometry.ShaderRects r = RearViewGeometry.toShaderRects(plan, lane, RearViewGeometry.Viewport.full());
         mesh.prepare(FisheyeProjection.MESH_DIVISIONS,
-                r.laneOffsetX * width, r.laneOffsetY * height,
-                r.laneScaleX * width, r.laneScaleY * height, turnedMap);
-        mesh.draw(canvas, 0f, 0f, width, height, painter);
+                r.laneOffsetX * safeSrcW, r.laneOffsetY * safeSrcH,
+                r.laneScaleX * safeSrcW, r.laneScaleY * safeSrcH, turnedMap);
+        mesh.draw(canvas, 0f, 0f, dstWidth, dstHeight, painter);
     }
 
     /** 此刻实际用的横向视野（装不下时自动收窄过）。 */

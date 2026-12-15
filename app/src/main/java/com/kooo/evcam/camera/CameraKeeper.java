@@ -292,7 +292,7 @@ public final class CameraKeeper {
      * 拉一下也没用）。
      */
     private boolean overlaysWantCameras() {
-        return (appConfig.isRearViewEnabled() || appConfig.isSideViewEnabled())
+        return (appConfig.isRearViewEnabled() || appConfig.isSideViewEnabled() || appConfig.isHudReverseCamEnabled())
                 && com.kooo.evcam.overlay.OverlayCoordinator.canShowOverlay(context) && foregroundServiceNeeded();
     }
 

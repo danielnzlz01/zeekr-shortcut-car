@@ -148,8 +148,13 @@
     <string name="set_hud_mirror_canvas_summary">拖动框、边角或双指缩放，自由选择投射到 HUD 的中控屏范围（默认全屏）</string>
     <string name="set_hud_mirror_canvas_full_value" formatted="false">全屏（100% × 100%）</string>
     <string name="set_hud_mirror_canvas_value">宽 %1$d%% · 高 %2$d%%</string>
+    <string name="set_hud_mirror_auto_bt_title">连接手机蓝牙时自动启动 HUD 投屏</string>
+    <string name="set_hud_mirror_auto_bt_summary">手机通过蓝牙连上车机时自动弹出系统录屏授权框（一键确认开始投射，OpenZeekr 专用 AA 通道连接时自动跳过）</string>
+    <string name="set_hud_reverse_cam_title">倒车时在 HUD 居中宽幅显示后视镜头</string>
+    <string name="set_hud_reverse_cam_summary">挂入 R 挡时在 AR-HUD 中央等比例宽幅投射后视画面，切出 R 挡时平滑淡出</string>
     <string name="hud_mirror_canvas_editor_hint">拖动框内移动，拖动任意边或角自由调整宽高，或双指缩放；HUD 实时预览</string>
     <string name="hud_mirror_canvas_full">全屏</string>
+    <string name="hud_mirror_canvas_saved">已存区域</string>
     <string name="hud_mirror_notif_title">AR-HUD 屏幕投射中</string>
     <string name="hud_mirror_notif_text">正在将中控屏实时投射到 HUD（试验性）</string>
     <string name="msg_hud_mirror_on">HUD 投屏已开启</string>

@@ -138,19 +138,29 @@ public final class HudNavConfig {
     public final int mirrorCanvasWidthPct;
     /** Experimental HUD Mirror capture canvas height 20..100 (% of Display 0 height; 100 = full screen). */
     public final int mirrorCanvasHeightPct;
+    /** Permanently remembered custom Display 0 capture canvas X alignment 0..100 (survives switching to Full screen). */
+    public final int savedMirrorCanvasXPct;
+    /** Permanently remembered custom Display 0 capture canvas Y alignment 0..100 (survives switching to Full screen). */
+    public final int savedMirrorCanvasYPct;
+    /** Permanently remembered custom Display 0 capture canvas width 20..100 (100x100 = none saved yet). */
+    public final int savedMirrorCanvasWidthPct;
+    /** Permanently remembered custom Display 0 capture canvas height 20..100 (100x100 = none saved yet). */
+    public final int savedMirrorCanvasHeightPct;
 
     public static final int DEFAULT_POS_X_PCT = 50;
-    public static final int DEFAULT_POS_Y_PCT = 0;
+    public static final int DEFAULT_POS_Y_PCT = -23;
     public static final int DEFAULT_WIDTH_PCT = 100;
-    public static final int DEFAULT_HEIGHT_PCT = 100;
+    public static final int DEFAULT_HEIGHT_PCT = 70;
     public static final int DEFAULT_MAP_ZOOM_PCT = 100;
     public static final int DEFAULT_CROP_FOCUS_Y_PCT = 72;
     public static final int DEFAULT_MAIN_PAN_X_PCT = 50;
-    public static final int DEFAULT_BRIGHTNESS_BOOST_DAY_PCT = 130;
-    public static final int DEFAULT_BRIGHTNESS_BOOST_NIGHT_PCT = 105;
+    public static final int DEFAULT_OPACITY_PCT = 100;
+    public static final int DEFAULT_NIGHT_BRIGHTNESS_PCT = 100;
+    public static final int DEFAULT_BRIGHTNESS_BOOST_DAY_PCT = 100;
+    public static final int DEFAULT_BRIGHTNESS_BOOST_NIGHT_PCT = 158;
     public static final int DEFAULT_BRIGHTNESS_BOOST_PCT = DEFAULT_BRIGHTNESS_BOOST_DAY_PCT;
     public static final int DEFAULT_WIDESCREEN_MARGIN_H = 296;
-    public static final int DEFAULT_EDGE_FADE_PCT = 8;
+    public static final int DEFAULT_EDGE_FADE_PCT = 0;
     public static final int DEFAULT_MIRROR_CANVAS_X_PCT = 50;
     public static final int DEFAULT_MIRROR_CANVAS_Y_PCT = 50;
     public static final int DEFAULT_MIRROR_CANVAS_WIDTH_PCT = 100;
@@ -486,6 +496,76 @@ public final class HudNavConfig {
             int mirrorCanvasWidthPct,
             int mirrorCanvasHeightPct
     ) {
+        this(
+                enabled,
+                cropPreset,
+                position,
+                size,
+                vertical,
+                posXPct,
+                posYPct,
+                widthPct,
+                heightPct,
+                mapZoomPct,
+                cropFocusYPct,
+                mainPanXPct,
+                opacityPct,
+                nightBrightnessPct,
+                blackCrush,
+                brightnessBoostDayPct,
+                brightnessBoostNightPct,
+                edgeFadePct,
+                autoFadeOnBlindSpot,
+                onlyWhileNavigating,
+                showArrivalPill,
+                showCameraAlerts,
+                previewPills,
+                widescreenMarginH,
+                mirrorCanvasXPct,
+                mirrorCanvasYPct,
+                mirrorCanvasWidthPct,
+                mirrorCanvasHeightPct,
+                DEFAULT_MIRROR_CANVAS_X_PCT,
+                DEFAULT_MIRROR_CANVAS_Y_PCT,
+                DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                DEFAULT_MIRROR_CANVAS_HEIGHT_PCT
+        );
+    }
+
+    public HudNavConfig(
+            boolean enabled,
+            String cropPreset,
+            String position,
+            String size,
+            String vertical,
+            int posXPct,
+            int posYPct,
+            int widthPct,
+            int heightPct,
+            int mapZoomPct,
+            int cropFocusYPct,
+            int mainPanXPct,
+            int opacityPct,
+            int nightBrightnessPct,
+            int blackCrush,
+            int brightnessBoostDayPct,
+            int brightnessBoostNightPct,
+            int edgeFadePct,
+            boolean autoFadeOnBlindSpot,
+            boolean onlyWhileNavigating,
+            boolean showArrivalPill,
+            boolean showCameraAlerts,
+            boolean previewPills,
+            int widescreenMarginH,
+            int mirrorCanvasXPct,
+            int mirrorCanvasYPct,
+            int mirrorCanvasWidthPct,
+            int mirrorCanvasHeightPct,
+            int savedMirrorCanvasXPct,
+            int savedMirrorCanvasYPct,
+            int savedMirrorCanvasWidthPct,
+            int savedMirrorCanvasHeightPct
+    ) {
         this.enabled = enabled;
         this.cropPreset = sanitizeCrop(cropPreset);
         this.position = sanitizePos(position);
@@ -515,9 +595,18 @@ public final class HudNavConfig {
         this.mirrorCanvasYPct = clampInt(mirrorCanvasYPct, 0, 100);
         this.mirrorCanvasWidthPct = clampInt(mirrorCanvasWidthPct, 20, 100);
         this.mirrorCanvasHeightPct = clampInt(mirrorCanvasHeightPct, 20, 100);
+        this.savedMirrorCanvasXPct = clampInt(savedMirrorCanvasXPct, 0, 100);
+        this.savedMirrorCanvasYPct = clampInt(savedMirrorCanvasYPct, 0, 100);
+        this.savedMirrorCanvasWidthPct = clampInt(savedMirrorCanvasWidthPct, 20, 100);
+        this.savedMirrorCanvasHeightPct = clampInt(savedMirrorCanvasHeightPct, 20, 100);
     }
 
-    /** Returns a copy with updated Display 0 Mirror capture canvas bounds, preserving all other settings. */
+    /** True when the driver has previously saved a non-fullscreen Display 0 Mirror capture crop. */
+    public boolean hasSavedMirrorCanvas() {
+        return savedMirrorCanvasWidthPct < 100 || savedMirrorCanvasHeightPct < 100;
+    }
+
+    /** Returns a copy with updated active Display 0 Mirror capture canvas bounds, preserving all other settings and the saved custom crop. */
     public HudNavConfig withMirrorCanvas(int xPct, int yPct, int widthPct, int heightPct) {
         return new HudNavConfig(
                 enabled, cropPreset, position, size, vertical,
@@ -527,13 +616,53 @@ public final class HudNavConfig {
                 brightnessBoostDayPct, brightnessBoostNightPct, edgeFadePct,
                 autoFadeOnBlindSpot, onlyWhileNavigating,
                 showArrivalPill, showCameraAlerts, previewPills, widescreenMarginH,
-                xPct, yPct, widthPct, heightPct
+                xPct, yPct, widthPct, heightPct,
+                savedMirrorCanvasXPct, savedMirrorCanvasYPct, savedMirrorCanvasWidthPct, savedMirrorCanvasHeightPct
         );
     }
 
     /**
-     * Returns a copy with updated Display 0 Mirror capture canvas bounds AND enforces
-     * {@code heightPct = 100%} so resizing via the on-car drag-and-pinch editor fills full HUD height.
+     * Returns a copy with updated active Display 0 Mirror capture canvas bounds while preserving
+     * {@link #heightPct}. When the new bounds are a custom crop (not 100x100 full screen), also
+     * stores them in {@code savedMirrorCanvas*} so switching to Full screen never loses them.
+     */
+    public HudNavConfig withSavedMirrorCanvas(int xPct, int yPct, int widthPct, int heightPct) {
+        int clampedW = clampInt(widthPct, 20, 100);
+        int clampedH = clampInt(heightPct, 20, 100);
+        boolean isCustom = clampedW < 100 || clampedH < 100;
+        int sx = isCustom ? xPct : savedMirrorCanvasXPct;
+        int sy = isCustom ? yPct : savedMirrorCanvasYPct;
+        int sw = isCustom ? clampedW : savedMirrorCanvasWidthPct;
+        int sh = isCustom ? clampedH : savedMirrorCanvasHeightPct;
+        return new HudNavConfig(
+                enabled, cropPreset, position, size, vertical,
+                posXPct, posYPct, this.widthPct, this.heightPct,
+                mapZoomPct, cropFocusYPct, mainPanXPct,
+                opacityPct, nightBrightnessPct, blackCrush,
+                brightnessBoostDayPct, brightnessBoostNightPct, edgeFadePct,
+                autoFadeOnBlindSpot, onlyWhileNavigating,
+                showArrivalPill, showCameraAlerts, previewPills, widescreenMarginH,
+                xPct, yPct, clampedW, clampedH,
+                sx, sy, sw, sh
+        );
+    }
+
+    /** Restores the active Display 0 Mirror capture canvas from the permanently saved custom crop if one exists. */
+    public HudNavConfig withActiveSavedMirrorCanvas() {
+        if (!hasSavedMirrorCanvas()) {
+            return this;
+        }
+        return withMirrorCanvas(
+                savedMirrorCanvasXPct,
+                savedMirrorCanvasYPct,
+                savedMirrorCanvasWidthPct,
+                savedMirrorCanvasHeightPct
+        );
+    }
+
+    /**
+     * Legacy helper retained for binary/test compatibility; preserves saved custom crop while
+     * updating active canvas bounds and setting {@code heightPct = 100}.
      */
     public HudNavConfig withMirrorCanvasAndFullSize(int xPct, int yPct, int widthPct, int heightPct) {
         return new HudNavConfig(
@@ -544,7 +673,8 @@ public final class HudNavConfig {
                 brightnessBoostDayPct, brightnessBoostNightPct, edgeFadePct,
                 autoFadeOnBlindSpot, onlyWhileNavigating,
                 showArrivalPill, showCameraAlerts, previewPills, widescreenMarginH,
-                xPct, yPct, widthPct, heightPct
+                xPct, yPct, widthPct, heightPct,
+                savedMirrorCanvasXPct, savedMirrorCanvasYPct, savedMirrorCanvasWidthPct, savedMirrorCanvasHeightPct
         );
     }
 
@@ -567,8 +697,8 @@ public final class HudNavConfig {
                 DEFAULT_MAP_ZOOM_PCT,
                 DEFAULT_CROP_FOCUS_Y_PCT,
                 DEFAULT_MAIN_PAN_X_PCT,
-                85,
-                60,
+                DEFAULT_OPACITY_PCT,
+                DEFAULT_NIGHT_BRIGHTNESS_PCT,
                 55,
                 DEFAULT_BRIGHTNESS_BOOST_DAY_PCT,
                 DEFAULT_BRIGHTNESS_BOOST_NIGHT_PCT,
@@ -579,6 +709,10 @@ public final class HudNavConfig {
                 false,
                 false,
                 DEFAULT_WIDESCREEN_MARGIN_H,
+                DEFAULT_MIRROR_CANVAS_X_PCT,
+                DEFAULT_MIRROR_CANVAS_Y_PCT,
+                DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                DEFAULT_MIRROR_CANVAS_HEIGHT_PCT,
                 DEFAULT_MIRROR_CANVAS_X_PCT,
                 DEFAULT_MIRROR_CANVAS_Y_PCT,
                 DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
@@ -604,7 +738,8 @@ public final class HudNavConfig {
 
     /**
      * Parses JSON using {@code fallback} for any omitted fields so external phone updates can
-     * preserve the car's custom drag-and-pinch {@code mirrorCanvas*} capture box.
+     * preserve the car's custom drag-and-pinch {@code mirrorCanvas*} capture box (and restore it
+     * on demand via {@code "useSavedMirrorCanvas": true}).
      */
     public static HudNavConfig fromJson(String json, HudNavConfig fallback) {
         HudNavConfig d = fallback != null ? fallback : defaults();
@@ -621,6 +756,27 @@ public final class HudNavConfig {
             int legacyBoost = optInt(o, "brightnessBoostPct", d.brightnessBoostDayPct);
             int dayBoost = optInt(o, "brightnessBoostDayPct", legacyBoost);
             int nightBoost = optInt(o, "brightnessBoostNightPct", d.brightnessBoostNightPct);
+            int savedX = optInt(o, "savedMirrorCanvasXPct", d.savedMirrorCanvasXPct);
+            int savedY = optInt(o, "savedMirrorCanvasYPct", d.savedMirrorCanvasYPct);
+            int savedW = optInt(o, "savedMirrorCanvasWidthPct", d.savedMirrorCanvasWidthPct);
+            int savedH = optInt(o, "savedMirrorCanvasHeightPct", d.savedMirrorCanvasHeightPct);
+            int activeX = optInt(o, "mirrorCanvasXPct", d.mirrorCanvasXPct);
+            int activeY = optInt(o, "mirrorCanvasYPct", d.mirrorCanvasYPct);
+            int activeW = optInt(o, "mirrorCanvasWidthPct", d.mirrorCanvasWidthPct);
+            int activeH = optInt(o, "mirrorCanvasHeightPct", d.mirrorCanvasHeightPct);
+            // Backward compatibility: if an older saved config had a custom active crop without savedMirrorCanvas*, promote it.
+            if (savedW >= 100 && savedH >= 100 && (d.mirrorCanvasWidthPct < 100 || d.mirrorCanvasHeightPct < 100)) {
+                savedX = d.mirrorCanvasXPct;
+                savedY = d.mirrorCanvasYPct;
+                savedW = d.mirrorCanvasWidthPct;
+                savedH = d.mirrorCanvasHeightPct;
+            }
+            if (optBool(o, "useSavedMirrorCanvas", false) && (savedW < 100 || savedH < 100)) {
+                activeX = savedX;
+                activeY = savedY;
+                activeW = savedW;
+                activeH = savedH;
+            }
             return new HudNavConfig(
                     optBool(o, "enabled", d.enabled),
                     optStr(o, "cropPreset", d.cropPreset),
@@ -646,10 +802,14 @@ public final class HudNavConfig {
                     optBool(o, "showCameraAlerts", d.showCameraAlerts),
                     optBool(o, "previewPills", d.previewPills),
                     optInt(o, "widescreenMarginH", d.widescreenMarginH),
-                    optInt(o, "mirrorCanvasXPct", d.mirrorCanvasXPct),
-                    optInt(o, "mirrorCanvasYPct", d.mirrorCanvasYPct),
-                    optInt(o, "mirrorCanvasWidthPct", d.mirrorCanvasWidthPct),
-                    optInt(o, "mirrorCanvasHeightPct", d.mirrorCanvasHeightPct)
+                    activeX,
+                    activeY,
+                    activeW,
+                    activeH,
+                    savedX,
+                    savedY,
+                    savedW,
+                    savedH
             );
         } catch (Throwable ignored) {
             return d;
@@ -687,6 +847,10 @@ public final class HudNavConfig {
         o.addProperty("mirrorCanvasYPct", mirrorCanvasYPct);
         o.addProperty("mirrorCanvasWidthPct", mirrorCanvasWidthPct);
         o.addProperty("mirrorCanvasHeightPct", mirrorCanvasHeightPct);
+        o.addProperty("savedMirrorCanvasXPct", savedMirrorCanvasXPct);
+        o.addProperty("savedMirrorCanvasYPct", savedMirrorCanvasYPct);
+        o.addProperty("savedMirrorCanvasWidthPct", savedMirrorCanvasWidthPct);
+        o.addProperty("savedMirrorCanvasHeightPct", savedMirrorCanvasHeightPct);
         return o.toString();
     }
 

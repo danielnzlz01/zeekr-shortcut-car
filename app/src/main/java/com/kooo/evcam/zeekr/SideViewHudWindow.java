@@ -93,6 +93,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     private final AutoFitTextureView textureView;
     private final Picture left;
     private final Picture right;
+    private final Picture rear;
     private final FisheyeMesh.Painter paintTexture = this::drawTextureOnce;
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** 四边渐隐用的（和收起前的淡出不是一回事）。 */
@@ -122,7 +123,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
                 return;
             }
             long now = SystemClock.uptimeMillis();
-            for (Picture p : new Picture[]{left, right}) {
+            for (Picture p : allPictures()) {
                 if (p.shown && p.picture.checkStale(now)) {
                     if (p.picture.isStale()) {
                         AppLog.i(TAG, (cluster() ? "仪表" : "HUD") + " 盲区画面「" + LaneCycle.labelOf(p.lane) + "」"
@@ -145,6 +146,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         this.display = display;
         this.left = new Picture(LaneCycle.LEFT);
         this.right = new Picture(LaneCycle.RIGHT);
+        this.rear = new Picture(LaneCycle.REAR);
         // 铺满那块屏、本身透明：只在两个画面的位置上画（原厂在 HUD 上显示的不挡）
         setBackgroundColor(0);
         setWillNotDraw(false);
@@ -152,6 +154,10 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         addView(textureView);
         fadePaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
         readLook();
+    }
+
+    private Picture[] allPictures() {
+        return new Picture[]{left, right, rear};
     }
 
     /** 这块窗口在哪块屏上（黑匣子用）。 */
@@ -168,6 +174,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     public void setSourceSize(Size size) {
         boolean changed = left.picture.setSourceSize(size);
         changed |= right.picture.setSourceSize(size);
+        changed |= rear.picture.setSourceSize(size);
         if (changed) {
             invalidate();
         }
@@ -186,7 +193,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
 
     @Override
     public boolean isShowing() {
-        return isAttached() && (left.shown || right.shown);
+        return isAttached() && (left.shown || right.shown || rear.shown);
     }
 
     @Override
@@ -246,6 +253,10 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     }
 
     protected HudPicture.Rect pictureRect(int width, int height, int side) {
+        if (side == LaneCycle.REAR) {
+            return HudPicture.placeCenter(width, height, appConfig.getHudHeight(),
+                    appConfig.getHudShape(), appConfig.getHudVertical());
+        }
         return HudPicture.place(width, height, appConfig.getHudHeight(), appConfig.getHudShape(), appConfig.getHudEdge(),
                 appConfig.getHudVertical(), side == LaneCycle.RIGHT);
     }
@@ -274,6 +285,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     }
 
     private Picture picture(int side) {
+        if (side == LaneCycle.REAR) return rear;
         return side == LaneCycle.RIGHT ? right : left;
     }
 
@@ -282,7 +294,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     /** 挂上，两侧都不显示（备着）；已经挂着就只是把两侧都收起。 */
     @Override
     public void attachHidden(int side) {
-        for (Picture p : new Picture[]{left, right}) {
+        for (Picture p : allPictures()) {
             p.fade.stop();
             p.shown = false;
         }
@@ -334,7 +346,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     @Override
     public void detach() {
         handler.removeCallbacks(tick);
-        for (Picture p : new Picture[]{left, right}) {
+        for (Picture p : allPictures()) {
             p.fade.stop();
             p.shown = false;
         }
@@ -435,7 +447,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             applyWindowAlpha();
             syncCanvas();
         }
-        if (left.shown || right.shown) {
+        if (left.shown || right.shown || rear.shown) {
             handler.removeCallbacks(tick);
             handler.postDelayed(tick, TICK_MS);
         }
@@ -460,8 +472,14 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         }
         float leftAlpha = left.shown ? Math.max(0f, Math.min(1f, left.alpha)) : 0f;
         float rightAlpha = right.shown ? Math.max(0f, Math.min(1f, right.alpha)) : 0f;
+        float rearAlpha = rear.shown ? Math.max(0f, Math.min(1f, rear.alpha)) : 0f;
         HudPicture.Rect leftRect = (leftAlpha > 0f && w > 0 && h > 0) ? pictureRect(w, h, LaneCycle.LEFT) : null;
         HudPicture.Rect rightRect = (rightAlpha > 0f && w > 0 && h > 0) ? pictureRect(w, h, LaneCycle.RIGHT) : null;
+        HudPicture.Rect rearRect = (rearAlpha > 0f && w > 0 && h > 0) ? pictureRect(w, h, LaneCycle.REAR) : null;
+        if (rearRect != null) {
+            com.kooo.evcam.hudnav.HudNavServer.onSideViewHudBounds(rearRect, rearAlpha, null, 0f);
+            return;
+        }
         com.kooo.evcam.hudnav.HudNavServer.onSideViewHudBounds(leftRect, leftAlpha, rightRect, rightAlpha);
     }
 
@@ -474,13 +492,14 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             return;
         }
         WindowManager.LayoutParams attrs = window.getAttributes();
-        attrs.alpha = left.shown || right.shown ? opacity(night) : 0f;
+        attrs.alpha = (left.shown || right.shown || rear.shown) ? opacity(night) : 0f;
         window.setAttributes(attrs);
     }
 
     @Override
     public void syncCanvas() {
-        int visibility = left.shown || right.shown || !textureView.isAvailable() ? View.VISIBLE : View.INVISIBLE;
+        int visibility = left.shown || right.shown || rear.shown || !textureView.isAvailable()
+                ? View.VISIBLE : View.INVISIBLE;
         if (textureView.getVisibility() != visibility) {
             textureView.setVisibility(visibility);
         }
@@ -491,6 +510,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         long now = SystemClock.uptimeMillis();
         boolean redraw = left.picture.noteFrame(now, left.shown);
         redraw |= right.picture.noteFrame(now, right.shown);
+        redraw |= rear.picture.noteFrame(now, rear.shown);
         if (redraw) {
             invalidate();
         }
@@ -500,7 +520,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     public String describe() {
         return "display=" + display.getDisplayId() + " attached=" + attached
                 + " presentation=" + (presentation == null ? "none" : presentation.isShowing() ? "showing" : "gone")
-                + " left=" + describe(left) + " right=" + describe(right)
+                + " left=" + describe(left) + " right=" + describe(right) + " rear=" + describe(rear)
                 + " canvas=" + (textureView.isAvailable() ? "ready" : "none")
                 + " geometry=" + (hasGeometry() ? "known" : "unknown") + " night=" + night;
     }
@@ -524,7 +544,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         textureView.layout(0, 0, textureView.getMeasuredWidth(), textureView.getMeasuredHeight());
-        if (changed && (left.shown || right.shown)) {
+        if (changed && (left.shown || right.shown || rear.shown)) {
             reportHudNavBounds();
         }
         if (attached && !geometryNoted && getWidth() > 0) {
@@ -541,14 +561,14 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         if (getWidth() <= 0 || getHeight() <= 0) {
             return;
         }
-        if (!left.shown && !right.shown) {
+        if (!left.shown && !right.shown && !rear.shown) {
             // 备着：窗口是透明的。画布还没建好时照画一次，它才建得出来
             if (!textureView.isAvailable()) {
                 drawTextureOnce(canvas);
             }
             return;
         }
-        for (Picture p : new Picture[]{left, right}) {
+        for (Picture p : allPictures()) {
             if (p.shown) {
                 drawPicture(canvas, p);
             }
@@ -563,6 +583,8 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         if (width <= 0 || height <= 0) {
             return;
         }
+        int tvW = textureView.getWidth() > 0 ? textureView.getWidth() : width;
+        int tvH = textureView.getHeight() > 0 ? textureView.getHeight() : height;
         int outer = canvas.save();
         canvas.translate(rect.left, rect.top);
         canvas.clipRect(0, 0, width, height);
@@ -574,7 +596,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         float edgePx = SideViewAlert.hudStrokePx(width, height);
         if (!p.picture.live()) {
             // 盖着：画一次子视图（不画就不取帧），再盖黑 —— HUD 上什么也没有（灯亮着照样描边：那是车给的，不靠画面）
-            p.picture.draw(canvas, width, height, p.lane, paintTexture);
+            p.picture.draw(canvas, width, height, tvW, tvH, p.lane, paintTexture);
             edge.draw(canvas, p.lane, width, height, edgePx);
             canvas.restoreToCount(outer);
             return;
@@ -585,7 +607,7 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
         if (mirrored) {
             canvas.scale(-1f, 1f, width / 2f, height / 2f);
         }
-        p.picture.draw(canvas, width, height, p.lane, paintTexture);
+        p.picture.draw(canvas, width, height, tvW, tvH, p.lane, paintTexture);
         if (fade > 0f) {
             if (mirrored) {
                 canvas.scale(-1f, 1f, width / 2f, height / 2f);
