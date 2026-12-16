@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.42-alpha] - 2026-12-15
+
+- Auto-Sunshade Multi-Trip Night Re-Open & Daytime Re-Close Fix (`AutoSunshade`): re-opens a physically closed sunshade (`SUNROOF_SHADE <= 5`) on every new night awake/driving session even if an earlier evening trip already opened tonight (e.g. after Zeekr auto-close on lock), while skipping with 0 motor cycles when already open (`>= 22`) and respecting both in-car and remote manual closes for the rest of that drive; clears today's stale `lastOpenedNightKey` when a daytime cloudy/rain open is closed back up by sunny weather so tonight's sunset open always fires.
+
 ## [4.25.5.41-alpha] - 2026-12-15
 
 - Solar Elevation Angle Auto-Sunshade (`SolarTimes` / `AutoSunshade` / `AutoSunshadeStore` / `CarConfigStore` / `SnapshotCommands` / `AutoSunshadeRows`): replaced flat sunrise/sunset minute offsets with GPS-aware NOAA solar elevation angle cutoffs (`amCloseElevDeg` default `12°`, `pmOpenElevDeg` default `22°`, range `0°–35°`) so morning close and afternoon open track actual panoramic-roof sun geometry across all seasons and travel locations worldwide (with high-latitude safe clamping and live `car_cfg` / `sunshade_cfg` phone sync).
