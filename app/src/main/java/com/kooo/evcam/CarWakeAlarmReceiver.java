@@ -7,28 +7,33 @@
 
 package com.kooo.evcam;
 
+import android.bluetooth.BluetoothAdapter;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
+import android.os.UserManager;
 
 import com.kooo.evcam.alarm.SnapshotCommands;
 import com.kooo.evcam.blackbox.BlackBox;
 import com.kooo.evcam.recovery.Recovery;
 
 /**
- * Cold-reboot &amp; non-wakeup {@code AlarmManager.ELAPSED_REALTIME} recovery receiver.
+ * Cold-reboot, hardware-wake, and non-wakeup {@code AlarmManager.ELAPSED_REALTIME} recovery receiver.
  *
- * <p>On Zeekr 7X, the head unit performs an automatic overnight cold reboot (~03:00 AM).
- * If the app is killed as an empty background process during that dark boot, Android/Zeekr OS
- * can defer {@code WorkManager}'s periodic {@link KeepAliveWorker} for hours until a user opens
- * an Activity or Bluetooth connects. Pairing {@code BOOT_COMPLETED} with a non-wakeup
- * {@code ELAPSED_REALTIME} alarm (zero wakeups during deep sleep; delivered immediately once the
- * CPU wakes for ANY driver) ensures automations, dashcam recovery, and {@code ntfy} come online
- * automatically even when another family member drives without the owner's Bluetooth phone.</p>
+ * <p>On Zeekr 7X, the head unit performs an automatic overnight cold reboot (~03:00 AM), blocks
+ * {@code BOOT_COMPLETED} inside the App Lab container, and can defer {@code WorkManager}'s
+ * periodic {@link KeepAliveWorker} for hours. Listening to container-delivered exempt system
+ * broadcasts ({@code USER_UNLOCKED}, {@code BluetoothAdapter.ACTION_STATE_CHANGED} → {@code STATE_ON},
+ * dashcam USB {@code ACTION_MEDIA_MOUNTED}, {@code QUICKBOOT_POWERON}, {@code BOOT_COMPLETED})
+ * plus a non-wakeup {@code ELAPSED_REALTIME} alarm and persisted {@link KeepAliveJobService}
+ * enforces startup automatically for ANY driver with zero overnight 12V wakeups.</p>
  */
 public final class CarWakeAlarmReceiver extends BroadcastReceiver {
 
     public static final String ACTION_WAKE_TICK = "io.github.dts88.zeekrshortcut.ACTION_WAKE_TICK";
+    public static final String ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON";
+    public static final String ACTION_HTC_QUICKBOOT = "com.htc.intent.action.QUICKBOOT_POWERON";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -37,39 +42,71 @@ public final class CarWakeAlarmReceiver extends BroadcastReceiver {
         }
         Context app = context.getApplicationContext();
         String action = intent.getAction();
-        boolean exited = UserExit.isExited(app);
+        int btState = BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)
+                ? intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                : -1;
+        if (!isRecognizedTrigger(action, btState)) {
+            return;
+        }
+        // Direct Boot guard: never touch credential-encrypted SharedPreferences before user unlock.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            UserManager um = (UserManager) app.getSystemService(Context.USER_SERVICE);
+            if (um != null && !um.isUserUnlocked()) {
+                return;
+            }
+        }
+        boolean blocked = UserExit.blocks(app, "CarWakeAlarmReceiver:" + BlackBox.shortAction(action));
         boolean autoStart = new AppConfig(app).isAutoStartOnBoot();
-        if (!shouldHandleAction(action, exited, autoStart)) {
-            if (exited || !autoStart) {
+        if (!shouldHandleAction(action, btState, blocked, autoStart)) {
+            if (blocked || !autoStart) {
                 KeepAliveManager.stopKeepAliveWork(app);
             }
             return;
         }
 
-        boolean isBootOrUpgrade = Intent.ACTION_BOOT_COMPLETED.equals(action)
-                || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
-                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action);
-        BlackBox.attach(app, isBootOrUpgrade ? "BootReceiver" : "WakeAlarm");
-        if (isBootOrUpgrade) {
-            BlackBox.noteImportant("开机/更新广播：重新登记定时保活与非唤醒闹钟");
-            KeepAliveManager.startKeepAliveWork(app);
-        } else {
-            BlackBox.note("非唤醒闹钟：检查车机苏醒与核心恢复");
+        String shortAct = BlackBox.shortAction(action);
+        boolean isWakeTick = ACTION_WAKE_TICK.equals(action);
+        BlackBox.attach(app, isWakeTick ? "WakeAlarm" : "BootReceiver:" + shortAct);
+        if (isWakeTick) {
+            BlackBox.note("Non-wakeup alarm tick: checking head-unit wake & core recovery");
             KeepAliveManager.scheduleWakeAlarm(app);
+            KeepAliveManager.schedulePersistedWakeJob(app, false);
+        } else {
+            BlackBox.noteImportant("System wake broadcast (" + shortAct + "): re-arming keep-alive & checking recovery");
+            KeepAliveManager.startKeepAliveWork(app);
         }
 
-        Recovery.restore(app, isBootOrUpgrade ? "boot-receiver" : "wake-alarm");
+        Recovery.restore(app, isWakeTick ? "wake-alarm" : "wake-" + shortAct.toLowerCase(java.util.Locale.US));
         SnapshotCommands.wakeFromKeepAlive(app);
     }
 
-    /** Pure action/state gate unit-tested in {@code CarWakeAlarmReceiverTest}. */
+    /** Backwards-compatible pure action/state gate (non-BT actions). */
     static boolean shouldHandleAction(String action, boolean userExited, boolean autoStartOnBoot) {
-        if (userExited || !autoStartOnBoot || action == null) {
+        return shouldHandleAction(action, -1, userExited, autoStartOnBoot);
+    }
+
+    /** Pure action/state gate unit-tested in {@code CarWakeAlarmReceiverTest}. */
+    static boolean shouldHandleAction(String action, int btState, boolean userExited, boolean autoStartOnBoot) {
+        if (userExited || !autoStartOnBoot) {
             return false;
+        }
+        return isRecognizedTrigger(action, btState);
+    }
+
+    static boolean isRecognizedTrigger(String action, int btState) {
+        if (action == null) {
+            return false;
+        }
+        if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
+            return btState == BluetoothAdapter.STATE_ON;
         }
         return Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+                || Intent.ACTION_USER_UNLOCKED.equals(action)
+                || ACTION_QUICKBOOT_POWERON.equals(action)
+                || ACTION_HTC_QUICKBOOT.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                || Intent.ACTION_MEDIA_MOUNTED.equals(action)
                 || ACTION_WAKE_TICK.equals(action);
     }
 }

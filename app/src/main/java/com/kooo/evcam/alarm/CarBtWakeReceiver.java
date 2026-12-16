@@ -12,15 +12,18 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
+import com.kooo.evcam.AppConfig;
+import com.kooo.evcam.KeepAliveManager;
 import com.kooo.evcam.UserExit;
 import com.kooo.evcam.blackbox.BlackBox;
+import com.kooo.evcam.recovery.Recovery;
 import com.kooo.evcam.screen.ScreenState;
 import com.kooo.evcam.telemetry.Telemetry;
 
 /**
  * Lightweight system receiver for {@link BluetoothDevice#ACTION_ACL_CONNECTED}:
- * wakes the head-unit process on phone Bluetooth connect after deep sleep (instead of waiting
- * up to 15 min for {@code KeepAliveWorker}), reconciles {@link ScreenState}/{@link Telemetry},
+ * wakes the head-unit process on phone Bluetooth connect after deep sleep or cold reboot,
+ * re-arms keep-alive hooks for future non-BT drives, reconciles {@link ScreenState}/{@link Telemetry},
  * and ensures {@link SnapshotCommands} opens its {@code ntfy} command stream promptly.
  */
 public final class CarBtWakeReceiver extends BroadcastReceiver {
@@ -32,19 +35,24 @@ public final class CarBtWakeReceiver extends BroadcastReceiver {
         }
         Context app = context.getApplicationContext();
         String action = intent.getAction();
-        boolean exited = UserExit.isExited(app);
+        boolean exited = UserExit.blocks(app, "CarBtWakeReceiver");
         if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(action) && !exited) {
+            BlackBox.attach(app, "BtWake");
+            if (new AppConfig(app).isAutoStartOnBoot()) {
+                KeepAliveManager.startKeepAliveWork(app);
+            }
             try {
                 ScreenState.refresh();
             } catch (RuntimeException ignored) {
             }
+            Recovery.restore(app, "bt-wake");
             com.kooo.evcam.hudnav.HudMirror.onBluetoothConnected(app);
         }
         boolean ready = AlertStore.of(app).ready();
         if (!shouldWakeOnBluetoothConnect(action, exited, ready)) {
             return;
         }
-        BlackBox.note("远程抓拍：蓝牙连接唤醒，检查指令通道");
+        BlackBox.note("Remote bridge: Bluetooth ACL connected, waking command channel");
         SnapshotCommands.wakeFromBluetooth(app);
         try {
             Telemetry.get().reconcileNow(false, () -> SnapshotCommands.wakeFromBluetooth(app));

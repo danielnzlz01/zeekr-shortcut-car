@@ -10,6 +10,9 @@ package com.kooo.evcam;
 
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
@@ -20,49 +23,59 @@ import androidx.work.WorkManager;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 保活管理器
- * 管理 WorkManager 定时保活任务 + 非唤醒 ELAPSED_REALTIME 闹钟（车机凌晨冷重启后防 WorkManager 冻结）
+ * Keep-alive manager coordinating:
+ * <ul>
+ *   <li>15-minute {@code WorkManager} periodic {@link KeepAliveWorker}</li>
+ *   <li>Non-wakeup {@link AlarmManager#ELAPSED_REALTIME} 15-minute alarm ({@link CarWakeAlarmReceiver})</li>
+ *   <li>Persisted {@code NETWORK_TYPE_ANY} {@link KeepAliveJobService} that survives overnight
+ *       cold reboots and wakes the process as soon as eSIM/network comes up for any driver</li>
+ * </ul>
  */
 public class KeepAliveManager {
     private static final String TAG = "KeepAliveManager";
     private static final String KEEP_ALIVE_WORK_NAME = "keep_alive_work";
     private static final int WAKE_ALARM_REQ_CODE = 4251;
+    private static final int PERSISTED_JOB_ID = 4252;
     static final long WAKE_ALARM_INTERVAL_MS = 15L * 60_000L;
+    static final long PERSISTED_JOB_MIN_LATENCY_MS = 20L * 60_000L;
 
     /**
-     * 启动定时保活任务
-     * 每15分钟执行一次（Android WorkManager 最小间隔），并配合非唤醒闹钟防止冷重启后任务挂起。
+     * Starts periodic WorkManager keep-alive, non-wakeup ELAPSED_REALTIME alarm, and persisted
+     * network wake job whenever Auto-start on boot is enabled and UserExit is not active.
      */
     public static void startKeepAliveWork(Context context) {
-        if (!new AppConfig(context).isAutoStartOnBoot()) {
-            // 保活关着：不登记，已经登记的也取消（规格 §6：关 = 被杀了不回来）
-            stopKeepAliveWork(context);
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        if (UserExit.isExited(app) || !new AppConfig(app).isAutoStartOnBoot()) {
+            // Auto-start off or user exited: cancel all keep-alive hooks
+            stopKeepAliveWork(app);
             return;
         }
-        AppLog.d(TAG, "启动定时保活任务（每15分钟）");
+        AppLog.d(TAG, "Starting keep-alive work (15 min periodic + non-wakeup alarm + persisted job)");
 
-        // 创建周期性任务请求
-        PeriodicWorkRequest keepAliveWork = new PeriodicWorkRequest.Builder(
-                KeepAliveWorker.class,
-                15, // 最小间隔15分钟
-                TimeUnit.MINUTES
-        ).build();
+        try {
+            PeriodicWorkRequest keepAliveWork = new PeriodicWorkRequest.Builder(
+                    KeepAliveWorker.class,
+                    15,
+                    TimeUnit.MINUTES
+            ).build();
 
-        // 使用 KEEP 策略：如果已存在，保持现有任务
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                KEEP_ALIVE_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
-                keepAliveWork
-        );
-        scheduleWakeAlarm(context);
-
-        AppLog.d(TAG, "定时保活任务已启动");
+            WorkManager.getInstance(app).enqueueUniquePeriodicWork(
+                    KEEP_ALIVE_WORK_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    keepAliveWork
+            );
+        } catch (Throwable ignored) {
+            // Gracefully ignored in JVM tests or restricted environments
+        }
+        scheduleWakeAlarm(app);
+        schedulePersistedWakeJob(app, false);
     }
 
     /**
      * Arms a non-wakeup ({@link AlarmManager#ELAPSED_REALTIME}) 15-minute alarm: never wakes a
      * sleeping car overnight (zero 12V drain), but fires promptly once the CPU wakes for any driver
-     * even if Zeekr OS deferred WorkManager after an overnight 03:00 AM cold reboot.
+     * even if Zeekr OS deferred WorkManager.
      */
     public static void scheduleWakeAlarm(Context context) {
         if (context == null) return;
@@ -79,6 +92,49 @@ public class KeepAliveManager {
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME, triggerAt, pi);
         } catch (Throwable ignored) {
             // Gracefully ignored in JVM tests or restricted environments
+        }
+    }
+
+    /**
+     * Schedules a persisted {@code NETWORK_TYPE_ANY} {@link JobInfo} that survives overnight cold
+     * reboots in Android's {@code JobScheduler}. Uses {@link #PERSISTED_JOB_MIN_LATENCY_MS} so it
+     * stays quiet while already running, yet fires promptly after a cold reboot as soon as the
+     * head unit's eSIM comes online for any driver.
+     */
+    public static void schedulePersistedWakeJob(Context context, boolean replaceExisting) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        if (UserExit.isExited(app) || !new AppConfig(app).isAutoStartOnBoot()) {
+            cancelPersistedWakeJob(app);
+            return;
+        }
+        try {
+            JobScheduler js = (JobScheduler) app.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (js == null) return;
+            if (!replaceExisting && js.getPendingJob(PERSISTED_JOB_ID) != null) {
+                return;
+            }
+            ComponentName cn = new ComponentName(app, KeepAliveJobService.class);
+            JobInfo job = new JobInfo.Builder(PERSISTED_JOB_ID, cn)
+                    .setPersisted(true)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setMinimumLatency(PERSISTED_JOB_MIN_LATENCY_MS)
+                    .build();
+            js.schedule(job);
+        } catch (Throwable ignored) {
+            // Gracefully ignored in JVM tests or restricted environments
+        }
+    }
+
+    public static void cancelPersistedWakeJob(Context context) {
+        if (context == null) return;
+        try {
+            Context app = context.getApplicationContext();
+            JobScheduler js = (JobScheduler) app.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (js != null) {
+                js.cancel(PERSISTED_JOB_ID);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -106,11 +162,17 @@ public class KeepAliveManager {
     }
 
     /**
-     * 停止定时保活任务
+     * Stops all keep-alive hooks (WorkManager, wake alarm, and persisted JobScheduler job).
      */
     public static void stopKeepAliveWork(Context context) {
-        AppLog.d(TAG, "停止定时保活任务");
-        WorkManager.getInstance(context).cancelUniqueWork(KEEP_ALIVE_WORK_NAME);
-        cancelWakeAlarm(context);
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        AppLog.d(TAG, "Stopping keep-alive work");
+        try {
+            WorkManager.getInstance(app).cancelUniqueWork(KEEP_ALIVE_WORK_NAME);
+        } catch (Throwable ignored) {
+        }
+        cancelWakeAlarm(app);
+        cancelPersistedWakeJob(app);
     }
 }
