@@ -325,4 +325,33 @@ public class AutoSunshadeTest {
         assertEquals(12, spec.amCloseElevDeg);
         assertEquals(35, spec.pmOpenElevDeg); // clamped to MAX_ELEV_DEG
     }
+
+    @Test
+    public void secondNightTripReopensClosedShadeAndDaytimeCloseClearsStaleNightKey() {
+        SolarTimes.Evaluation nightEval = SolarTimes.evaluateByElevation(
+                at(2026, 12, 15, 20, 45), LAT, LON, CDMX, 12, 22);
+        SolarTimes.Evaluation dayEval = SolarTimes.evaluateByElevation(
+                at(2026, 12, 15, 12, 0), LAT, LON, CDMX, 12, 22);
+        assertTrue(nightEval.isNight);
+        assertFalse(dayEval.isNight);
+
+        // Fresh awake session at night with shade physically closed (step 1 after lock auto-close) -> RE-OPEN!
+        assertTrue(AutoSunshade.shouldReopenClosedShadeOnNewNightTrip(nightEval, false, false, 1));
+        assertTrue(AutoSunshade.shouldReopenClosedShadeOnNewNightTrip(nightEval, false, false, 5));
+        // Already open (step 26) or partially open (> 5) or CAN unknown (null) -> do NOT trigger motor
+        assertFalse(AutoSunshade.shouldReopenClosedShadeOnNewNightTrip(nightEval, false, false, 26));
+        assertFalse(AutoSunshade.shouldReopenClosedShadeOnNewNightTrip(nightEval, false, false, 10));
+        assertFalse(AutoSunshade.shouldReopenClosedShadeOnNewNightTrip(nightEval, false, false, null));
+        // Already handled this awake session OR driver manually closed during this trip -> respect!
+        assertFalse(AutoSunshade.shouldReopenClosedShadeOnNewNightTrip(nightEval, true, false, 1));
+        assertFalse(AutoSunshade.shouldReopenClosedShadeOnNewNightTrip(nightEval, false, true, 1));
+        // Daytime -> never triggers night reopen
+        assertFalse(AutoSunshade.shouldReopenClosedShadeOnNewNightTrip(dayEval, false, false, 1));
+
+        // Daytime sunny re-close after today's cloudy/rain open clears today's stale nightKey
+        assertEquals("", AutoSunshade.nightKeyAfterDaytimeClose("2026-12-15", "2026-12-15"));
+        // Morning close after yesterday's night open preserves yesterday's key (already < today)
+        assertEquals("2026-12-14", AutoSunshade.nightKeyAfterDaytimeClose("2026-12-14", "2026-12-15"));
+        assertEquals("", AutoSunshade.nightKeyAfterDaytimeClose("", "2026-12-15"));
+    }
 }

@@ -128,6 +128,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private String lastDeferredCoveredZone = "";
     private Integer lastObservedShadeStep;
     private volatile boolean manualOverrideActive;
+    private boolean nightHandledThisSession;
     private long lastAutoShadeActuatedElapsedMs;
     private long lastRainPollElapsedMs;
     private long rainWiperActiveSinceElapsedMs;
@@ -228,12 +229,23 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             String nowClock = SolarTimes.formatTime(nowMs, TimeZone.getDefault());
             if (!open && !solar.isNight) {
                 store.markDayClosed(solar.dayKey);
+                String updatedNightKey = nightKeyAfterDaytimeClose(store.lastOpenedNightKey(), solar.dayKey);
+                if (!updatedNightKey.equals(store.lastOpenedNightKey())) {
+                    store.markNightOpened(updatedNightKey);
+                }
                 store.setLastStatus("Closed (remote) " + nowClock);
                 INSTANCE.cancelParkedSunrise();
             } else if (open && solar.isNight) {
+                INSTANCE.nightHandledThisSession = true;
                 store.markNightOpened(solar.nightKey);
                 store.setLastStatus("Opened (remote) " + nowClock);
-            } else if (open) {
+            } else if (!open) {
+                // Explicit remote close during nighttime: mark this night session handled and set
+                // manualOverrideActive so AutoSunshade does not immediately re-open during this trip.
+                INSTANCE.nightHandledThisSession = true;
+                INSTANCE.manualOverrideActive = true;
+                store.setLastStatus("Closed (remote) " + nowClock);
+            } else {
                 // Daytime remote open (e.g. OpenZeekr Cloudy-Day Open):
                 // 1) markDayClosed(dayKey) so today's daytime loop keeps it open, AND
                 // 2) markNightOpened(dayKey) so tonight doesn't double-open AND tomorrow morning
@@ -244,6 +256,36 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 INSTANCE.cancelParkedSunrise();
             }
         });
+    }
+
+    /**
+     * Pure helper: when a daytime cloudy/rain open is later closed back up during daytime (e.g.
+     * sun breaks out mid-drive), clears today's stale {@code lastOpenedNightKey} so tonight's
+     * sunset/night open still fires normally.
+     */
+    static String nightKeyAfterDaytimeClose(String lastOpenedNightKey, String dayKey) {
+        String opened = lastOpenedNightKey == null ? "" : lastOpenedNightKey.trim();
+        String day = dayKey == null ? "" : dayKey.trim();
+        if (!day.isEmpty() && day.equals(opened)) {
+            return "";
+        }
+        return opened;
+    }
+
+    /**
+     * Pure helper: on a fresh awake/driving session at night, re-open the sunshade when the live
+     * ECARX shade step reads closed ({@code <= 5}) — e.g. because Zeekr 7X auto-closed the shade
+     * on lock between an earlier evening trip and a later night trip — while skipping once handled
+     * for this awake session or if the driver manually adjusted the shade during this trip.
+     */
+    static boolean shouldReopenClosedShadeOnNewNightTrip(SolarTimes.Evaluation solar,
+                                                         boolean nightHandledThisSession,
+                                                         boolean manualOverride,
+                                                         Integer liveShadeStep) {
+        if (solar == null || !solar.isNight || nightHandledThisSession || manualOverride) {
+            return false;
+        }
+        return liveShadeStep != null && liveShadeStep >= 1 && liveShadeStep <= 5;
     }
 
     /**
@@ -443,6 +485,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             main.removeCallbacks(pollTask);
             main.removeCallbacks(transitionTask);
             cancelParkedSunrise();
+            nightHandledThisSession = false;
+            retryCycleKey = "";
+            retryCount = 0;
             BlackBox.note("自动遮阳帘：已停止");
         }
     }
@@ -464,6 +509,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 main.removeCallbacks(pollTask);
                 main.removeCallbacks(transitionTask);
                 manualOverrideActive = false;
+                nightHandledThisSession = false;
+                retryCycleKey = "";
+                retryCount = 0;
                 lastObservedShadeStep = null;
                 rainWiperActiveSinceElapsedMs = 0L;
                 if (watching) {
@@ -869,10 +917,21 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
                 nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
                 store.amCloseElevDeg(), store.pmOpenElevDeg());
+        if (!solar.isNight) {
+            nightHandledThisSession = false;
+        }
+        Integer liveStep = readLiveSunshadeStep();
         Decision decision = evaluate(solar, store.lastOpenedNightKey(), store.lastClosedDayKey());
         if (decision.action == Action.NONE) {
-            lastDeferredCoveredZone = "";
-            return;
+            if (shouldReopenClosedShadeOnNewNightTrip(solar, nightHandledThisSession, manualOverrideActive, liveStep)) {
+                decision = new Decision(Action.OPEN, solar.nightKey);
+            } else {
+                if (solar.isNight && liveStep != null && liveStep >= 22) {
+                    nightHandledThisSession = true;
+                }
+                lastDeferredCoveredZone = "";
+                return;
+            }
         }
         if (decision.action == Action.CLOSE) {
             CarConfigStore carCfg = CarConfigStore.of(app);
@@ -890,10 +949,11 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         lastDeferredCoveredZone = "";
 
         boolean open = decision.action == Action.OPEN;
-        if (isShadeAlreadyInTargetState(decision.action, readLiveSunshadeStep())) {
+        if (isShadeAlreadyInTargetState(decision.action, liveStep)) {
             String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
             retryCount = 0;
             if (open) {
+                nightHandledThisSession = true;
                 store.markNightOpened(decision.cycleKey);
                 store.setLastStatus("Already open " + nowClock);
             } else {
@@ -920,9 +980,10 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         inFlight = true;
         lastAttemptElapsedMs = elapsed;
         lastAutoShadeActuatedElapsedMs = elapsed;
+        final String cycleKey = decision.cycleKey;
         String label = open ? "auto_sunshade_open" : "auto_sunshade_close";
         BlackBox.note("自动遮阳帘：" + (open ? "日落后行车打开遮阳帘" : "日出后关闭遮阳帘")
-                + " (" + decision.cycleKey + ")");
+                + " (" + cycleKey + ")");
         CarMoves.runRemote(app, label, CarMoves.sunshade(open), (res, detail) -> main.post(() -> {
             inFlight = false;
             lastAutoShadeActuatedElapsedMs = SystemClock.elapsedRealtime();
@@ -931,14 +992,15 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 retryCount = 0;
                 lastObservedShadeStep = open ? 26 : 1;
                 if (open) {
-                    store.markNightOpened(decision.cycleKey);
+                    nightHandledThisSession = true;
+                    store.markNightOpened(cycleKey);
                     store.setLastStatus("Opened " + nowClock);
                 } else {
-                    store.markDayClosed(decision.cycleKey);
+                    store.markDayClosed(cycleKey);
                     store.setLastStatus("Closed " + nowClock);
                 }
                 BlackBox.noteImportant("自动遮阳帘：" + (open ? "已打开" : "已关闭")
-                        + " (" + decision.cycleKey + ") " + (detail == null ? "" : detail));
+                        + " (" + cycleKey + ") " + (detail == null ? "" : detail));
             } else {
                 retryCount++;
                 store.setLastStatus((open ? "Open" : "Close") + " failed " + nowClock + " (" + res + ")");
