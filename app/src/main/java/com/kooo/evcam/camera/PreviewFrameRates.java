@@ -56,7 +56,7 @@ public final class PreviewFrameRates {
     /** 一行可读的汇总，给诊断报告和测试界面用。 */
     public static String describe() {
         if (METERS.isEmpty()) {
-            return "没有任何一路在出帧（主界面没打开过，或相机没起来）";
+            return "No camera channels producing preview frames (main screen not opened or cameras closed)";
         }
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, FrameRateMeter> entry : METERS.entrySet()) {
@@ -64,7 +64,7 @@ public final class PreviewFrameRates {
                 sb.append('\n');
             }
             FrameRateMeter meter = entry.getValue();
-            sb.append(String.format(Locale.US, "  %-6s %s   累计 %d 帧",
+            sb.append(String.format(Locale.US, "  %-6s %s   total %d frames",
                     entry.getKey(), meter, meter.totalFrames()));
         }
         return sb.toString();

@@ -275,7 +275,7 @@ public final class CarBtBridgeServer {
                 backoffMs = 5_000L;
                 if (!loggedListening) {
                     loggedListening = true;
-                    BlackBox.note("蓝牙桥接：RFCOMM 本地通道监听已就绪");
+                    BlackBox.note("BT bridge: RFCOMM local channel listening");
                 }
                 while (gen == generation && !Thread.currentThread().isInterrupted()) {
                     BluetoothSocket client = server.accept();
@@ -327,7 +327,7 @@ public final class CarBtBridgeServer {
     private static void noteUnsupportedOnce(String reason) {
         if (!loggedUnsupported) {
             loggedUnsupported = true;
-            BlackBox.note("蓝牙桥接：车机不支持 RFCOMM 服务 (" + reason + ")，仅使用 ntfy");
+            BlackBox.note("BT bridge: head unit does not support RFCOMM server (" + reason + "), falling back to ntfy");
         }
     }
 
@@ -387,7 +387,8 @@ public final class CarBtBridgeServer {
     static long timeoutSecondsFor(SnapshotCommands.CommandKind kind) {
         if (kind == SnapshotCommands.CommandKind.SNAP
                 || kind == SnapshotCommands.CommandKind.ENHANCE
-                || kind == SnapshotCommands.CommandKind.EVENT) {
+                || kind == SnapshotCommands.CommandKind.EVENT
+                || kind == SnapshotCommands.CommandKind.DIAG_JSON) {
             return 28L;
         }
         if (kind == SnapshotCommands.CommandKind.SECURE_ALL

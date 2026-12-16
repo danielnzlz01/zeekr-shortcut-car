@@ -57,48 +57,34 @@ public final class UserExit {
         prefs(context).edit().putLong(KEY_EXITED_AT, System.currentTimeMillis())
                 .putLong(KEY_EXITED_BOOT_AT, bootAt()).commit();
         KeepAliveManager.stopKeepAliveWork(context);
-        BlackBox.noteImportant("用户退出：暂停自启动，已取消保活任务，直到真正开机或手动打开");
+        BlackBox.noteImportant("User exited: auto-start paused and keep-alive canceled until reboot or manual open");
     }
 
-    /**
-     * 连着崩溃够了（{@code recovery.CrashHold}，进程刚起来时叫）：和用户退出一样处理 —— 暂停自启动、取消周期任务，
-     * 直到人自己点开主界面或者车机真正开机。
-     */
     public static void markHeldAfterCrashes(Context context, int crashes) {
         prefs(context).edit().putLong(KEY_EXITED_AT, System.currentTimeMillis())
                 .putLong(KEY_EXITED_BOOT_AT, bootAt()).commit();
         KeepAliveManager.stopKeepAliveWork(context);
-        BlackBox.noteImportant("连着崩溃 " + crashes + " 次：不再自动回来，已取消周期任务，直到人自己点开或者真正开机");
+        BlackBox.noteImportant("CrashHold triggered after " + crashes
+                + " consecutive crashes: auto-start paused until manual open or reboot");
     }
 
     public static boolean isExited(Context context) {
         return context != null && prefs(context).getLong(KEY_EXITED_AT, 0L) != 0L;
     }
 
-    /**
-     * 人点开了主界面，或者真正开机了：恢复自启动。也是通道调度退出的门（第 2 步「只有一个调度」，审查 2026-10-30）：退出以后调度只关、
-     * 不开，清掉退出的记号就照常开（{@code CameraKeeper.exitCleared}，调度装上了才叫）—— 一处清、一处开，以前只有主界面那一处叫它，
-     * 开机清掉的不叫。
-     *
-     * @param why 给黑匣子看的原因，用 ASCII（调用方都是代码里的常量）
-     */
     public static void clear(Context context, String why) {
         if (!isExited(context)) {
             return;
         }
         prefs(context).edit().remove(KEY_EXITED_AT).apply();
-        BlackBox.noteImportant("恢复自启动：" + why);
-        // 是连着崩溃按住的话，次数从头数
+        BlackBox.noteImportant("Auto-start resumed: " + why);
         com.kooo.evcam.recovery.CrashHold.reset(context);
         com.kooo.evcam.camera.CameraKeeper.exitCleared();
-        // 灵动贴退出以后不听（进程起来时看的这个记号），清掉就接着听
         com.kooo.evcam.button.SmartButtons buttons = com.kooo.evcam.button.SmartButtons.get();
         if (buttons != null) {
             buttons.resumeAfterExit();
         }
-        // 哨兵提醒退出以后不看（进程起来时看的这个记号），清掉就接着看
         com.kooo.evcam.alarm.SentryAlerts.settingsChanged(context);
-        // 退出期间的那一次上车，自动化没做（ui-spec §十八），清掉就补上
         com.kooo.evcam.automation.Automations.resumeAfterExit();
     }
 

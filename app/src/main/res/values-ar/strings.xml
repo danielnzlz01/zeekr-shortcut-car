@@ -1116,11 +1116,15 @@
     <string name="debug_memory">الذاكرة: %1$d/%2$d MB</string>
     <string name="debug_model">ملف تعريف التدفق: %1$s · الكاميرات: %2$d</string>
     <string name="debug_version">الإصدار: ‎%1$s</string>
-    <string name="diag_subtitle">معلومات الكاميرات والشاشة والتخزين والسجلات. يمكن حفظ التقرير أو نسخه لإرساله. التقرير باللغة الصينية.</string>
+    <string name="diag_subtitle">معلومات الكاميرات والشاشة والتخزين والسجلات. يمكن حفظ التقرير أو نسخه أو إرساله عبر البلوتوث. التقرير باللغة الإنجليزية دائمًا.</string>
     <string name="diag_btn_save">حفظ</string>
     <string name="diag_btn_copy">نسخ</string>
+    <string name="diag_btn_send_bt">إرسال عبر BT</string>
     <string name="diag_btn_refresh">إعادة الجمع</string>
     <string name="diag_send_phone_note">تقرير التشخيص ملف ‎.json. بعد حفظه على الهاتف، يمكن إرساله مباشرة إلى من يحتاج إليه.</string>
+    <string name="diag_bt_ready">ملف JSON للتشخيص جاهز (%1$s، %2$d KB، جسر BT: %3$s). اضغط \"Get Car Diagnostics JSON (BT)\" في OpenZeekr على هاتفك.</string>
+    <string name="diag_bt_not_paired">جسر BT غير مهيأ: قم بإقران OpenZeekr في إعدادات التنبيه عن بُعد أولاً.</string>
+    <string name="diag_bt_failed">تعذّر تجهيز ملف JSON للتشخيص عبر BT: %1$s</string>
     <string name="diag_collecting">جارٍ جمع معلومات التشخيص…</string>
     <string name="diag_collect_failed">تعذّر جمع معلومات التشخيص</string>
     <string name="diag_not_ready">لم يتم إنشاء تقرير التشخيص بعد</string>

@@ -27,23 +27,19 @@ public class KeepAliveWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
-        AppLog.d(TAG, "定时保活任务执行 - 确保应用进程活跃");
-        // WorkManager 在停车之后还跑不跑，只能靠这一行的时间戳看
+        AppLog.d(TAG, "Periodic keep-alive worker running");
         com.kooo.evcam.blackbox.BlackBox.attach(getApplicationContext(), "WorkManager");
-        com.kooo.evcam.blackbox.BlackBox.noteImportant("保活任务执行");
+        com.kooo.evcam.blackbox.BlackBox.noteImportant("Keep-alive worker ran");
         if (UserExit.blocks(getApplicationContext(), "KeepAliveWorker")
                 || !new AppConfig(getApplicationContext()).isAutoStartOnBoot()) {
-            // 退出时 / 关保活时已经取消过；还能跑到这里说明取消没赶上，再取消一次
             KeepAliveManager.stopKeepAliveWork(getApplicationContext());
             return Result.success();
         }
-        // 保活只剩这一条（项目所有者 2026-11-21，规格 §6）。它本身不用做别的：登记着这个任务，进程死了系统到点就把它拉起来。
-        // 醒来后一秒内必跑（平台笔记 §3.6），「睡醒了要恢复什么」以后挂在这里（规格 §2.5）
-        AppLog.d(TAG, "应用进程保持活跃");
-        // 睡醒后一秒内必跑到这里（平台笔记 §3.6）：按开机自启动的规矩恢复核心程序（规格 §2.5）
+        AppLog.d(TAG, "Keep-alive process active");
         com.kooo.evcam.recovery.Recovery.restore(getApplicationContext(), "keep-alive-task");
-        // Fork: keep non-wakeup ELAPSED_REALTIME alarm armed alongside WorkManager
+        // Fork: keep non-wakeup ELAPSED_REALTIME alarm & persisted wake job armed alongside WorkManager
         KeepAliveManager.scheduleWakeAlarm(getApplicationContext());
+        KeepAliveManager.schedulePersistedWakeJob(getApplicationContext(), false);
         // Fork: also reconcile ScreenState/Telemetry and nudge ntfy command stream for non-BT drives
         com.kooo.evcam.alarm.SnapshotCommands.wakeFromKeepAlive(getApplicationContext());
         return Result.success();

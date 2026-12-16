@@ -434,8 +434,9 @@ public final class ScreenState {
             endSettle();
         }
         if (before.unknownSinceMs == 0 && next.unknownSinceMs > 0) {
-            BlackBox.noteImportant("车辆信号读不到屏幕和点火（车辆接口 " + link + "）：先照亮着算，最多 "
-                    + ScreenTransitions.LOST_MAX_MS / 60_000L + " 分钟，到时还读不到按人不在算");
+            BlackBox.noteImportant("Vehicle signals unreadable for screen/ignition (car link " + link
+                    + "): treating as lit for up to " + ScreenTransitions.LOST_MAX_MS / 60_000L
+                    + " min before assuming absent");
         }
         move(next, event, ignition);
         scheduleLostCheck(next, now);
@@ -475,7 +476,7 @@ public final class ScreenState {
         if (settle == Settle.WAKE) {
             // 安卓亮了一下，醒来那一遍车辆信号还没读回来就又熄屏：不算醒，还算车机睡着（C6）。安卓熄屏着，轮询照常
             endSettle();
-            BlackBox.noteImportant("安卓亮屏（" + wakeHow + "）又熄屏了，没等到车辆信号：还算车机睡着");
+            BlackBox.noteImportant("Android woke (" + wakeHow + ") then turned off before vehicle signals arrived: still sleeping");
             drainWhenKnown();
             return;
         }
@@ -555,7 +556,7 @@ public final class ScreenState {
         endSettle();
         Context context = app;
         if (context != null && !interactive(context)) {
-            BlackBox.noteImportant("安卓亮屏（" + wakeHow + "）又熄屏了，没等到车辆信号：还算车机睡着");
+            BlackBox.noteImportant("Android woke (" + wakeHow + ") then turned off before vehicle signals arrived: still sleeping");
             drainWhenKnown();
             return;
         }
@@ -670,7 +671,7 @@ public final class ScreenState {
                 }
             } catch (RuntimeException e) {
                 AppLog.e(TAG, "edge " + edge + " failed", e);
-                BlackBox.noteImportant("熄屏判断：" + edge + " 这一步出错（" + e + "），后面的没做完");
+                BlackBox.noteImportant("ScreenState: edge " + edge + " failed (" + e + ")");
             }
         }
         // 停车（相机以外的什么时候放开、人回来怎么拿回）和灵动贴要知道的那几下：一处管
@@ -684,28 +685,28 @@ public final class ScreenState {
      */
     private static void noteUnpoweredLit(Facts before, Facts after, long now) {
         if (before.unpoweredLitAtMs == 0 && after.unpoweredLitAtMs > 0) {
-            BlackBox.noteImportant("屏幕亮了，车没通电（点火 ACC 或更低）：照熄屏算，不当亮屏（screen_power_event="
-                    + VehicleScreen.eventText(after.event) + "、点火=" + VehicleScreen.ignitionText(after.ignition) + "）");
+            BlackBox.noteImportant("Screen lit while car unpowered (ign ACC or lower): kept dark (screen_power_event="
+                    + VehicleScreen.eventText(after.event) + ", ign=" + VehicleScreen.ignitionText(after.ignition) + ")");
         } else if (before.unpoweredLitAtMs > 0 && after.unpoweredLitAtMs == 0 && after.state.dark()) {
-            BlackBox.noteImportant("车没通电时屏幕亮着的那一段完了，还是熄屏（screen_power_event="
-                    + VehicleScreen.eventText(after.event) + "、点火=" + VehicleScreen.ignitionText(after.ignition)
-                    + "），亮了 " + (now - before.unpoweredLitAtMs) / 1000 + " 秒");
+            BlackBox.noteImportant("Unpowered screen-lit period ended, still dark (screen_power_event="
+                    + VehicleScreen.eventText(after.event) + ", ign=" + VehicleScreen.ignitionText(after.ignition)
+                    + "), lasted " + (now - before.unpoweredLitAtMs) / 1000 + "s");
         }
     }
 
     /** E1：亮 → 黑。 */
     private static void wentDark(Facts before, Facts after) {
-        BlackBox.noteImportant("熄屏（" + (after.source == Source.ANDROID
-                ? "安卓熄屏；车辆信号 screen_power_event=" + VehicleScreen.eventText(after.event)
-                + "、点火=" + VehicleScreen.ignitionText(after.ignition)
+        BlackBox.noteImportant("Screen dark (" + (after.source == Source.ANDROID
+                ? "Android screen off; screen_power_event=" + VehicleScreen.eventText(after.event)
+                + ", ign=" + VehicleScreen.ignitionText(after.ignition)
                 : after.source == Source.LOST
-                ? "车辆信号 " + ScreenTransitions.LOST_MAX_MS / 60_000L
-                + " 分钟读不到屏幕和点火，这期间没人碰过应用：按人不在算；安卓还亮着"
-                : "车辆信号：screen_power_event"
+                ? "vehicle signals lost for " + ScreenTransitions.LOST_MAX_MS / 60_000L
+                + " min with no touch: assumed absent; Android still on"
+                : "vehicle signals: screen_power_event"
                 + VehicleScreen.change(VehicleScreen.eventText(before.event), VehicleScreen.eventText(after.event))
-                + "、点火" + VehicleScreen.change(VehicleScreen.ignitionText(before.ignition),
-                VehicleScreen.ignitionText(after.ignition)) + "；安卓还亮着")
-                + "）");
+                + ", ign" + VehicleScreen.change(VehicleScreen.ignitionText(before.ignition),
+                VehicleScreen.ignitionText(after.ignition)) + "; Android still on")
+                + ")");
         // 下车之前的证据到此作废：再亮要人再拉一次车门、再碰一次应用；这一下还读到开着的车门，要先关上、再拉开才算
         Telemetry telemetry = Telemetry.get();
         EVIDENCE.wentDark(telemetry.carLinkConnected() && doorOpen(telemetry.readings()));
@@ -717,7 +718,7 @@ public final class ScreenState {
             } catch (RuntimeException e) {
                 // 一个监听者出错不挡后面的：别的照样放开
                 AppLog.e(TAG, "onScreenOff failed in " + listener, e);
-                BlackBox.noteImportant("熄屏判断：一个监听者熄屏那一步出错（" + e + "），后面的照做");
+                BlackBox.noteImportant("ScreenState: listener onScreenOff failed (" + e + "), continuing");
             }
         }
         if (after.state.androidOff) {
@@ -728,9 +729,10 @@ public final class ScreenState {
     /** E2：黑着，安卓熄屏 —— 车机要睡。显示屏的状态 DisplayWatch 早一秒已经记过，这里不再现问（C19）。 */
     private static void headUnitSleeps(Facts after) {
         long darkMs = after.darkAtMs > 0 ? after.androidOffAtMs - after.darkAtMs : -1;
-        BlackBox.noteImportant("车机要睡（安卓熄屏）：" + (darkMs < 0 ? "熄屏起点不明" : "熄屏后 +" + darkMs / 1000 + " 秒")
-                + "；车辆信号 screen_power_event=" + VehicleScreen.eventText(after.event)
-                + "、点火=" + VehicleScreen.ignitionText(after.ignition));
+        BlackBox.noteImportant("Head unit sleeping (Android off): "
+                + (darkMs < 0 ? "dark start unknown" : "+" + darkMs / 1000 + "s after dark")
+                + "; screen_power_event=" + VehicleScreen.eventText(after.event)
+                + ", ign=" + VehicleScreen.ignitionText(after.ignition));
         // 车机要睡由相机管家自己判（ChannelRules.headUnitSleeps：安卓熄屏、没在开车），录像停不停也是它定
         // （2026-11-02「熄屏判断收归通道调度」，以前这里先叫录像那一侧照它那张表判）。
         // 相机：通道眼里的熄屏也看安卓熄没熄屏（车机要睡不等黑满 30 秒，ChannelRules.darkForChannel）—— 叫醒调度，不等下一个两秒
@@ -747,10 +749,11 @@ public final class ScreenState {
     private static void wokeWhileDark(Facts after) {
         MAIN.removeCallbacks(WAKE_POLL);
         long darkMs = after.darkAtMs > 0 ? SystemClock.elapsedRealtime() - after.darkAtMs : -1;
-        BlackBox.noteImportant("安卓亮屏（" + wakeHow + "），没有人在车上的证据（screen_power_event="
-                + VehicleScreen.eventText(after.event) + "、点火=" + VehicleScreen.ignitionText(after.ignition)
-                + (wakeCapped ? "；车辆信号 " + WAKE_SETTLE_MAX_MS / 1000 + " 秒内没读回来" : "")
-                + "）：车机醒着、屏幕黑着，什么都不恢复" + (darkMs < 0 ? "" : "，熄屏后 +" + darkMs / 1000 + " 秒"));
+        BlackBox.noteImportant("Android woke (" + wakeHow + ") without human presence evidence (screen_power_event="
+                + VehicleScreen.eventText(after.event) + ", ign=" + VehicleScreen.ignitionText(after.ignition)
+                + (wakeCapped ? "; vehicle signals timed out after " + WAKE_SETTLE_MAX_MS / 1000 + "s" : "")
+                + "): head unit awake, screen dark, holding restore"
+                + (darkMs < 0 ? "" : ", +" + darkMs / 1000 + "s after dark"));
         wakeCapped = false;
         // 相机：安卓又亮了，通道眼里的熄屏照黑了多久算（ChannelRules.darkForChannel）—— 叫醒调度（哨兵模式那一条照它自己的规矩）
         com.kooo.evcam.camera.CameraKeeper.factsChanged();
@@ -767,15 +770,15 @@ public final class ScreenState {
         Telemetry telemetry = Telemetry.get();
         boolean seat = telemetry.carLinkConnected() && seatTaken(telemetry.readings());
         // 总原则（规格 §0）：停车熄屏是特殊情况；人回来了，特殊情况就结束了，回到用户设定的状态
-        BlackBox.noteImportant("亮屏（" + (after.state.vehicle == null ? "这台车机没有车辆接口，只看安卓：安卓亮着"
-                : (door ? "拉开过车门 " + (doorWhich == null ? "" : doorWhich + " ") : "")
-                + (touch ? "碰过应用 " + touchHow + " " : "") + (seat ? "驾驶座有人" : "")
-                + "；车辆信号：screen_power_event"
+        BlackBox.noteImportant("Screen lit (" + (after.state.vehicle == null ? "no vehicle API, Android-only: Android on"
+                : (door ? "door=" + (doorWhich == null ? "open " : doorWhich + " ") : "")
+                + (touch ? "touch=" + touchHow + " " : "") + (seat ? "driverSeat=occupied" : "")
+                + "; vehicle: screen_power_event"
                 + VehicleScreen.change(VehicleScreen.eventText(before.event), VehicleScreen.eventText(after.event))
-                + "、点火" + VehicleScreen.change(VehicleScreen.ignitionText(before.ignition),
+                + ", ign" + VehicleScreen.change(VehicleScreen.ignitionText(before.ignition),
                 VehicleScreen.ignitionText(after.ignition)))
-                + (before.state.androidOff ? "；安卓：" + wakeHow : "")
-                + "）" + (darkMs < 0 ? "" : "，熄屏 " + darkMs / 1000 + " 秒"));
+                + (before.state.androidOff ? "; Android: " + wakeHow : "")
+                + ")" + (darkMs < 0 ? "" : ", dark for " + darkMs / 1000 + "s"));
         wakeCapped = false;
         // 停车结束、车辆信号先恢复：下面相机管家、恢复、各监听者这一下看的读数、登记的浮点和定位都是恢复了的
         Parked.leave();
@@ -789,7 +792,7 @@ public final class ScreenState {
                 listener.onScreenOn();
             } catch (RuntimeException e) {
                 AppLog.e(TAG, "onScreenOn failed in " + listener, e);
-                BlackBox.noteImportant("熄屏判断：一个监听者亮屏那一步出错（" + e + "），后面的照做");
+                BlackBox.noteImportant("ScreenState: listener onScreenOn failed (" + e + "), continuing");
             }
         }
     }
@@ -808,10 +811,11 @@ public final class ScreenState {
         }
         poweredAloneNoted = alone;
         if (alone) {
-            BlackBox.noteImportant("车通电了（点火=" + VehicleScreen.ignitionText(ignition)
-                    + "），没有人的证据（没拉开过车门、没碰过应用、驾驶座没人）：照熄屏算，不恢复");
+            BlackBox.noteImportant("Car powered (ign=" + VehicleScreen.ignitionText(ignition)
+                    + ") without human presence evidence (no door/touch/seat): kept dark, holding restore");
         } else if (s.dark()) {
-            BlackBox.noteImportant("车通电、没有人的证据的那一段完了，还是熄屏（点火=" + VehicleScreen.ignitionText(ignition) + "）");
+            BlackBox.noteImportant("Powered-without-presence period ended, still dark (ign="
+                    + VehicleScreen.ignitionText(ignition) + ")");
         }
     }
 
@@ -821,19 +825,19 @@ public final class ScreenState {
      */
     private static void noteRemoteMove(RemoteMove.Change change, long now) {
         if (change == RemoteMove.Change.STARTED) {
-            BlackBox.noteImportant("遥控挪车（推断）：熄屏、没有人的证据，挂了 " + REMOTE.gear()
-                    + " 挡、主驾座椅没人 —— 照没人在车上处理（只记录：熄屏、停车、相机照旧），这一段的变化照常一项一行，"
-                    + "完了写一行汇总；哨兵模式 " + REMOTE.sentryAtStart());
+            BlackBox.noteImportant("Remote move (inferred): dark, no presence, gear=" + REMOTE.gear()
+                    + ", driver seat empty (keeping dark/parked; sentry=" + REMOTE.sentryAtStart() + ")");
         } else if (change == RemoteMove.Change.ENDED) {
             RemoteMove.End end = REMOTE.end();
             long lag = REMOTE.quietLagMs(now);
-            BlackBox.noteImportant("遥控挪车（推断）完了（"
-                    + (end == RemoteMove.End.PERSON ? "有了人的证据" : end == RemoteMove.End.SLEEP ? "车机要睡"
-                    : "挡位回到 P、点火掉到 ACC 或更低满 " + RemoteMove.QUIET_MS / 1000 + " 秒")
-                    + "）：历时 " + REMOTE.durationMs(now) / 1000 + " 秒；挂挡 D " + REMOTE.drive() + " 次、R "
-                    + REMOTE.reverse() + " 次、N " + REMOTE.neutral() + " 次；点火通电 " + REMOTE.powerOn() + " 次、断电 "
-                    + REMOTE.powerOff() + " 次；哨兵模式 " + REMOTE.sentryAtStart() + " → " + REMOTE.sentryNow()
-                    + (lag > 0 ? "；停稳在 " + lag / 1000 + " 秒前" : ""));
+            BlackBox.noteImportant("Remote move (inferred) ended ("
+                    + (end == RemoteMove.End.PERSON ? "human presence detected" : end == RemoteMove.End.SLEEP ? "head unit sleeping"
+                    : "gear P & ign<=ACC for " + RemoteMove.QUIET_MS / 1000 + "s")
+                    + "): duration " + REMOTE.durationMs(now) / 1000 + "s; gear D=" + REMOTE.drive()
+                    + " R=" + REMOTE.reverse() + " N=" + REMOTE.neutral()
+                    + "; ign on=" + REMOTE.powerOn() + " off=" + REMOTE.powerOff()
+                    + "; sentry " + REMOTE.sentryAtStart() + "->" + REMOTE.sentryNow()
+                    + (lag > 0 ? "; settled " + lag / 1000 + "s ago" : ""));
         }
     }
 

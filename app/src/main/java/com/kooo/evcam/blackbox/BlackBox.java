@@ -165,126 +165,96 @@ public final class BlackBox {
             return;
         }
         startedAtMs = SystemClock.elapsedRealtime();
-        noteImportant("==== 进程启动，起因: " + starter + " ====");
-        // 重启判断别人马上要用（UserExit），留在调用线程；其余都是读文件、问系统，去黑匣子线程做
+        noteImportant("==== Process started, starter: " + starter + " ====");
         noteBootIfNew(appContext, starter);
         final Context app = appContext;
         BOX.post(() -> {
             noteVersionIfNew(app);
-            // 这一次进程起来时开关是什么样的 —— 事后看一段时间线，才知道当时在什么设置下
-            noteImportant("开关: " + describeSwitches(app));
+            noteImportant("Switches: " + describeSwitches(app));
             appendPreviousExits();
         });
     }
 
-    /**
-     * 「起因」永远是最先跑到的那一处（现在是 Application），分不出真正是谁把进程拉起来的。
-     * 所以它之后<b>第一个</b>跑到的周期任务 / 主界面另记一行 —— 它才是拉起者（保活只剩周期任务，2026-11-21）。
-     * 服务不算：服务都是我们自己起的，不是拉起者。
-     */
     private static void noteStarterIfInformative(String starter) {
         if (starterNoted || starter == null) {
             return;
         }
-        boolean informative = starter.equals("WorkManager") || starter.startsWith("Activity:");
+        boolean informative = starter.equals("WorkManager")
+                || starter.equals("WakeAlarm")
+                || starter.equals("PersistedJob")
+                || starter.equals("BtWake")
+                || starter.startsWith("BootReceiver")
+                || starter.startsWith("Activity:");
         if (!informative) {
             return;
         }
         starterNoted = true;
-        noteImportant("拉起者: " + starter + "（进程启动后 "
-                + (SystemClock.elapsedRealtime() - startedAtMs) + " ms）");
+        noteImportant("Launched by: " + starter + " (+"
+                + (SystemClock.elapsedRealtime() - startedAtMs) + " ms after process start)");
     }
 
-    /** 这个进程是不是车机重启后第一次运行。用户退出的标记按规格 §2.5 在真正开机时清掉，靠它。 */
     public static boolean rebootedSinceLastRun() {
         return rebootedSinceLastRun;
     }
 
-    /**
-     * 几个和启动、保活、相机去留相关的开关，一行。
-     *
-     * <p>进程每次启动记一遍，诊断报告导出时再列一遍，设置页里改动时另记一笔 ——
-     * 于是任何一段时间线都能对上当时的开关。只列会影响「谁在什么时候用相机」的那几个；
-     * 全部设置的原始值在诊断报告 6.1 里。</p>
-     */
     public static String describeSwitches(Context context) {
         if (context == null) {
-            return "(没有 context)";
+            return "(no context)";
         }
         try {
             com.kooo.evcam.AppConfig c = new com.kooo.evcam.AppConfig(context);
-            return "开机自启动=" + onOff(c.isAutoStartOnBoot())
-                    + " 自动录制=" + onOff(c.isAutoStartRecording())
-                    + " 熄屏录制=" + onOff(c.isScreenOffRecordingEnabled())
+            return "autoStartOnBoot=" + onOff(c.isAutoStartOnBoot())
+                    + " autoRecord=" + onOff(c.isAutoStartRecording())
+                    + " screenOffWakeRec=" + onOff(c.isScreenOffRecordingEnabled())
                     + (c.isScreenOffRecordingStoredOn() && !c.isScreenOffRecordingEnabled()
-                            ? "(存着是开，开发者选项没解锁，没生效)" : "")
-                    + (c.isScreenOffRecordingEnabled() ? "(最多 " + c.getScreenOffWakeMinutes() + " 分钟不让睡)" : "")
-                    + " 熄屏持续录制=" + onOff(c.isScreenOffKeepRecording())
-                    + " 超级镜子=" + onOff(c.isRearViewEnabled())
-                    + " 按键模式=" + onOff(c.isRearViewButtonMode())
-                    + " 盲区画面=" + onOff(c.isSideViewEnabled())
-                    + " 录制悬浮按钮=" + onOff(c.isRecordingFloatingEnabled())
-                    + " 哨兵提醒=" + sentryAlerts(context);
+                            ? "(stored_on_dev_locked)" : "")
+                    + (c.isScreenOffRecordingEnabled() ? "(max_" + c.getScreenOffWakeMinutes() + "m)" : "")
+                    + " screenOffKeepRec=" + onOff(c.isScreenOffKeepRecording())
+                    + " superMirror=" + onOff(c.isRearViewEnabled())
+                    + " mirrorBtnMode=" + onOff(c.isRearViewButtonMode())
+                    + " sideView=" + onOff(c.isSideViewEnabled())
+                    + " floatingBtn=" + onOff(c.isRecordingFloatingEnabled())
+                    + " sentryAlerts=" + sentryAlerts(context);
         } catch (Throwable t) {
-            return "(读开关失败: " + t + ")";
+            return "(failed to read switches: " + t + ")";
         }
     }
 
     private static String onOff(boolean on) {
-        return on ? "开" : "关";
+        return on ? "ON" : "OFF";
     }
 
-    /** 哨兵提醒开没开、用哪个服务、附不附画面；话题、服务器不写（{@code alarm.AlertStore}）。 */
     private static String sentryAlerts(Context context) {
         com.kooo.evcam.alarm.AlertStore alerts = com.kooo.evcam.alarm.AlertStore.of(context);
         if (!alerts.isOn()) {
-            return "关";
+            return "OFF";
         }
-        return alerts.service() + (alerts.picture() ? "(附带画面)" : "") + (alerts.ready() ? "" : "(没配好)");
+        return alerts.service() + (alerts.picture() ? "(photo)" : "") + (alerts.ready() ? "" : "(unconfigured)");
     }
 
-    /**
-     * 熄屏期间那几步（停录、放开相机、每一路关完、整轮关完、放唤醒锁）后面带的「，熄屏后 +N ms」；亮着时是空串。
-     * 熄屏 v3 起「熄屏后」从屏幕真黑的那一刻算（车辆信号判的，车主下车那一下；{@code ScreenState.darkForMs}），
-     * 格式不变（「，熄屏后 +Nms」，旧的分析脚本照样读）。黑着时安卓也熄屏了（车机要睡：哨兵模式没开时离车约 4–6 分钟后，
-     * 3–5 秒后进程就被结束），后面再带「、安卓熄屏起 +N ms」：车机要睡那几步赶没赶在进程没了之前，对着「车机要睡」那一行就看得出。
-     */
     public static String afterScreenOff() {
         long ms = com.kooo.evcam.screen.ScreenState.darkForMs();
         if (ms < 0) {
             return "";
         }
         long off = com.kooo.evcam.screen.ScreenState.androidOffForMs();
-        return "，熄屏后 +" + ms + "ms" + (off < 0 ? "" : "、安卓熄屏起 +" + off + "ms");
+        return ", screenOff +" + ms + "ms" + (off < 0 ? "" : ", androidOff +" + off + "ms");
     }
 
-    /** 已经接上了没有。没接上时事件先攒在内存里。 */
     public static boolean isAttached() {
         return appContext != null;
     }
 
-    // ================================================================= 记
+    // ================================================================= Note
 
-    /** 普通事件：写盘并 flush，但不等落盘。 */
     public static void note(String event) {
         write(event, false);
     }
 
-    /**
-     * 要紧的事件：写完还要 fsync。
-     *
-     * <p>进程启动、退出、服务销毁这类 —— 记完下一刻可能就没了，不能赌缓存。
-     * 写在黑匣子线程上；退出、崩溃那两条路用 {@link #flush} 等它写完。</p>
-     */
     public static void noteImportant(String event) {
         write(event, true);
     }
 
-    /**
-     * 高频事件：第一次立刻记，之后只计数，每 {@link #COUNT_FLUSH_MS} 汇总一行。
-     *
-     * @param kind 事件种类，例如广播的 action
-     */
     public static void count(String kind) {
         boolean firstTime;
         synchronized (LOCK) {
@@ -299,12 +269,11 @@ public final class BlackBox {
             slot[0]++;
         }
         if (firstTime) {
-            note("首次收到: " + kind);
+            note("First seen: " + kind);
         }
         flushCountsIfDue();
     }
 
-    /** 汇总一行「这五分钟里各种事件来了多少次」。 */
     public static void flushCountsIfDue() {
         long now = SystemClock.elapsedRealtime();
         StringBuilder line = null;
@@ -313,7 +282,7 @@ public final class BlackBox {
                 return;
             }
             lastCountFlushMs = now;
-            line = new StringBuilder("计数汇总:");
+            line = new StringBuilder("Event counts:");
             for (Map.Entry<String, int[]> entry : COUNTS.entrySet()) {
                 line.append(' ').append(shortAction(entry.getKey()))
                         .append('=').append(entry.getValue()[0]);
@@ -399,17 +368,13 @@ public final class BlackBox {
                 }
             }
         } catch (Throwable t) {
-            AppLog.w(TAG, "写黑匣子失败: " + t);
+            AppLog.w(TAG, "Failed writing BlackBox: " + t);
         }
         List<String> lines = batch != null ? batch : new ArrayList<>(1);
         lines.add(line);
         USB.post(() -> writeUsb(lines, sync));
     }
 
-    /**
-     * 写 U 盘上那一份（U 盘线程）：存储位置是 U 盘、盘此刻在才写。不在、写不进就记着少了几行，接上时先说一句。
-     * 要紧的那几行照样 fsync —— 车机下电时 U 盘一起没电。
-     */
     private static void writeUsb(List<String> lines, boolean sync) {
         Context context = appContext;
         File dir = context == null ? null : StorageHelper.usbLogDir(context);
@@ -423,8 +388,8 @@ public final class BlackBox {
             try (FileOutputStream out = new FileOutputStream(file, true);
                  Writer writer = new OutputStreamWriter(out, StandardCharsets.UTF_8)) {
                 if (usbMissed > 0) {
-                    writer.write(stamp() + "  （U 盘这一份从这里接上：之前 U 盘不在或写不进，少了 " + usbMissed
-                            + " 行，应用里的黑匣子有）\n");
+                    writer.write(stamp() + "  (USB log resumed here: missed " + usbMissed
+                            + " line(s) while USB was absent or unwritable; private log has them)\n");
                 }
                 for (String each : lines) {
                     writer.write(each);
@@ -441,7 +406,7 @@ public final class BlackBox {
             usbMissed += lines.size();
             if (!usbFailing) {
                 usbFailing = true;
-                AppLog.w(TAG, "写 U 盘上的黑匣子失败，接上时补一句少了几行: " + t);
+                AppLog.w(TAG, "Failed writing USB BlackBox: " + t);
             }
         }
     }
@@ -464,21 +429,15 @@ public final class BlackBox {
                 return;
             }
             if (!file.renameTo(old)) {
-                AppLog.w(TAG, "轮换失败，继续往原文件写");
+                AppLog.w(TAG, "BlackBox rotation failed, continuing with original file");
             }
         } catch (Throwable t) {
-            AppLog.w(TAG, "轮换出错: " + t);
+            AppLog.w(TAG, "BlackBox rotation error: " + t);
         }
     }
 
-    // ================================================================= 上一条命是怎么没的
+    // ================================================================= Previous exits
 
-    /**
-     * 把系统记的「上几次进程退出原因」并进同一条时间线。
-     *
-     * <p>进程被杀的那一刻我们什么都跑不了，但系统替我们记了 —— 是内存不足、是用户操作、
-     * 还是崩溃，这里一次性补上。</p>
-     */
     private static void appendPreviousExits() {
         Context context = appContext;
         if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -492,12 +451,10 @@ public final class BlackBox {
             List<ApplicationExitInfo> exits =
                     am.getHistoricalProcessExitReasons(context.getPackageName(), 0, 5);
             if (exits == null || exits.isEmpty()) {
-                note("（系统没有记录过上一次进程退出）");
+                note("(system has no recorded previous process exits)");
                 return;
             }
             noteNewestAnrTrace(context, exits);
-            // 系统留着最近几次，同一次退出以后每次进程启动都会再列出来 —— 只抄没抄过的。
-            // 「本该有却没有」照样看得出：用户退出那一行后面，没跟着一条自己退的记录
             SharedPreferences seen = context.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE);
             long lastSeen = seen.getLong(KEY_LAST_EXIT, 0L);
             long newest = lastSeen;
@@ -506,38 +463,25 @@ public final class BlackBox {
                     continue;
                 }
                 newest = Math.max(newest, exit.getTimestamp());
-                note("上次退出: " + wallClock(exit.getTimestamp())
+                note("Previous exit: " + wallClock(exit.getTimestamp())
                         + " pid=" + exit.getPid()
-                        + " 原因=" + reasonName(exit.getReason())
+                        + " reason=" + reasonName(exit.getReason())
                         + " status=" + exit.getStatus()
-                        + " 当时重要性=" + exit.getImportance()
+                        + " importance=" + exit.getImportance()
                         + (exit.getDescription() != null ? " (" + exit.getDescription() + ")" : ""));
             }
             if (newest > lastSeen) {
                 seen.edit().putLong(KEY_LAST_EXIT, newest).apply();
             }
         } catch (Throwable t) {
-            AppLog.w(TAG, "读进程退出原因失败: " + t);
+            AppLog.w(TAG, "Failed reading historical exit reasons: " + t);
         }
     }
 
-    /** 上一次见到的「车机开机时刻」（墙钟）与当时的开机时长。 */
     private static final String KEY_BOOT_WALL = "boot_wall_ms";
     private static final String KEY_BOOT_ELAPSED = "boot_elapsed_ms";
-    /** 墙钟开机后常被校时拨动，差这么多以内当作同一次开机。 */
     private static final long SAME_BOOT_SLACK_MS = 5 * 60 * 1000L;
 
-    /**
-     * 车机是不是换了一次开机。
-     *
-     * <p>平时停车是深睡，进程不死；真正重启很少见，却决定了「开机后 App 能不能自己回来」。
-     * 2026-09-22 那一次重启之后，我们的代码直到用户手动打开才运行 —— 但只有这一个样本。
-     * 所以每次进程启动都记下这一次开机的时刻：和上次见到的不一样，就是重启过，
-     * 顺便写下开机多久之后我们才第一次运行、是被什么拉起来的。攒几次，结论就有了。</p>
-     *
-     * <p>判据两条，满足一条就算：开机时长比上次记的还短（计时从头来过了）；
-     * 或者按墙钟倒推的开机时刻差了五分钟以上。</p>
-     */
     private static void noteBootIfNew(Context context, String starter) {
         try {
             long elapsed = SystemClock.elapsedRealtime();
@@ -550,25 +494,18 @@ public final class BlackBox {
                     || Math.abs(bootWall - lastWall) > SAME_BOOT_SLACK_MS);
             seen.edit().putLong(KEY_BOOT_WALL, bootWall).putLong(KEY_BOOT_ELAPSED, elapsed).apply();
             if (first) {
-                noteImportant("车机本次开机于 " + wallClock(bootWall) + "（第一次记录）");
+                noteImportant("Head unit booted at " + wallClock(bootWall) + " (first record)");
             } else if (rebooted) {
                 rebootedSinceLastRun = true;
-                noteImportant("车机重启过：本次开机于 " + wallClock(bootWall)
-                        + "（上次记录的开机 " + wallClock(lastWall) + "），开机 "
-                        + (elapsed / 60000) + " 分钟后我们才第一次运行，起因 " + starter);
+                noteImportant("Head unit REBOOTED: current boot " + wallClock(bootWall)
+                        + " (prev boot " + wallClock(lastWall) + "), first app run "
+                        + (elapsed / 60000) + " min after boot, starter=" + starter);
             }
         } catch (Throwable t) {
             AppLog.w(TAG, "noteBootIfNew: " + t);
         }
     }
 
-    /**
-     * 版本变了就记一行。
-     *
-     * <p>装新版时，系统用信号结束还在跑的旧进程，下面「上次退出」里就是一条「收到信号」。
-     * 不记这一行，看的人会以为是被谁强杀了或者崩了 —— 2026-09-26 从 1.42.0 升 1.43.0
-     * 就被这样误读过一次。</p>
-     */
     private static void noteVersionIfNew(Context context) {
         try {
             android.content.pm.PackageInfo info = context.getPackageManager()
@@ -578,9 +515,9 @@ public final class BlackBox {
             String last = seen.getString(KEY_LAST_VERSION, null);
             if (now != null && !now.equals(last)) {
                 seen.edit().putString(KEY_LAST_VERSION, now).apply();
-                noteImportant(last == null ? "版本 " + now + "（第一次记录）"
-                        : "版本变了：" + last + " → " + now
-                                + "（装新版时旧进程是被系统用信号结束的，紧挨着的「收到信号」退出多半就是它）");
+                noteImportant(last == null ? "Version " + now + " (first record)"
+                        : "Version changed: " + last + " -> " + now
+                                + " (adjacent SIGNALED exit is expected from upgrade)");
             }
             noteFirstRunOfInstall(seen, info.lastUpdateTime);
         } catch (Throwable t) {
@@ -588,50 +525,28 @@ public final class BlackBox {
         }
     }
 
-    /**
-     * 装了一次（新版、或者同一版重装）之后第一次运行：一行「这一版装好 X 秒后第一次运行（安装于 …）」（项目所有者 2026-10-15 批准，2.11.5 第 D4 项）。
-     * X 从装好（{@code PackageInfo.lastUpdateTime}）算到这个进程起来那一刻。
-     *
-     * <p>为什么：2.11.1–2.11.4 每一次装完第一次开环视都 15 秒没画面（rel_final §5），装完到打开隔了多久、从哪里打开的，只能事后猜；
-     * 下一次装（测试 T1）看这一行就知道。只认装的时刻变了，和版本号无关。</p>
-     */
     private static void noteFirstRunOfInstall(SharedPreferences seen, long installedAt) {
         if (installedAt <= 0 || seen.getLong(KEY_LAST_INSTALL, 0L) == installedAt) {
             return;
         }
         seen.edit().putLong(KEY_LAST_INSTALL, installedAt).apply();
         long startedWall = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - startedAtMs);
-        noteImportant("这一版装好 " + String.format(Locale.US, "%.1f", (startedWall - installedAt) / 1000f)
-                + " 秒后第一次运行（安装于 " + wallClock(installedAt) + "）");
+        noteImportant("First run of install +" + String.format(Locale.US, "%.1f", (startedWall - installedAt) / 1000f)
+                + "s after install (installed " + wallClock(installedAt) + ")");
     }
 
-    /** 上次进程起来时的版本号。 */
     private static final String KEY_LAST_VERSION = "last_version";
-    /** 上一次记下的装好的时刻（{@code PackageInfo.lastUpdateTime}）：变了就是装完之后第一次运行。 */
     private static final String KEY_LAST_INSTALL = "last_install_ts";
-    /** 抄过的最后一次 ANR 的时间戳存在这里，同一次 ANR 只抄一遍。 */
     private static final String SEEN_PREFS = "blackbox_seen";
     private static final String KEY_LAST_ANR = "last_anr_ts";
-    /** 抄过的最近一次进程退出的时间戳。 */
     private static final String KEY_LAST_EXIT = "last_exit_ts";
-    /** 主线程抄多少帧。够看出卡在哪一个调用里就行。 */
     private static final int ANR_FRAMES = 25;
 
-    /**
-     * ANR 的那一次，把主线程卡在哪抄进来。
-     *
-     * <p>2026-09-24 那次进程是以 ANR 结束的（弹出「应用无响应」，用户点了关闭），
-     * 可当时没有任何东西说明主线程卡在哪 —— 只能从旁证猜。系统其实替 ANR 留了一份
-     * 线程快照（{@code getTraceInputStream}），只是要等进程重新起来才读得到，所以放在这里。</p>
-     *
-     * <p>只抄 {@code "main"} 那一段：ANR 问的就是它。同一次 ANR 以后每次启动都会出现在
-     * 「上次退出」里，所以记下时间戳，只抄一遍。每一帧单独一行，保持「一行一件事」。</p>
-     */
     private static void noteNewestAnrTrace(Context context, List<ApplicationExitInfo> exits) {
         ApplicationExitInfo anr = null;
         for (ApplicationExitInfo exit : exits) {
             if (exit.getReason() == ApplicationExitInfo.REASON_ANR) {
-                anr = exit;   // 系统按新到旧给，第一个就是最近的
+                anr = exit;
                 break;
             }
         }
@@ -645,10 +560,10 @@ public final class BlackBox {
         seen.edit().putLong(KEY_LAST_ANR, anr.getTimestamp()).apply();
 
         List<String> frames = mainThreadOf(anr);
-        noteImportant("ANR 现场：" + wallClock(anr.getTimestamp()) + " pid=" + anr.getPid()
-                + (frames.isEmpty() ? "，系统没留主线程快照" : "，主线程如下"));
+        noteImportant("ANR trace: " + wallClock(anr.getTimestamp()) + " pid=" + anr.getPid()
+                + (frames.isEmpty() ? ", no main thread trace available" : ", main thread:"));
         for (String frame : frames) {
-            note("ANR 主线程 | " + frame);
+            note("ANR main | " + frame);
         }
     }
 
@@ -670,7 +585,7 @@ public final class BlackBox {
                     continue;
                 }
                 if (line.trim().isEmpty()) {
-                    break;   // 线程和线程之间隔一个空行
+                    break;
                 }
                 out.add(line.trim());
                 if (out.size() >= ANR_FRAMES) {
@@ -678,7 +593,7 @@ public final class BlackBox {
                 }
             }
         } catch (Throwable t) {
-            AppLog.w(TAG, "读 ANR 快照失败: " + t);
+            AppLog.w(TAG, "Failed reading ANR trace: " + t);
         }
         return out;
     }
@@ -686,37 +601,29 @@ public final class BlackBox {
     private static String reasonName(int reason) {
         switch (reason) {
             case ApplicationExitInfo.REASON_ANR: return "ANR";
-            case ApplicationExitInfo.REASON_CRASH: return "崩溃";
-            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "native崩溃";
-            case ApplicationExitInfo.REASON_DEPENDENCY_DIED: return "依赖进程没了";
-            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "占资源太多";
-            case ApplicationExitInfo.REASON_EXIT_SELF: return "自己退的(System.exit)";
-            case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: return "初始化失败";
-            case ApplicationExitInfo.REASON_LOW_MEMORY: return "内存不足";
-            case ApplicationExitInfo.REASON_OTHER: return "其它";
-            case ApplicationExitInfo.REASON_PERMISSION_CHANGE: return "权限变化";
-            case ApplicationExitInfo.REASON_SIGNALED: return "收到信号";
-            case ApplicationExitInfo.REASON_USER_REQUESTED: return "用户要求";
-            case ApplicationExitInfo.REASON_USER_STOPPED: return "用户停止";
-            case ApplicationExitInfo.REASON_UNKNOWN: return "未知";
+            case ApplicationExitInfo.REASON_CRASH: return "CRASH";
+            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "CRASH_NATIVE";
+            case ApplicationExitInfo.REASON_DEPENDENCY_DIED: return "DEPENDENCY_DIED";
+            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "EXCESSIVE_RESOURCE_USAGE";
+            case ApplicationExitInfo.REASON_EXIT_SELF: return "EXIT_SELF(System.exit)";
+            case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: return "INITIALIZATION_FAILURE";
+            case ApplicationExitInfo.REASON_LOW_MEMORY: return "LOW_MEMORY";
+            case ApplicationExitInfo.REASON_OTHER: return "OTHER";
+            case ApplicationExitInfo.REASON_PERMISSION_CHANGE: return "PERMISSION_CHANGE";
+            case ApplicationExitInfo.REASON_SIGNALED: return "SIGNALED";
+            case ApplicationExitInfo.REASON_USER_REQUESTED: return "USER_REQUESTED";
+            case ApplicationExitInfo.REASON_USER_STOPPED: return "USER_STOPPED";
+            case ApplicationExitInfo.REASON_UNKNOWN: return "UNKNOWN";
             default: return "reason=" + reason;
         }
     }
 
-    // ================================================================= 导出
+    // ================================================================= Export
 
-    /**
-     * 诊断报告 / 保存日志用。只取末尾一段，完整的在文件里。
-     *
-     * <p>连上一份（轮换下来的 {@link #OLD_FILE}）一起取。刚轮换过时，新的那份只有几十行，
-     * 出事的那一段全在上一份里 —— 2026-09-26 就是这样：12:40 刚轮换，12:30 前后
-     * 环视相机坏掉的那一段，导出来一行都没有。</p>
-     */
     public static String export(Context context, int maxChars) {
         if (context == null) {
-            return "（没有上下文）\n";
+            return "(no context)\n";
         }
-        // 把还在排队的先写完，报告才是最新的
         flush(500);
         StringBuilder sb = new StringBuilder();
         try {
@@ -724,7 +631,7 @@ public final class BlackBox {
             File file = new File(dir, FILE);
             File old = new File(dir, OLD_FILE);
             if (!file.isFile() && !old.isFile()) {
-                return "还没有记录。\n";
+                return "No entries yet.\n";
             }
             String text = tail(joined(readIfThere(old), readIfThere(file)), maxChars);
             sb.append(text);
@@ -732,41 +639,34 @@ public final class BlackBox {
                 sb.append('\n');
             }
         } catch (IOException e) {
-            sb.append("!! 读取失败: ").append(e).append('\n');
+            sb.append("!! Read failed: ").append(e).append('\n');
         }
         return sb.toString();
     }
 
-    /**
-     * U 盘那一份里，比 {@code shown}（报告里刚列出的私有目录那一份）更早的部分，只取末尾 {@code maxChars}。
-     *
-     * <p>App Lab 丢了、应用重装过以后，私有目录那一份从重装那一刻才开始，之前的时间线只在 U 盘上（项目所有者 2026-11-15）；
-     * 平时这一段就是更早的几天。</p>
-     */
     public static String exportUsbBefore(Context context, String shown, int maxChars) {
         File dir = context == null ? null : StorageHelper.usbLogDir(context);
         if (dir == null) {
-            return "（没有：存储位置不是 U 盘，或者 U 盘此刻不在）\n";
+            return "(none: storage is not USB, or USB drive is not mounted)\n";
         }
         try {
             String usb = joined(readIfThere(new File(dir, USB_OLD_FILE)), readIfThere(new File(dir, USB_FILE)));
             if (usb.isEmpty()) {
-                return "（U 盘上还没有）\n";
+                return "(none on USB yet)\n";
             }
             String older = olderPart(usb, shown);
             if (older == null) {
-                return "（和上面接不上：上面第一条不在 U 盘那一份里。下面是 U 盘那一份的末尾）\n" + tail(usb, maxChars);
+                return "(could not align with private log; showing tail of USB log)\n" + tail(usb, maxChars);
             }
             if (older.isEmpty()) {
-                return "（U 盘那一份没有比上面更早的）\n";
+                return "(no earlier entries on USB)\n";
             }
             return tail(older, maxChars);
         } catch (IOException e) {
-            return "!! 读取失败: " + e + "\n";
+            return "!! Read failed: " + e + "\n";
         }
     }
 
-    /** {@code usb} 里排在 {@code shown} 第一条记录之前的那些行；第一条不在 {@code usb} 里（对不上）时是 null。只认整行。 */
     static String olderPart(String usb, String shown) {
         String first = firstRecord(shown);
         if (first == null || usb == null) {
@@ -779,7 +679,6 @@ public final class BlackBox {
         return at < 0 ? null : usb.substring(0, at + 1);
     }
 
-    /** 第一条记录：跳过 {@link #tail} 加的「…」那句；一条都没有是 null。 */
     static String firstRecord(String shown) {
         if (shown == null) {
             return null;
@@ -797,7 +696,6 @@ public final class BlackBox {
                 ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
     }
 
-    /** 上一份接在前面：两份都是按时间往后写的，接起来还是一条时间线。 */
     static String joined(String older, String current) {
         if (older == null || older.isEmpty()) {
             return current == null ? "" : current;
@@ -805,7 +703,7 @@ public final class BlackBox {
         return (older.endsWith("\n") ? older : older + "\n") + (current == null ? "" : current);
     }
 
-    // ================================================================= 零碎
+    // ================================================================= Misc
 
     private static String stamp() {
         long up = SystemClock.uptimeMillis();
@@ -820,12 +718,6 @@ public final class BlackBox {
         return new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(new Date(millis));
     }
 
-    /**
-     * 只要末尾这么多字，而且<b>从完整的一行开始</b>。
-     *
-     * <p>从半行开始的时间线会让人把两条记录读成一条 —— 报告里最不该出现的就是
-     * 「看起来像真的」的假象。</p>
-     */
     static String tail(String text, int maxChars) {
         if (text == null) {
             return "";
@@ -836,11 +728,11 @@ public final class BlackBox {
         int from = text.length() - maxChars;
         int cut = text.indexOf('\n', from);
         String kept = cut < 0 ? text.substring(from) : text.substring(cut + 1);
-        return "…（更早的在文件里）\n" + kept;
+        return "… (earlier entries in file)\n" + kept;
     }
 
     /** 广播 action 太长，记短名就够认。 */
-    static String shortAction(String action) {
+    public static String shortAction(String action) {
         if (action == null) {
             return "null";
         }

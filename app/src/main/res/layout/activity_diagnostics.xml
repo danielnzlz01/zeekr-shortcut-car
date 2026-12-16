@@ -97,11 +97,20 @@
             android:text="@string/action_send_to_phone" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/diagnostics_refresh"
+            android:id="@+id/diagnostics_send_bt"
             style="@style/Widget.Cam.RailSmall"
             android:layout_width="0dp"
             android:layout_height="52dp"
             android:layout_marginEnd="8dp"
+            android:layout_weight="1"
+            android:text="@string/diag_btn_send_bt" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/diagnostics_refresh"
+            style="@style/Widget.Cam.RailSmall"
+            android:layout_width="0dp"
+            android:layout_height="52dp"
+            android:layout_marginEnd="0dp"
             android:layout_weight="1"
             android:text="@string/diag_btn_refresh" />
     </LinearLayout>

@@ -73,6 +73,7 @@ public class DiagnosticsActivity extends AppCompatActivity {
     private Button saveButton;
     private Button copyButton;
     private Button sendPhoneButton;
+    private Button sendBtButton;
     private Button refreshButton;
 
 
@@ -88,6 +89,7 @@ public class DiagnosticsActivity extends AppCompatActivity {
         saveButton = findViewById(R.id.diagnostics_save);
         copyButton = findViewById(R.id.diagnostics_copy);
         sendPhoneButton = findViewById(R.id.diagnostics_send_phone);
+        sendBtButton = findViewById(R.id.diagnostics_send_bt);
         refreshButton = findViewById(R.id.diagnostics_refresh);
 
         View close = findViewById(R.id.diagnostics_close);
@@ -105,6 +107,9 @@ public class DiagnosticsActivity extends AppCompatActivity {
         }
         if (sendPhoneButton != null) {
             sendPhoneButton.setOnClickListener(v -> sendToPhone());
+        }
+        if (sendBtButton != null) {
+            sendBtButton.setOnClickListener(v -> sendViaBluetooth());
         }
 
         runCollection();
@@ -195,6 +200,9 @@ public class DiagnosticsActivity extends AppCompatActivity {
         if (sendPhoneButton != null) {
             sendPhoneButton.setEnabled(enabled);
         }
+        if (sendBtButton != null) {
+            sendBtButton.setEnabled(enabled);
+        }
         if (refreshButton != null) {
             refreshButton.setEnabled(enabled);
         }
@@ -235,12 +243,12 @@ public class DiagnosticsActivity extends AppCompatActivity {
                 writer.close();
             }
 
-            AppLog.i(TAG, "诊断报告已保存: " + out.getAbsolutePath()
-                    + "（" + out.length() / 1024 + " KB）");
+            AppLog.i(TAG, "Diagnostics report saved: " + out.getAbsolutePath()
+                    + " (" + out.length() / 1024 + " KB)");
             toast(getString(R.string.diag_saved, out.getAbsolutePath()));
             return out;
         } catch (Exception e) {
-            AppLog.e(TAG, "保存诊断报告失败", e);
+            AppLog.e(TAG, "Failed to save diagnostics report", e);
             String reason = com.kooo.evcam.ui.FailureReason.of(this, e);
             toast(reason != null ? getString(R.string.diag_save_failed, reason)
                     : getString(R.string.diag_cannot_save));
@@ -262,7 +270,7 @@ public class DiagnosticsActivity extends AppCompatActivity {
             cm.setPrimaryClip(ClipData.newPlainText(getString(R.string.diag_clip_label), report));
             toast(getString(R.string.diag_copied));
         } catch (Exception e) {
-            AppLog.e(TAG, "复制失败", e);
+            AppLog.e(TAG, "Failed to copy report", e);
             toast(getString(R.string.diag_copy_failed));
         }
     }
@@ -292,6 +300,43 @@ public class DiagnosticsActivity extends AppCompatActivity {
     private void sendToPhone() {
         saveInBackground(file -> com.kooo.evcam.share.PhoneShare.show(this, file,
                 getString(R.string.diag_send_phone_note)));
+    }
+
+    /**
+     * Stage the full diagnostics JSON on the Classic Bluetooth RFCOMM bridge so OpenZeekr on the
+     * connected phone can pull it immediately with zero cellular/ntfy traffic.
+     */
+    private void sendViaBluetooth() {
+        final String currentReport = report;
+        if (currentReport == null || currentReport.isEmpty()) {
+            toast(getString(R.string.diag_not_ready));
+            return;
+        }
+        final Context app = getApplicationContext();
+        String topic = com.kooo.evcam.alarm.AlertStore.of(app).topic();
+        if (topic == null || topic.trim().isEmpty()) {
+            toast(getString(R.string.diag_bt_not_paired));
+            return;
+        }
+        toast(getString(R.string.diag_exporting));
+        new Thread(() -> {
+            try {
+                String name = "zeekr_diagnostics_"
+                        + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
+                        + ".json";
+                String json = DiagnosticsJson.build(app, currentReport);
+                byte[] bytes = json.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                com.kooo.evcam.alarm.SnapshotCommands.stageDiagnosticsJson(app, name, bytes);
+                String btStatus = com.kooo.evcam.alarm.CarBtBridgeServer.status();
+                int kb = Math.max(1, bytes.length / 1024);
+                AppLog.i(TAG, "Diagnostics JSON staged for BT bridge: " + name
+                        + " (" + bytes.length + " B, bt=" + btStatus + ")");
+                toast(getString(R.string.diag_bt_ready, name, kb, btStatus));
+            } catch (Exception e) {
+                AppLog.e(TAG, "Failed to stage diagnostics JSON for BT", e);
+                toast(getString(R.string.diag_bt_failed, String.valueOf(e.getMessage())));
+            }
+        }, "diagnostics-bt-stage").start();
     }
 
     /**
