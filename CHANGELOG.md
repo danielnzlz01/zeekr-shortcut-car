@@ -11,6 +11,10 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.43-alpha] - 2026-12-15
+
+- Native Auto Seat Heating & Seat-Active Guards (`ReadyToDrive` / `CarMoves`): switched Ready-to-Drive Auto Seat Heating (`autoSeatHeatLevel = 0`) from fixed Level 2/3 to Zeekr 7X native `SEAT_HEATING_LEVEL_AUTO` (`0x1005020F` = `HVAC_FUNC_SEAT_HEATING + 0x0F`, matching `SEAT_VENTILATION_LEVEL_AUTO`); guarded both Auto Seat Vent and Auto Seat Heat in `smartComfortSeats` so already-active manual seat levels are never overwritten; updated `climateHandoff` so active driver seat heating (Smart Heat) transitions to native Auto seat heating instead of turning on seat ventilation.
+
 ## [4.25.5.42-alpha] - 2026-12-15
 
 - Auto-Sunshade Multi-Trip Night Re-Open & Daytime Re-Close Fix (`AutoSunshade`): re-opens a physically closed sunshade (`SUNROOF_SHADE <= 5`) on every new night awake/driving session even if an earlier evening trip already opened tonight (e.g. after Zeekr auto-close on lock), while skipping with 0 motor cycles when already open (`>= 22`) and respecting both in-car and remote manual closes for the rest of that drive; clears today's stale `lastOpenedNightKey` when a daytime cloudy/rain open is closed back up by sunny weather so tonight's sunset open always fires.

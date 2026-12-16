@@ -90,14 +90,14 @@ public class ReadyToDriveTest {
 
     @Test
     public void smartSeatAndSteerHeatRespectsOccupancyAndIndependentToggles() {
-        // Cold (9°C <= 14-4) with passenger + rear-left occupied -> Level 3 on occupied seats + steering wheel
+        // Cold (9°C <= 14-4) with Auto seat heat (0) -> Zeekr native Auto on occupied seats, Level 3 on steering wheel
         ReadyToDrive.ComfortPlan cold = ReadyToDrive.evaluateComfort(
                 true, false, 9f, 8f,
                 true, 25, true, 14, true,
                 true, true, false);
-        assertEquals(3, cold.driverHeatLevel);
-        assertEquals(3, cold.passengerHeatLevel);
-        assertEquals(3, cold.rearLeftHeatLevel);
+        assertEquals(com.kooo.evcam.button.CarMoves.SEAT_HEAT_AUTO, cold.driverHeatLevel);
+        assertEquals(com.kooo.evcam.button.CarMoves.SEAT_HEAT_AUTO, cold.passengerHeatLevel);
+        assertEquals(com.kooo.evcam.button.CarMoves.SEAT_HEAT_AUTO, cold.rearLeftHeatLevel);
         assertEquals(0, cold.rearRightHeatLevel);
         assertEquals(3, cold.steerHeatLevel);
         assertEquals(0, cold.driverVentLevel);

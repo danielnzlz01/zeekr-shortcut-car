@@ -1612,6 +1612,8 @@ public final class CarMoves {
 
     /** Sentinel level requesting Zeekr native Auto seat ventilation instead of manual levels 1..3. */
     public static final int SEAT_VENT_AUTO = -1;
+    /** Sentinel level requesting Zeekr native Auto seat heating instead of manual levels 1..3. */
+    public static final int SEAT_HEAT_AUTO = -1;
 
     /**
      * Option 2B delta-based manual fan speed ({@code 1..9}) on car entry after Smart Climate Hold
@@ -1743,8 +1745,14 @@ public final class CarMoves {
                 recircRes = set(c, Target.CIRCULATION, CIRCULATION_INNER, curCirc);
             }
 
-            // Return driver seat ventilation from parked Level-3 pre-cool back to Zeekr native Auto.
-            boolean seatVentAutoOk = setSeatVentAuto(c, drv);
+            // Return driver seat thermal mode from parked boost back to Zeekr native Auto:
+            // if seat heating was active (Smart Heat), switch seat heating to native Auto;
+            // otherwise (Smart Cool / neutral), switch seat ventilation to native Auto.
+            Integer heatId = c.function("HVAC_FUNC_SEAT_HEATING", "IHvac");
+            boolean driverHeatWasActive = heatId != null && isSeatLevelActive(c.read(heatId, drv), heatId);
+            boolean seatAutoOk = driverHeatWasActive
+                    ? setSeatHeatAuto(c, drv)
+                    : setSeatVentAuto(c, drv);
 
             // Re-assert AUTO=0 if writing temp or waking HVAC re-enabled AUTO mode.
             if (autoId != null) {
@@ -1754,8 +1762,9 @@ public final class CarMoves {
                 }
             }
 
-            c.note(String.format(Locale.US, "handoff %.1fC drv=%b pas=%b autoOff=%b fan=%d(%b) recirc=%s seatVentAuto=%b",
-                    to, drvOk, pasOk, autoOff, fanStep, fanOk, recircRes, seatVentAutoOk));
+            c.note(String.format(Locale.US, "handoff %.1fC drv=%b pas=%b autoOff=%b fan=%d(%b) recirc=%s %s=%b",
+                    to, drvOk, pasOk, autoOff, fanStep, fanOk, recircRes,
+                    driverHeatWasActive ? "seatHeatAuto" : "seatVentAuto", seatAutoOk));
             return Result.DONE;
         };
     }
@@ -1903,6 +1912,106 @@ public final class CarMoves {
 
         logSeatVentProbeOnce(c, zone, discovered);
         c.note("seatVentAuto=unavailable");
+        return false;
+    }
+
+    /** True when an {@code IHvac} constant name represents an Auto Seat Heating function ID. */
+    static boolean isAutoSeatHeatFunctionName(String name) {
+        if (name == null || !name.startsWith("HVAC_FUNC_")) return false;
+        if (name.contains("TIME") || name.contains("VENT") || name.contains("MASSAGE")
+                || name.contains("STEER") || name.contains("BACK") || name.contains("CUSH")) {
+            return false;
+        }
+        return name.contains("AUTO") && name.contains("SEAT") && name.contains("HEAT");
+    }
+
+    /** True when an {@code IHvac} constant name represents an Auto level value for {@code HVAC_FUNC_SEAT_HEATING}. */
+    static boolean isAutoSeatHeatValueName(String name) {
+        if (name == null || name.startsWith("HVAC_FUNC_")) return false;
+        if (name.contains("TIME") || name.contains("VENT") || name.contains("MASSAGE")
+                || name.contains("STEER") || name.contains("BACK") || name.contains("CUSH")) {
+            return false;
+        }
+        return name.contains("AUTO") && name.contains("SEAT") && name.contains("HEAT");
+    }
+
+    /**
+     * Switches a seat's heating to Zeekr native Auto mode via ECARX {@code IHvac} reflection.
+     * Verified on Zeekr 7X via live {@code IHvac} probe: {@code HVAC_FUNC_SEAT_HEATING}
+     * ({@code 0x10050200}) accepts {@code SEAT_HEATING_LEVEL_AUTO} ({@code 0x1005020F} =
+     * {@code funcId + 0x0F}), whereas {@code HVAC_FUNC_AUTO_SEAT_HEATING} ({@code 0x10050500})
+     * reports {@code 0xFF} (unsupported) and is only tried as a last-resort fallback.
+     */
+    static boolean setSeatHeatAuto(Car c, int zone) {
+        java.util.Map<String, Integer> discovered = discoverHvacSeatVentConstants();
+
+        // 1. Primary Zeekr 7X path: write SEAT_HEATING_LEVEL_AUTO (0x1005020F / heatId + 0x0F)
+        // directly to HVAC_FUNC_SEAT_HEATING (0x10050200).
+        Integer heatId = c.function("HVAC_FUNC_SEAT_HEATING", "IHvac");
+        if (heatId != null) {
+            java.util.LinkedHashMap<String, Integer> valCandidates = new java.util.LinkedHashMap<>();
+            String[] knownVals = {
+                    "SEAT_HEATING_LEVEL_AUTO",
+                    "SEAT_HEATING_AUTO",
+                    "HVAC_SEAT_HEATING_AUTO"
+            };
+            for (String name : knownVals) {
+                Integer v = c.function(name, "IHvac");
+                if (v != null) {
+                    valCandidates.put(name, v);
+                }
+            }
+            for (java.util.Map.Entry<String, Integer> e : discovered.entrySet()) {
+                if (isAutoSeatHeatValueName(e.getKey())) {
+                    valCandidates.putIfAbsent(e.getKey(), e.getValue());
+                }
+            }
+            // Fallback to the verified Zeekr/ECARX offset (heatId + 0x0F = 0x1005020F) if reflection missed the field.
+            valCandidates.putIfAbsent("SEAT_HEATING_LEVEL_AUTO_OFFSET", heatId + 0x0F);
+
+            for (java.util.Map.Entry<String, Integer> e : valCandidates.entrySet()) {
+                int val = e.getValue();
+                boolean ok = c.write(heatId, zone, val);
+                c.note("seatHeatAuto(lvl " + e.getKey() + "=" + hex(val) + ")=" + ok);
+                if (ok) {
+                    return true;
+                }
+            }
+        }
+
+        // 2. Last-resort fallback for other ECARX firmwares exposing a dedicated boolean auto function.
+        java.util.LinkedHashMap<String, Integer> fnCandidates = new java.util.LinkedHashMap<>();
+        String[] knownFns = {
+                "HVAC_FUNC_AUTO_SEAT_HEATING",
+                "HVAC_FUNC_AUTO_SEAT_HEATING_SWITCH",
+                "HVAC_FUNC_SEAT_HEATING_AUTO",
+                "HVAC_FUNC_SEAT_HEATING_AUTO_SWITCH"
+        };
+        for (String name : knownFns) {
+            Integer id = c.function(name, "IHvac");
+            if (id != null) {
+                fnCandidates.put(name, id);
+            }
+        }
+        for (java.util.Map.Entry<String, Integer> e : discovered.entrySet()) {
+            if (isAutoSeatHeatFunctionName(e.getKey())) {
+                fnCandidates.putIfAbsent(e.getKey(), e.getValue());
+            }
+        }
+        for (java.util.Map.Entry<String, Integer> e : fnCandidates.entrySet()) {
+            int fnId = e.getValue();
+            Integer cur = c.read(fnId, zone);
+            if (cur != null && cur == 0xFF) {
+                continue;
+            }
+            boolean ok = c.write(fnId, zone, 1) || c.write(fnId, c.all(), 1);
+            c.note("seatHeatAuto(" + e.getKey() + "=" + hex(fnId) + ")=" + ok);
+            if (ok) {
+                return true;
+            }
+        }
+
+        c.note("seatHeatAuto=unavailable");
         return false;
     }
 
@@ -2293,8 +2402,8 @@ public final class CarMoves {
     }
 
     /**
-     * Applies Smart Seat & Cabin Comfort levels (1..3) without fighting seats that are already active.
-     * Respects Super Power Saving mode via {@link #saving(Job)}.
+     * Applies Smart Seat & Cabin Comfort levels ({@code 1..3} or native Auto) without fighting
+     * seats that are already active. Respects Super Power Saving mode via {@link #saving(Job)}.
      */
     public static Job smartComfortSeats(int driverVent, int passVent,
                                         int driverHeat, int passHeat,
@@ -2307,38 +2416,48 @@ public final class CarMoves {
                 Integer ventId = c.function("HVAC_FUNC_SEAT_VENTILATION", "IHvac");
                 if (driverVent == SEAT_VENT_AUTO) {
                     anyAttempt = true;
-                    anySuccess |= setSeatVentAuto(c, c.zone(CarNames.DRIVER));
+                    anySuccess |= setSeatVentAutoIfOff(c, ventId, c.zone(CarNames.DRIVER));
                 } else if (driverVent > 0 && ventId != null) {
                     anyAttempt = true;
                     anySuccess |= setLevelIfOff(c, ventId, c.zone(CarNames.DRIVER), driverVent);
                 }
                 if (passVent == SEAT_VENT_AUTO) {
                     anyAttempt = true;
-                    anySuccess |= setSeatVentAuto(c, c.zone(CarNames.PASSENGER));
+                    anySuccess |= setSeatVentAutoIfOff(c, ventId, c.zone(CarNames.PASSENGER));
                 } else if (passVent > 0 && ventId != null) {
                     anyAttempt = true;
                     anySuccess |= setLevelIfOff(c, ventId, c.zone(CarNames.PASSENGER), passVent);
                 }
             }
-            if (driverHeat > 0 || passHeat > 0 || rearLeftHeat > 0 || rearRightHeat > 0) {
+            if (driverHeat != 0 || passHeat != 0 || rearLeftHeat != 0 || rearRightHeat != 0) {
                 Integer heatId = c.function("HVAC_FUNC_SEAT_HEATING", "IHvac");
-                if (heatId != null) {
-                    if (driverHeat > 0) {
-                        anyAttempt = true;
-                        anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.DRIVER), driverHeat);
-                    }
-                    if (passHeat > 0) {
-                        anyAttempt = true;
-                        anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.PASSENGER), passHeat);
-                    }
-                    if (rearLeftHeat > 0) {
-                        anyAttempt = true;
-                        anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.ROW_2_LEFT), rearLeftHeat);
-                    }
-                    if (rearRightHeat > 0) {
-                        anyAttempt = true;
-                        anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.ROW_2_RIGHT), rearRightHeat);
-                    }
+                if (driverHeat == SEAT_HEAT_AUTO) {
+                    anyAttempt = true;
+                    anySuccess |= setSeatHeatAutoIfOff(c, heatId, c.zone(CarNames.DRIVER));
+                } else if (driverHeat > 0 && heatId != null) {
+                    anyAttempt = true;
+                    anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.DRIVER), driverHeat);
+                }
+                if (passHeat == SEAT_HEAT_AUTO) {
+                    anyAttempt = true;
+                    anySuccess |= setSeatHeatAutoIfOff(c, heatId, c.zone(CarNames.PASSENGER));
+                } else if (passHeat > 0 && heatId != null) {
+                    anyAttempt = true;
+                    anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.PASSENGER), passHeat);
+                }
+                if (rearLeftHeat == SEAT_HEAT_AUTO) {
+                    anyAttempt = true;
+                    anySuccess |= setSeatHeatAutoIfOff(c, heatId, c.zone(CarNames.ROW_2_LEFT));
+                } else if (rearLeftHeat > 0 && heatId != null) {
+                    anyAttempt = true;
+                    anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.ROW_2_LEFT), rearLeftHeat);
+                }
+                if (rearRightHeat == SEAT_HEAT_AUTO) {
+                    anyAttempt = true;
+                    anySuccess |= setSeatHeatAutoIfOff(c, heatId, c.zone(CarNames.ROW_2_RIGHT));
+                } else if (rearRightHeat > 0 && heatId != null) {
+                    anyAttempt = true;
+                    anySuccess |= setLevelIfOff(c, heatId, c.zone(CarNames.ROW_2_RIGHT), rearRightHeat);
                 }
             }
             if (steerHeat > 0) {
@@ -2355,10 +2474,37 @@ public final class CarMoves {
         });
     }
 
+    private static boolean isSeatLevelActive(Integer cur, int funcId) {
+        return cur != null && cur != 0
+                && ((cur >= funcId + 1 && cur <= funcId + 3) || cur == funcId + 0x0F);
+    }
+
+    private static boolean setSeatVentAutoIfOff(Car c, Integer ventId, int zone) {
+        if (ventId != null) {
+            Integer cur = c.read(ventId, zone);
+            if (isSeatLevelActive(cur, ventId)) {
+                c.note(cur == ventId + 0x0F ? "vent already auto" : ("vent already level " + (cur - ventId)));
+                return true;
+            }
+        }
+        return setSeatVentAuto(c, zone);
+    }
+
+    private static boolean setSeatHeatAutoIfOff(Car c, Integer heatId, int zone) {
+        if (heatId != null) {
+            Integer cur = c.read(heatId, zone);
+            if (isSeatLevelActive(cur, heatId)) {
+                c.note(cur == heatId + 0x0F ? "heat already auto" : ("heat already level " + (cur - heatId)));
+                return true;
+            }
+        }
+        return setSeatHeatAuto(c, zone);
+    }
+
     private static boolean setLevelIfOff(Car c, int funcId, int zone, int level) {
         int clamped = Math.max(1, Math.min(3, level));
         Integer cur = c.read(funcId, zone);
-        if (cur != null && cur != 0 && ((cur >= funcId + 1 && cur <= funcId + 3) || cur == funcId + 0x0F)) {
+        if (isSeatLevelActive(cur, funcId)) {
             c.note(cur == funcId + 0x0F ? "already auto" : ("already level " + (cur - funcId)));
             return true;
         }
