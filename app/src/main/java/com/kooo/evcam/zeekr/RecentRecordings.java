@@ -53,22 +53,22 @@ public final class RecentRecordings {
      * 报告里就一个新文件都看不到，像是什么都没录上。</p>
      */
     public static void appendTo(StringBuilder sb, Context context) {
-        sb.append("## 8. 每一路最新的录像文件实际规格").append('\n');
+        sb.append("## 8. Latest Recording Specs per Camera").append('\n');
         File chosen = null;
         try {
             chosen = StorageHelper.getVideoDir(context);
         } catch (Throwable t) {
-            sb.append("!! 读取设定目录失败: ").append(t).append('\n');
+            sb.append("!! Failed to read configured directory: ").append(t).append('\n');
         }
         File last = StorageHelper.lastRecordingDir();
         if (last != null && (chosen == null || !last.getAbsolutePath().equals(chosen.getAbsolutePath()))) {
-            sb.append("最近一次录像写在（不是设定的目录）: ").append(last.getAbsolutePath()).append('\n');
+            sb.append("Last recording written to (differs from configured): ").append(last.getAbsolutePath()).append('\n');
             appendDir(sb, last);
             if (chosen != null) {
-                sb.append("设定的目录: ").append(chosen.getAbsolutePath()).append('\n');
+                sb.append("Configured directory: ").append(chosen.getAbsolutePath()).append('\n');
             }
         } else if (chosen != null) {
-            sb.append("目录: ").append(chosen.getAbsolutePath()).append('\n');
+            sb.append("Directory: ").append(chosen.getAbsolutePath()).append('\n');
         }
         if (chosen != null) {
             appendDir(sb, chosen);
@@ -93,40 +93,32 @@ public final class RecentRecordings {
                     foreign++;
                 }
             }
-            String others = foreign == 0 ? "" : "（另有 " + foreign + " 个 mp4 不是本应用的分段文件名，没列）";
-            // 每一路一个就够：读每个文件都要开一次 extractor，不必全扫
+            String others = foreign == 0 ? "" : " (" + foreign + " other non-app .mp4 file(s) omitted)";
             List<String> newest = newestOfEachSlot(names);
             if (newest.isEmpty()) {
-                sb.append("  没有找到本应用的录像文件").append(others).append('\n');
+                sb.append("  No app recording files found").append(others).append('\n');
                 return;
             }
             SimpleDateFormat clock = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US);
             for (String name : newest) {
                 File video = new File(dir, name);
-                sb.append("  ").append(MultiCameraManager.roleName(slotKey(name))).append(": ").append(name)
+                sb.append("  ").append(DiagnosticsCollector.laneText(slotKey(name))).append(": ").append(name)
                         .append("  ").append(StorageHelper.formatSize(video.length()))
-                        .append("  最后写入 ").append(clock.format(new Date(video.lastModified()))).append('\n');
+                        .append("  lastModified ").append(clock.format(new Date(video.lastModified()))).append('\n');
                 describeTrack(sb, video);
             }
             if (!others.isEmpty()) {
                 sb.append("  ").append(others).append('\n');
             }
         } catch (Throwable t) {
-            sb.append("!! 读取失败: ").append(t).append('\n');
+            sb.append("!! Read failed: ").append(t).append('\n');
         }
     }
 
-    /**
-     * 每一路最新的那个文件名（纯函数，{@code RecentRecordingsTest} 直接调）。只认本应用写的分段文件名
-     * （{@link StoragePlan#isOwnClip}，U 盘上用户自己的不算）；哪个是每一路最新的照录像空间那边的认法
-     * （{@link StoragePlan#newestOfEachSlot}：改名前后的两种叫法算同一路，名字开头是时刻、字典序就是时间序），不另写一份。
-     * 按开相机的次序排：环视、后座舱、前座舱，认不出来的在后（{@link CameraSlots#openOrder}）。
-     */
     static List<String> newestOfEachSlot(List<String> names) {
         List<StoragePlan.Clip> clips = new ArrayList<>();
         for (String name : names) {
             if (StoragePlan.isOwnClip(name)) {
-                // 大小在这里用不上
                 clips.add(new StoragePlan.Clip(name, 0));
             }
         }
@@ -141,12 +133,10 @@ public final class RecentRecordings {
         return ordered;
     }
 
-    /** 文件是哪一路的内部 key（{@code _surround} 和改名前的 {@code _front} 都是环视那一路）。 */
     private static String slotKey(String name) {
         return CameraSlots.keyForSuffix(RecordingTimeline.parseCameraSlot(name));
     }
 
-    /** 用 MediaExtractor 读视频轨的真实格式。 */
     private static void describeTrack(StringBuilder sb, File video) {
         MediaExtractor extractor = new MediaExtractor();
         try {
@@ -157,26 +147,25 @@ public final class RecentRecordings {
                 if (mime == null || !mime.startsWith("video/")) {
                     continue;
                 }
-                sb.append("     编码: ").append(mime).append('\n');
-                sb.append("     尺寸: ").append(getInt(format, MediaFormat.KEY_WIDTH, -1))
+                sb.append("     codec: ").append(mime).append('\n');
+                sb.append("     size: ").append(getInt(format, MediaFormat.KEY_WIDTH, -1))
                         .append(" x ").append(getInt(format, MediaFormat.KEY_HEIGHT, -1)).append('\n');
                 int fps = getInt(format, MediaFormat.KEY_FRAME_RATE, -1);
                 if (fps > 0) {
-                    sb.append("     帧率(容器声明): ").append(fps).append('\n');
+                    sb.append("     fps (container): ").append(fps).append('\n');
                 }
                 long durationUs = format.containsKey(MediaFormat.KEY_DURATION)
                         ? format.getLong(MediaFormat.KEY_DURATION) : -1L;
                 if (durationUs > 0) {
-                    sb.append("     时长: ").append(durationUs / 1_000_000L).append(" 秒").append('\n');
+                    sb.append("     duration: ").append(durationUs / 1_000_000L).append(" s").append('\n');
                 }
             }
         } catch (Throwable t) {
-            sb.append("     !! 解析失败: ").append(t).append('\n');
+            sb.append("     !! Parse failed: ").append(t).append('\n');
         } finally {
             try {
                 extractor.release();
             } catch (Throwable ignored) {
-                // 释放失败不影响报告
             }
         }
     }

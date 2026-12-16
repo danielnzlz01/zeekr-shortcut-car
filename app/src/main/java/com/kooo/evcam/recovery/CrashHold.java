@@ -99,7 +99,7 @@ public final class CrashHold {
             return true;
         }
         if (n > 0) {
-            BlackBox.noteImportant("上一次运行是崩溃结束的（连着 " + n + " 次）：这一次再崩，就不再自动回来");
+            BlackBox.noteImportant("Previous run ended in crash (" + n + " consecutive): one more will trigger CrashHold");
         }
         return false;
     }

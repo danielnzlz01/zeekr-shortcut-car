@@ -100,36 +100,16 @@ public final class Recovery {
                 intent.putExtra("restored_by_app", true);
             }
             context.startActivity(intent);
-            // 主界面这就起来了：这一阵不再为接录像另外带一次（那样它倒数 3 秒又退回后台）
             broughtUpAtMs = SystemClock.elapsedRealtime();
-            BlackBox.noteImportant("亮屏：把因熄屏退下去的主界面接回前台（" + (alive ? "界面还在" : "重新起一个") + "）");
+            BlackBox.noteImportant("Screen on: restored main screen (" + (alive ? "still alive" : "recreated") + ")");
         } catch (Exception e) {
             AppLog.w(TAG, "bringBackUiAfterScreenOn failed: " + e);
         }
     }
 
-    /**
-     * 上一次为接录像把主界面拉起来（或者亮屏把因熄屏退下去的主界面接回来）的时刻（elapsedRealtime）：
-     * 亮屏那一下接回界面、接回录像各来一次，拉一次就够。
-     */
     private static long broughtUpAtMs;
-    /** 这么久之内再要拉，当作还在拉（主界面起来、登记预览要一两秒）。 */
     private static final long BRING_UP_DEDUPE_MS = 5_000L;
 
-    /**
-     * 录像意图开了、而现在用不了相机（主界面不在前，前台服务是后台起的 —— 安卓 12 起后台才起的前台服务用不了相机，
-     * lifecycle-spec §4.7）：把主界面静默拉起来（大纲 §2 阶段 6）。录像照样当场开，先「等待摄像头」；主界面一起来、
-     * 刷新了前台服务（从此能用相机）、登记了预览，调度开的时候带着预览和录像输出。不拉的话录像输出声明了、
-     * 相机却开不起来，没人打开主界面就永远开不起来。
-     *
-     * <p>带着不是人点开的记号（这一趟的录像选择不清，规格 §2.5）；起来照常显示，带一条提示倒数 3 秒，没人碰就退回后台
-     * （§2.5，ui-spec §十九；项目所有者 2026-11-21：原来闪一下就退，用户以为应用出错了）。用户退出了不拉；
-     * 5 秒内拉过（亮屏那一下接回界面、接回录像各来一次）不再拉。只由相机管家调，屏幕亮着时（开录那一下 —— 人按的、悬浮按钮、
-     * 灵动贴、启动自动录制、亮屏接回、存储一类的自动接回都经那里 —— 和亮屏那一下）。屏幕黑着时它不调（项目所有者 2026-10-13：
-     * 熄屏不拉主界面，没有例外）。</p>
-     *
-     * @param where 谁要录的（ASCII，进黑匣子：CameraKeeper.Why）
-     */
     public static void bringUpMainForRecording(Context context, String where) {
         if (UserExit.isExited(context)) {
             return;
@@ -141,8 +121,6 @@ public final class Recovery {
         broughtUpAtMs = now;
         try {
             if (new AppConfig(context).didUiLeaveForScreenOff()) {
-                // 熄屏那一刻主界面就在前（因熄屏退下去的记号还在）：照亮屏接回界面那样接回来、留在前面 ——
-                // 照下面那样带的话它倒数 3 秒又退回后台，人上车看到的是车机桌面
                 bringBackUiAfterScreenOn(context);
             } else {
                 launchMainBriefly(context);
@@ -151,14 +129,10 @@ public final class Recovery {
             AppLog.w(TAG, "bringUpMainForRecording failed: " + e);
             return;
         }
-        BlackBox.noteImportant("要用相机（" + where + "）：现在用不了（主界面不在前、前台服务是后台起的），"
-                + "先拉起主界面，等它起来再开相机");
+        BlackBox.noteImportant("Camera needed (" + where + "): cameras unavailable from background FGS; "
+                + "briefly bringing up main screen");
     }
 
-    /**
-     * 把主界面带到前面一会儿：不是人点开的（这一趟的录像选择不清），照常显示，带着提示倒数 3 秒，没人碰就退回后台
-     * （{@link #EXTRA_RETURNS}）。还活着就挪到前面。
-     */
     private static void launchMainBriefly(Context context) {
         boolean alive = mainScreenAlive();
         Intent main = new Intent(context, MainActivity.class);
@@ -169,10 +143,6 @@ public final class Recovery {
         context.startActivity(main);
     }
 
-    /**
-     * 主界面还活着、能挪到前面：建了，而且没在关。停车那一下关掉的（{@code screen.Parked}）到销毁完之前还查得到，
-     * 那一个挪不回来 —— 系统会另起一个，照「重新起一个」带上记号。
-     */
     private static boolean mainScreenAlive() {
         MainActivity main = MainActivity.getInstance();
         return main != null && !main.isFinishing();
@@ -183,12 +153,9 @@ public final class Recovery {
             return;
         }
         if (com.kooo.evcam.screen.ScreenState.dark()) {
-            // 人不在车上（车自己醒来、进程被拉起来、还没有人的证据）：什么都不恢复（项目所有者 2026-11-21）。
-            // 人回来了走亮屏那一条（ScreenState.wentLit），那里再叫到这里
             BlackBox.count("restore-skipped-dark");
             return;
         }
-        // 进程是在屏幕亮着时被拉起来的：亮屏事件早过了，该接回的界面在这里接
         bringBackUiAfterScreenOn(context);
         AppConfig config = new AppConfig(context);
         if (!config.isAutoStartOnBoot()) {
@@ -196,25 +163,20 @@ public final class Recovery {
             return;
         }
         CameraKeeper keeper = CameraKeeper.get(context);
-        // 前台服务该在而不在的（进程是被周期任务带回来的：人不在车上时没人起它）先起：没有它，后台起不了悬浮窗的服务
         keeper.ensureForegroundService("restore " + why);
         StringBuilder did = new StringBuilder();
         if (OverlayCoordinator.canShowOverlay(context)) {
-            // 按设置起悬浮按钮、后视镜和盲区画面；已经在的不会重复。它们自己知道屏幕黑着就不接相机
             OverlayCoordinator.restoreOnLaunch(context);
             did.append("overlays");
         }
 
-        // 录像：被结束之前在录、在等接回、或因熄屏停下等亮屏接的（「这一趟要录」落着盘），和这一趟还没看过的启动自动录制，
-        // 都交给相机管家判（黑着接不接、用不了相机时拉不拉主界面也是它）
         keeper.appRestored(why);
 
         String summary = did.length() == 0 ? "nothing" : did.toString();
-        // 只有做的事变了，才值一行
         if (!summary.equals(lastSummary)) {
             lastSummary = summary;
-            BlackBox.noteImportant("恢复（" + why + "）：" + summary + "；录像 " + keeper.describe()
-                    + " 主界面在=" + (MainActivity.getInstance() != null));
+            BlackBox.noteImportant("Restore (" + why + "): " + summary + "; recording=" + keeper.describe()
+                    + " mainAlive=" + (MainActivity.getInstance() != null));
         }
     }
 }

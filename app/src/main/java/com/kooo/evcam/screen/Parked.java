@@ -114,7 +114,7 @@ public final class Parked {
         parked = true;
         slept = ScreenState.androidOff();
         step(Release.TELEMETRY.label, () -> Telemetry.get().setParked(true));
-        BlackBox.noteImportant("进程起来时没有人在车上的证据：从停车起，相机以外的也不拿（悬浮窗、蓝牙；车辆信号只读判人回来的那几项）");
+        BlackBox.noteImportant("Started without human presence evidence: entering parked state (overlays/BT held off; vehicle signals limited to presence check)");
     }
 
     /** 停车着（相机以外的也放开了）。哪个线程都能问。 */
@@ -259,8 +259,8 @@ public final class Parked {
     private static void enter() {
         parked = true;
         parkedAtMs = SystemClock.elapsedRealtime();
-        BlackBox.noteImportant("停车：人不在车上" + (ScreenState.androidOff() ? "、车机要睡" : "")
-                + "，相机以外的也放开（界面 → 悬浮窗 → 蓝牙 → 车辆信号只读判人回来的那几项 → 前台服务）"
+        BlackBox.noteImportant("Parked: occupant absent" + (ScreenState.androidOff() ? ", head unit sleeping" : "")
+                + ", releasing UI/overlays/BT/full telemetry/FGS"
                 + BlackBox.afterScreenOff());
         for (Release what : Release.values()) {
             step(what.label, () -> release(what));
@@ -322,8 +322,9 @@ public final class Parked {
         long ms = forMs();
         parked = false;
         parkedAtMs = 0;
-        BlackBox.noteImportant("人回来了：停车结束" + (ms < 0 ? "" : "（停了 " + ms / 1000 + " 秒）")
-                + "，车辆信号恢复、蓝牙接着听" + (overlaysOwed ? "、悬浮窗照设置起" : ""));
+        BlackBox.noteImportant("Occupant returned: leaving parked state"
+                + (ms < 0 ? "" : " (parked " + ms / 1000 + "s)")
+                + ", restoring telemetry/BT" + (overlaysOwed ? "/overlays" : ""));
         step(Release.TELEMETRY.label, () -> Telemetry.get().setParked(false));
     }
 
@@ -333,7 +334,7 @@ public final class Parked {
             action.run();
         } catch (RuntimeException e) {
             AppLog.e(TAG, "step " + name + " failed", e);
-            BlackBox.noteImportant("停车：" + name + " 这一步出错（" + e + "），后面的照做");
+            BlackBox.noteImportant("Parked: step " + name + " failed (" + e + "), continuing");
         }
     }
 }
