@@ -16,10 +16,12 @@ import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -101,7 +103,35 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     /** 后视镜上的灯亮着时的边框（{@link SideViewAlert}），两侧各一级。 */
     private final SideViewEdge edge = new SideViewEdge();
 
+    enum MountMode {
+        OVERLAY,
+        PRESENTATION
+    }
+
+    /** Sticky per-process flag once the OS or App Lab rejects TYPE_APPLICATION_OVERLAY on the HUD display. */
+    private static volatile boolean overlayModeRejected;
+
+    static MountMode[] mountOrder(boolean cluster, boolean overlayRejected) {
+        if (cluster || overlayRejected) {
+            return new MountMode[]{MountMode.PRESENTATION};
+        }
+        return new MountMode[]{MountMode.OVERLAY, MountMode.PRESENTATION};
+    }
+
+    static int overlayFlags(boolean anyShown) {
+        int flags = WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (!anyShown) {
+            flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        }
+        return flags;
+    }
+
     private Presentation presentation;
+    private WindowManager overlayWindowManager;
+    private WindowManager.LayoutParams overlayParams;
     private FrameLayout root;
     private boolean attached;
     private boolean geometryNoted;
@@ -126,8 +156,8 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             for (Picture p : allPictures()) {
                 if (p.shown && p.picture.checkStale(now)) {
                     if (p.picture.isStale()) {
-                        AppLog.i(TAG, (cluster() ? "仪表" : "HUD") + " 盲区画面「" + LaneCycle.labelOf(p.lane) + "」"
-                                + SideViewPicture.STALE_MS + " ms 没有新帧：盖上");
+                        AppLog.i(TAG, (cluster() ? "Cluster" : "HUD") + " side view '" + LaneCycle.labelOf(p.lane) + "' no new frame for "
+                                + SideViewPicture.STALE_MS + " ms: covering");
                     }
                     invalidate();
                 }
@@ -188,7 +218,13 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     /** 挂着：系统在那块屏没了时会自己收掉 Presentation，所以每次问它一句。 */
     @Override
     public boolean isAttached() {
-        return attached && presentation != null && presentation.isShowing();
+        if (!attached) {
+            return false;
+        }
+        if (overlayWindowManager != null) {
+            return root != null && display.isValid();
+        }
+        return presentation != null && presentation.isShowing();
     }
 
     @Override
@@ -354,27 +390,144 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             com.kooo.evcam.hudnav.HudNavServer.onSideViewHudBounds(null, 0f, null, 0f);
         }
         Presentation p = presentation;
+        WindowManager wm = overlayWindowManager;
         FrameLayout frame = root;
         presentation = null;
+        overlayWindowManager = null;
+        overlayParams = null;
         root = null;
         attached = false;
+        if (wm != null && frame != null) {
+            try {
+                wm.removeViewImmediate(frame);
+            } catch (Throwable t) {
+                AppLog.w(TAG, (cluster() ? "Cluster" : "HUD") + " overlay window detach failed: " + t);
+            }
+        }
         if (frame != null) {
             try {
                 frame.removeView(this);
             } catch (Exception ignored) {
-                // 已经不在里面了
+                // already detached
             }
         }
         if (p != null) {
             try {
                 p.dismiss();
             } catch (Exception e) {
-                AppLog.w(TAG, (cluster() ? "仪表" : "HUD") + " 窗口收起失败: " + e);
+                AppLog.w(TAG, (cluster() ? "Cluster" : "HUD") + " window dismiss failed: " + e);
             }
         }
     }
 
-    /** 没挂就挂上（铺满那块屏的透明 Presentation），挂着就照两侧此刻显示没有换窗口的透明度、画布可见不可见。 */
+    private Context createOverlayContext() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return getContext().createWindowContext(
+                    display, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return getContext().createDisplayContext(display)
+                    .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
+        }
+        return getContext().createDisplayContext(display);
+    }
+
+    private void attachOverlay() {
+        Context overlayCtx = createOverlayContext();
+        WindowManager wm = (WindowManager) overlayCtx.getSystemService(Context.WINDOW_SERVICE);
+        if (wm == null) {
+            throw new IllegalStateException("Overlay WindowManager unavailable for display " + display.getDisplayId());
+        }
+        geometryNoted = false;
+        FrameLayout frame = new FrameLayout(overlayCtx);
+        frame.setBackgroundColor(0);
+        if (getParent() instanceof ViewGroup) {
+            ((ViewGroup) getParent()).removeView(this);
+        }
+        frame.addView(this, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        boolean anyShown = left.shown || right.shown || rear.shown;
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                overlayFlags(anyShown),
+                PixelFormat.TRANSLUCENT);
+        lp.alpha = anyShown ? opacity(night) : 0f;
+        lp.setTitle("SideViewHud");
+        try {
+            wm.addView(frame, lp);
+        } catch (Throwable t) {
+            try {
+                frame.removeView(this);
+            } catch (Throwable ignored) {
+            }
+            throw t;
+        }
+        overlayWindowManager = wm;
+        overlayParams = lp;
+        root = frame;
+        attached = true;
+        reportHudNavBounds();
+        syncCanvas();
+        BlackBox.note("SideView (HUD) window mount mode: overlay");
+    }
+
+    private void attachPresentation() {
+        Presentation p = null;
+        FrameLayout frame = null;
+        try {
+            int theme = presentationTheme();
+            p = theme == 0 ? new Presentation(getContext(), display)
+                    : new Presentation(getContext(), display, theme);
+            geometryNoted = false;
+            frame = new FrameLayout(p.getContext());
+            frame.setBackgroundColor(0);
+            if (getParent() instanceof ViewGroup) {
+                ((ViewGroup) getParent()).removeView(this);
+            }
+            frame.addView(this, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            p.setContentView(frame);
+            Window window = p.getWindow();
+            if (window != null) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+                window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                window.setBackgroundDrawable(new ColorDrawable(0));
+                placeWindow(window);
+            }
+            presentation = p;
+            root = frame;
+            attached = true;
+            applyWindowAlpha();
+            syncCanvas();
+            p.show();
+            if (!cluster()) {
+                BlackBox.note("SideView (HUD) window mount mode: default");
+            }
+        } catch (Throwable t) {
+            if (frame != null) {
+                try {
+                    frame.removeView(this);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (p != null) {
+                try {
+                    p.dismiss();
+                } catch (Throwable ignored) {
+                }
+            }
+            presentation = null;
+            root = null;
+            attached = false;
+            throw t;
+        }
+    }
+
+    /** 没挂就挂上（铺满那块屏的透明窗口），挂着就照两侧此刻显示没有换窗口的透明度、画布可见不可见。 */
     private void attach() {
         if (!isAttached()) {
             if (attached) {
@@ -382,64 +535,37 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
                 detach();
                 return;
             }
-            boolean[] tryOverlayModes = cluster() ? new boolean[]{false} : new boolean[]{true, false};
+            MountMode[] modes = mountOrder(cluster(), overlayModeRejected);
             Throwable lastAttachErr = null;
-            for (boolean useOverlayType : tryOverlayModes) {
-                Presentation p = null;
-                FrameLayout frame = null;
+            for (MountMode mode : modes) {
                 try {
-                    int theme = presentationTheme();
-                    p = theme == 0 ? new Presentation(getContext(), display)
-                            : new Presentation(getContext(), display, theme);
-                    geometryNoted = false;
-                    frame = new FrameLayout(p.getContext());
-                    frame.setBackgroundColor(0);
-                    if (getParent() instanceof ViewGroup) {
-                        ((ViewGroup) getParent()).removeView(this);
-                    }
-                    frame.addView(this, new FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                    p.setContentView(frame);
-                    Window window = p.getWindow();
-                    if (window != null) {
-                        if (useOverlayType) {
-                            window.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
-                        }
-                        window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-                                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-                        window.setBackgroundDrawable(new ColorDrawable(0));
-                        placeWindow(window);
-                    }
-                    presentation = p;
-                    root = frame;
-                    attached = true;
-                    applyWindowAlpha();
-                    syncCanvas();
-                    p.show();
-                    if (!cluster()) {
-                        BlackBox.note("盲区画面（HUD）窗口挂载模式：" + (useOverlayType ? "overlay" : "default"));
+                    if (mode == MountMode.OVERLAY) {
+                        attachOverlay();
+                    } else {
+                        attachPresentation();
                     }
                     lastAttachErr = null;
                     break;
                 } catch (Throwable t) {
                     lastAttachErr = t;
-                    AppLog.w(TAG, (cluster() ? "仪表" : "HUD") + " 窗口添加失败 ("
-                            + (useOverlayType ? "overlay" : "default") + ", 屏 " + display.getDisplayId() + "): " + t);
-                    if (frame != null) {
-                        try { frame.removeView(this); } catch (Throwable ignored) {}
-                    }
-                    if (p != null) {
-                        try { p.dismiss(); } catch (Throwable ignored) {}
+                    if (mode == MountMode.OVERLAY) {
+                        overlayModeRejected = true;
+                        AppLog.w(TAG, "HUD overlay window add failed on display " + display.getDisplayId()
+                                + "; falling back to Presentation: " + t);
+                    } else {
+                        AppLog.w(TAG, (cluster() ? "Cluster" : "HUD") + " window add failed (default, display "
+                                + display.getDisplayId() + "): " + t);
                     }
                     presentation = null;
+                    overlayWindowManager = null;
+                    overlayParams = null;
                     root = null;
                     attached = false;
                 }
             }
             if (lastAttachErr != null) {
-                AppLog.e(TAG, (cluster() ? "仪表" : "HUD") + " 窗口添加失败（屏 " + display.getDisplayId() + "）", lastAttachErr);
+                AppLog.e(TAG, (cluster() ? "Cluster" : "HUD") + " window add failed (display "
+                        + display.getDisplayId() + ")", lastAttachErr);
                 detach();
                 return;
             }
@@ -486,13 +612,28 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
     /** 有一侧显示着时按设置的透明度（夜间再乘夜间亮度），两侧都不显示（备着）时全透明。 */
     private void applyWindowAlpha() {
         reportHudNavBounds();
+        boolean anyShown = left.shown || right.shown || rear.shown;
+        float targetAlpha = anyShown ? opacity(night) : 0f;
+        WindowManager wm = overlayWindowManager;
+        WindowManager.LayoutParams lp = overlayParams;
+        FrameLayout frame = root;
+        if (wm != null && lp != null && frame != null) {
+            lp.alpha = targetAlpha;
+            lp.flags = overlayFlags(anyShown);
+            try {
+                wm.updateViewLayout(frame, lp);
+            } catch (Throwable t) {
+                AppLog.w(TAG, "HUD overlay window update failed: " + t);
+            }
+            return;
+        }
         Presentation p = presentation;
         Window window = p != null ? p.getWindow() : null;
         if (window == null) {
             return;
         }
         WindowManager.LayoutParams attrs = window.getAttributes();
-        attrs.alpha = (left.shown || right.shown || rear.shown) ? opacity(night) : 0f;
+        attrs.alpha = targetAlpha;
         window.setAttributes(attrs);
     }
 
@@ -518,8 +659,14 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
 
     @Override
     public String describe() {
+        String windowState;
+        if (overlayWindowManager != null) {
+            windowState = (attached && root != null && display.isValid()) ? "overlay" : "overlay-gone";
+        } else {
+            windowState = presentation == null ? "none" : presentation.isShowing() ? "showing" : "gone";
+        }
         return "display=" + display.getDisplayId() + " attached=" + attached
-                + " presentation=" + (presentation == null ? "none" : presentation.isShowing() ? "showing" : "gone")
+                + " presentation=" + windowState
                 + " left=" + describe(left) + " right=" + describe(right) + " rear=" + describe(rear)
                 + " canvas=" + (textureView.isAvailable() ? "ready" : "none")
                 + " geometry=" + (hasGeometry() ? "known" : "unknown") + " night=" + night;
@@ -551,8 +698,8 @@ public class SideViewHudWindow extends ViewGroup implements SideViewOutputWindow
             geometryNoted = true;
             int[] at = new int[2];
             getLocationOnScreen(at);
-            BlackBox.note("盲区画面" + (cluster() ? "（仪表）" : "（HUD）") + "窗口：屏 " + display.getDisplayId()
-                    + " 上 (" + at[0] + ", " + at[1] + ") 起，" + getWidth() + "×" + getHeight());
+            BlackBox.note("SideView " + (cluster() ? "(Cluster)" : "(HUD)") + " window: display " + display.getDisplayId()
+                    + " at (" + at[0] + ", " + at[1] + "), " + getWidth() + "x" + getHeight());
         }
     }
 
