@@ -1098,11 +1098,15 @@
     <string name="debug_version">版本：%1$s</string>
 
     <!-- 诊断信息 -->
-    <string name="diag_subtitle">摄像头、显示屏、存储与日志信息。可保存为文件或复制，用于问题分析。</string>
+    <string name="diag_subtitle">摄像头、显示屏、存储与日志信息。可保存、复制或通过蓝牙传到手机（报告正文固定英文）。</string>
     <string name="diag_btn_save">保存</string>
     <string name="diag_btn_copy">复制</string>
+    <string name="diag_btn_send_bt">蓝牙传手机</string>
     <string name="diag_btn_refresh">重新采集</string>
     <string name="diag_send_phone_note">诊断报告为 .json 文件。保存到手机后，可直接发送给需要的人。</string>
+    <string name="diag_bt_ready">诊断 JSON 已就绪（%1$s，%2$d KB，蓝牙桥：%3$s）。请在手机 OpenZeekr 中点击「Get Car Diagnostics JSON (BT)」接收。</string>
+    <string name="diag_bt_not_paired">蓝牙桥未配置：请先在远程提醒设置中完成手机配对。</string>
+    <string name="diag_bt_failed">准备蓝牙诊断 JSON 失败：%1$s</string>
     <string name="diag_collecting">正在采集诊断信息…</string>
     <string name="diag_collect_failed">无法采集诊断信息</string>
     <string name="diag_not_ready">诊断信息尚未生成</string>

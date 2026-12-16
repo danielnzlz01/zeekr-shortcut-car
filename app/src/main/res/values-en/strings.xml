@@ -1102,11 +1102,15 @@
     <string name="debug_version">Version: %1$s</string>
 
     <!-- Diagnostics -->
-    <string name="diag_subtitle">Cameras, display, storage and logs. Save or copy the report to send it. The report is in Chinese.</string>
+    <string name="diag_subtitle">Cameras, display, storage and logs. Save, copy, or send via Bluetooth. The report is always in English.</string>
     <string name="diag_btn_save">Save</string>
     <string name="diag_btn_copy">Copy</string>
+    <string name="diag_btn_send_bt">Send via BT</string>
     <string name="diag_btn_refresh">Collect again</string>
     <string name="diag_send_phone_note">The report is a .json file. Once it is on your phone, send it to whoever needs to see it.</string>
+    <string name="diag_bt_ready">Diagnostics JSON ready (%1$s, %2$d KB, BT bridge: %3$s). Tap \"Get Car Diagnostics JSON (BT)\" in OpenZeekr on your phone.</string>
+    <string name="diag_bt_not_paired">BT bridge not configured: pair OpenZeekr in Remote Alert settings first.</string>
+    <string name="diag_bt_failed">Failed to stage diagnostics JSON for BT: %1$s</string>
     <string name="diag_collecting">Collecting diagnostics…</string>
     <string name="diag_collect_failed">Can\'t collect diagnostics</string>
     <string name="diag_not_ready">The report is not ready yet</string>

@@ -197,7 +197,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         USB_PHOTO("usb_photo"),
         SYNC_LOGS("sync_logs"),
         HUD_CFG("hud_cfg"),
-        HVAC_PROBE("hvac_probe");
+        HVAC_PROBE("hvac_probe"),
+        DIAG_JSON("diag_json");
 
         public final String wire;
 
@@ -228,6 +229,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "sync_logs": return SYNC_LOGS;
                 case "hud_cfg": return HUD_CFG;
                 case "hvac_probe": return HVAC_PROBE;
+                case "diag_json": return DIAG_JSON;
                 default: return null;
             }
         }
@@ -351,7 +353,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         || kind == CommandKind.HUD_CFG) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
                 } else if (kind == CommandKind.STATUS || kind == CommandKind.USB_LIST
-                        || kind == CommandKind.USB_PHOTO || kind == CommandKind.HVAC_PROBE) {
+                        || kind == CommandKind.USB_PHOTO || kind == CommandKind.HVAC_PROBE
+                        || kind == CommandKind.DIAG_JSON) {
                     maxAgeSec = 60L;
                 } else {
                     maxAgeSec = MAX_COMMAND_AGE_SEC;
@@ -756,6 +759,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     public static String hvacProbeTags(String reqId, boolean ok) {
         return "car,hvac_probe,ack,req_" + reqId + (ok ? ",ok" : ",error");
+    }
+
+    public static String diagJsonTags(String reqId, boolean ok) {
+        return "car,diag_json,ack,req_" + reqId + (ok ? ",ok" : ",error");
     }
 
     public static String secureAckTags(String reqId, boolean ok) {
@@ -1406,12 +1413,54 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         main.post(this::forceReconnectForNetworkChange);
     }
 
+    private volatile String stagedDiagFileName = "";
+    private volatile byte[] stagedDiagBytes;
+    private volatile long stagedDiagAtElapsedMs = 0L;
+    private static final long STAGED_DIAG_TTL_MS = 3 * 60_000L;
+
+    /**
+     * Stages a freshly-built diagnostics JSON snapshot (e.g. when user taps "Send via BT" in
+     * {@code DiagnosticsActivity}) and ensures {@link CarBtBridgeServer} is listening so the phone
+     * receives it instantaneously over Bluetooth RFCOMM.
+     */
+    public static void stageDiagnosticsJson(Context context, String fileName, byte[] utf8Bytes) {
+        if (context == null || utf8Bytes == null || utf8Bytes.length == 0) {
+            return;
+        }
+        Context appCtx = context.getApplicationContext();
+        SnapshotCommands inst = instance();
+        inst.stagedDiagFileName = fileName == null ? "" : fileName;
+        inst.stagedDiagBytes = utf8Bytes;
+        inst.stagedDiagAtElapsedMs = SystemClock.elapsedRealtime();
+        CarBtBridgeServer.start(appCtx);
+    }
+
+    /** One-line English runtime summary for {@code DiagnosticsCollector}. */
+    public static String streamDiagnosticsSummary(Context context) {
+        SnapshotCommands inst = instance();
+        boolean ready = context != null && AlertStore.of(context).ready();
+        boolean exited = context != null && UserExit.isExited(context);
+        boolean eligible = inst.canListenNow();
+        Thread t = inst.streamThread;
+        boolean alive = t != null && t.isAlive();
+        long actMs = inst.lastStreamActivityMs;
+        long agoSec = actMs > 0L ? Math.max(0L, (SystemClock.elapsedRealtime() - actMs) / 1000L) : -1L;
+        return "ntfyReady=" + ready
+                + " exited=" + exited
+                + " eligible=" + eligible
+                + " streamAlive=" + alive
+                + " inBackoff=" + inst.streamInBackoff
+                + " hadError=" + inst.streamHadError
+                + " lastActivity=" + (agoSec < 0 ? "none" : agoSec + "s ago")
+                + " btBridge=" + CarBtBridgeServer.status();
+    }
+
     private void forceReconnectForNetworkChange() {
         if (!canListenNow()) {
             return;
         }
         if (streamThread != null && streamThread.isAlive()) {
-            BlackBox.note("远程抓拍：网络切换，重建指令通道连接");
+            BlackBox.note("Remote bridge: network changed, reconnecting command stream");
             stopStream();
         }
         refresh();
@@ -1464,6 +1513,21 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
     }
 
+    /**
+     * True when the vehicle ignition is actively ON/DRIVING with the center screen awake
+     * (never true during ACC remote pre-cool/sleep). Ensures ntfy + BT bridge open promptly
+     * even in Park right after a background wake for any driver.
+     */
+    static boolean isIgnitionAwake(Integer ignitionCode, Boolean screenPowerEventDark) {
+        if (ignitionCode == null) {
+            return false;
+        }
+        if (ignitionCode == Signal.IGNITION_DRIVING) {
+            return true;
+        }
+        return ignitionCode == Signal.IGNITION_ON && Boolean.FALSE.equals(screenPowerEventDark);
+    }
+
     private boolean canListenNow() {
         if (app == null) {
             return false;
@@ -1472,6 +1536,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         Integer sentryCode = r != null
                 ? com.kooo.evcam.telemetry.Sentry.forDecisions(r.code(Signal.SENTRY_MODE))
                 : null;
+        boolean ignitionAwake = r != null && Telemetry.get().carLinkConnected()
+                && isIgnitionAwake(r.code(Signal.IGNITION), r.bool(Signal.SCREEN_POWER_EVENT));
         return shouldListen(
                 AlertStore.of(app).ready(),
                 UserExit.isExited(app),
@@ -1480,23 +1546,31 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 ScreenState.androidOff(),
                 recordingInDark(app),
                 sentryCode,
-                isDrivingNow()
+                isDrivingNow(),
+                ignitionAwake
         );
     }
 
-    /** Backwards-compatible overload defaulting {@code driving = false}. */
+    /** Backwards-compatible overload defaulting {@code driving = false, ignitionAwake = false}. */
     static boolean shouldListen(boolean ready, boolean exited, boolean parked, boolean screenDark,
                                 boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode) {
-        return shouldListen(ready, exited, parked, screenDark, androidOff, recordingInDark, sentryDecisionCode, false);
+        return shouldListen(ready, exited, parked, screenDark, androidOff, recordingInDark, sentryDecisionCode, false, false);
+    }
+
+    /** Backwards-compatible overload defaulting {@code ignitionAwake = false}. */
+    static boolean shouldListen(boolean ready, boolean exited, boolean parked, boolean screenDark,
+                                boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode,
+                                boolean driving) {
+        return shouldListen(ready, exited, parked, screenDark, androidOff, recordingInDark, sentryDecisionCode, driving, false);
     }
 
     /**
      * Pure command-stream eligibility check:
      * <ul>
      *   <li>Owner awake in car ({@code !parked && !screenDark})</li>
-     *   <li>Actively driving ({@code !androidOff && driving}) — keeps Sync, Telemetry, Sunshade,
-     *       and Snapshots reachable even if {@code ScreenState.dark()}/{@code Parked.is()} missed
-     *       human-entry evidence after a background process restart</li>
+     *   <li>Actively driving ({@code !androidOff && driving}) or powered ON/DRIVING ({@code !androidOff && ignitionAwake})
+     *       — keeps Sync, Telemetry, Sunshade, and Snapshots reachable for any driver even if
+     *       {@code ScreenState.dark()}/{@code Parked.is()} missed human-entry evidence after a background start</li>
      *   <li>Dark Sentry dashcam recording active ({@code recordingInDark})</li>
      *   <li>Sentry Mode active/armed ({@code sentryDecisionCode >= 1}) while head unit is awake
      *       ({@code !androidOff}) — keeps telemetry, config sync, warn, and USB recovery working even
@@ -1505,16 +1579,16 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
      */
     static boolean shouldListen(boolean ready, boolean exited, boolean parked, boolean screenDark,
                                 boolean androidOff, boolean recordingInDark, Integer sentryDecisionCode,
-                                boolean driving) {
+                                boolean driving, boolean ignitionAwake) {
         if (!ready || exited) {
             return false;
         }
         boolean awakeInCar = !parked && !screenDark;
-        boolean drivingAwake = !androidOff && driving;
+        boolean drivingOrIgnitionAwake = !androidOff && (driving || ignitionAwake);
         boolean sentryAwake = !androidOff
                 && sentryDecisionCode != null
                 && sentryDecisionCode >= com.kooo.evcam.telemetry.Sentry.ON;
-        return awakeInCar || drivingAwake || recordingInDark || sentryAwake;
+        return awakeInCar || drivingOrIgnitionAwake || recordingInDark || sentryAwake;
     }
 
     /**
@@ -1555,7 +1629,13 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
         SnapshotCommands inst = instance();
         inst.main.post(() -> {
-            if (inst.app == null || !inst.canListenNow()) {
+            if (inst.app == null) {
+                sink.onReply(false, spec.reqId, "", "Car not ready", "Car command channel inactive", 0L, null);
+                return;
+            }
+            // Allow DIAG_JSON over local Bluetooth whenever the phone is actively connected via RFCOMM
+            // (even if ScreenState hasn't transitioned yet while parked in garage).
+            if (spec.kind != CommandKind.DIAG_JSON && !inst.canListenNow()) {
                 sink.onReply(false, spec.reqId, "", "Car not ready", "Car command channel inactive", 0L, null);
                 return;
             }
@@ -1574,7 +1654,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 streamInBackoff,
                 lastStreamActivityMs,
                 SystemClock.elapsedRealtime())) {
-            BlackBox.note("远程抓拍：唤醒时重建指令通道连接");
+            BlackBox.note("Remote bridge: wake signal received, reconnecting stale command stream");
             stopStream();
         }
         refresh();
@@ -1604,7 +1684,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         t.setDaemon(true);
         streamThread = t;
         t.start();
-        BlackBox.note("远程抓拍：开始监听手机抓拍指令通道");
+        BlackBox.note("Remote bridge: started listening on ntfy command stream");
     }
 
     private void stopStream() {
@@ -1633,7 +1713,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         if (lastStreamErrLogAtMs == 0L || now < lastStreamErrLogAtMs
                 || (now - lastStreamErrLogAtMs) >= STREAM_ERR_LOG_COOLDOWN_MS) {
             lastStreamErrLogAtMs = now;
-            BlackBox.note("远程抓拍：指令通道断开（" + reason + "），等待重连");
+            BlackBox.note("Remote bridge: command stream disconnected (" + reason + "), waiting to reconnect");
         }
     }
 
@@ -1665,7 +1745,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     lastStreamActivityMs = SystemClock.elapsedRealtime();
                     if (streamHadError) {
                         streamHadError = false;
-                        BlackBox.note("远程抓拍：指令通道已恢复连接");
+                        BlackBox.note("Remote bridge: command stream reconnected");
                     }
                     try (BufferedReader reader = new BufferedReader(
                             new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
@@ -1863,6 +1943,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             com.kooo.evcam.hudnav.HudNavServer.applyExternalConfigJson(app, hudJson);
             sendCfgAck(spec.reqId, 0L, true, "hud_cfg applied", sink);
+            return;
+        }
+        if (spec.kind == CommandKind.DIAG_JSON) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, diagJsonTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            sendDiagJsonReply(spec.reqId, sink);
             return;
         }
         if (spec.kind == CommandKind.HVAC_PROBE) {
@@ -2365,6 +2456,57 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText("Car HVAC probe", probe, hvacProbeTags(reqId, true), NtfyRequest.PRIORITY_MIN);
+        });
+    }
+
+    private void sendDiagJsonReply(String reqId, ReplySink sink) {
+        final Context ctx = app;
+        if (sink == null) {
+            // Diagnostics JSON is transferred over local Bluetooth RFCOMM (not uploaded to public ntfy).
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                byte[] bytes = null;
+                String fileName = "";
+                long nowElapsed = SystemClock.elapsedRealtime();
+                byte[] staged = stagedDiagBytes;
+                if (staged != null && staged.length > 0
+                        && stagedDiagAtElapsedMs > 0L
+                        && nowElapsed >= stagedDiagAtElapsedMs
+                        && (nowElapsed - stagedDiagAtElapsedMs) <= STAGED_DIAG_TTL_MS) {
+                    bytes = staged;
+                    fileName = stagedDiagFileName;
+                }
+                if (bytes == null) {
+                    String textReport = com.kooo.evcam.zeekr.DiagnosticsCollector.collect(ctx);
+                    String json = com.kooo.evcam.zeekr.DiagnosticsJson.build(ctx, textReport);
+                    bytes = json.getBytes(StandardCharsets.UTF_8);
+                    fileName = "zeekr_diagnostics_"
+                            + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
+                            + ".json";
+                }
+                if (fileName == null || fileName.isEmpty()) {
+                    fileName = "zeekr_diagnostics_"
+                            + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
+                            + ".json";
+                }
+                if (bytes.length > CarBtBridgeServer.MAX_RESP_BIN_BYTES) {
+                    sink.onReply(false, reqId, diagJsonTags(reqId, false),
+                            "Diagnostics too large",
+                            "Diagnostics JSON exceeded 4 MB BT transfer cap (" + (bytes.length / 1024) + " KB)",
+                            0L, null);
+                    return;
+                }
+                String sizeText = PictureBudget.size(bytes.length);
+                sink.onReply(true, reqId, diagJsonTags(reqId, true), fileName,
+                        "Car diagnostics JSON (" + sizeText + ")", 0L, bytes);
+                BlackBox.note("BT bridge: sent diagnostics JSON " + fileName + " (" + sizeText + ")");
+            } catch (Throwable t) {
+                AppLog.w(TAG, "sendDiagJsonReply failed: " + t);
+                sink.onReply(false, reqId, diagJsonTags(reqId, false),
+                        "Diagnostics failed", String.valueOf(t.getMessage()), 0L, null);
+            }
         });
     }
 

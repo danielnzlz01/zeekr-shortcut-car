@@ -372,6 +372,28 @@ public class SnapshotCommandsTest {
         org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, false, true, true, true, false, 0, true));
         org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, true, false, false, false, false, 0, true));
         org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(false, false, false, false, false, false, 0, true));
+
+        // Ignition awake helper: DRIVING always awake; ON + lit screen awake; ACC / dark screen never awake
+        assertTrue(SnapshotCommands.isIgnitionAwake(com.kooo.evcam.telemetry.Signal.IGNITION_DRIVING, Boolean.TRUE));
+        assertTrue(SnapshotCommands.isIgnitionAwake(com.kooo.evcam.telemetry.Signal.IGNITION_ON, Boolean.FALSE));
+        org.junit.Assert.assertFalse(SnapshotCommands.isIgnitionAwake(com.kooo.evcam.telemetry.Signal.IGNITION_ON, Boolean.TRUE));
+        org.junit.Assert.assertFalse(SnapshotCommands.isIgnitionAwake(com.kooo.evcam.telemetry.Signal.IGNITION_ACC, Boolean.FALSE));
+        org.junit.Assert.assertFalse(SnapshotCommands.isIgnitionAwake(null, Boolean.FALSE));
+        // Ignition awake overrides stuck dark/parked when head unit is not sleeping
+        assertTrue(SnapshotCommands.shouldListen(true, false, true, true, false, false, 0, false, true));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldListen(true, false, true, true, true, false, 0, false, true));
+    }
+
+    @Test
+    public void parsesDiagJsonCommandAndTags() {
+        long now = 1_733_000_100L;
+        String diagJson = "{\"cmd\":\"diag_json\",\"reqId\":\"dg_42\",\"ts\":1733000095}";
+        SnapshotCommands.CommandSpec spec = SnapshotCommands.CommandSpec.parseDirectJson(diagJson, now, false);
+        assertNotNull(spec);
+        assertEquals(SnapshotCommands.CommandKind.DIAG_JSON, spec.kind);
+        assertEquals("dg_42", spec.reqId);
+        assertEquals("car,diag_json,ack,req_dg_42,ok", SnapshotCommands.diagJsonTags("dg_42", true));
+        assertEquals("car,diag_json,ack,req_dg_42,error", SnapshotCommands.diagJsonTags("dg_42", false));
     }
 
     @Test
