@@ -221,7 +221,9 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         }
         if ((autoSeatHeatEnabled || autoSteerHeatEnabled) && temp <= autoSeatHeatMaxC) {
             int autoColdLvl = temp <= (autoSeatHeatMaxC - 4f) ? 3 : 2;
-            int hLvl = heatLevelPref > 0 ? Math.max(1, Math.min(3, heatLevelPref)) : autoColdLvl;
+            int hLvl = heatLevelPref > 0
+                    ? Math.max(1, Math.min(3, heatLevelPref))
+                    : CarMoves.SEAT_HEAT_AUTO;
             int sLvl = steerLevelPref > 0 ? Math.max(1, Math.min(3, steerLevelPref)) : autoColdLvl;
             int dHeat = (autoSeatHeatEnabled && (heatSeatsMask & CarConfigStore.SEAT_DRIVER) != 0) ? hLvl : 0;
             int pHeat = (autoSeatHeatEnabled && (heatSeatsMask & CarConfigStore.SEAT_PASSENGER) != 0 && passengerOccupied) ? hLvl : 0;

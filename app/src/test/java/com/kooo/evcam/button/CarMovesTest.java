@@ -40,6 +40,7 @@ public class CarMovesTest {
     private static final int ROW_2_RIGHT = 0x40;
 
     private static final int HEAT = 0x1000;
+    private static final int AUTO_SEAT_HEAT = 0x1100;
     private static final int VENT = 0x2000;
     private static final int AUTO_SEAT_VENT = 0x2100;
     private static final int MASSAGE_SWITCH = 0x3000;
@@ -191,6 +192,7 @@ public class CarMovesTest {
 
         {
             functions.put("IHvac.HVAC_FUNC_SEAT_HEATING", HEAT);
+            functions.put("IHvac.HVAC_FUNC_AUTO_SEAT_HEATING", AUTO_SEAT_HEAT);
             functions.put("IHvac.HVAC_FUNC_SEAT_VENTILATION", VENT);
             functions.put("IHvac.HVAC_FUNC_AUTO_SEAT_VENTILATION", AUTO_SEAT_VENT);
             functions.put("IHvac.HVAC_FUNC_SEAT_MASSAGE_SWITCH", MASSAGE_SWITCH);
@@ -1762,6 +1764,58 @@ public class CarMovesTest {
         assertEquals(VENT + 0x0F, (int) fake.get(VENT, DRIVER));
         assertEquals(VENT + 0x0F, (int) fake.get(VENT, PASSENGER));
         assertEquals(0xFF, (int) fake.get(AUTO_SEAT_VENT, DRIVER));
+    }
+
+    @Test
+    public void smartComfortSeatsUsesNativeAutoForAutoHeatAndPreservesManualLevels() {
+        FakeCar fake = new FakeCar();
+        // Simulate real Zeekr 7X where HVAC_FUNC_AUTO_SEAT_HEATING reads 0xFF (unsupported)
+        fake.set(AUTO_SEAT_HEAT, DRIVER, 0xFF);
+        // Passenger already manually set to Level 2 -> must NOT be overwritten by Auto
+        fake.set(HEAT, PASSENGER, HEAT + 2);
+        CarMoves.Result res = run(fake, CarMoves.smartComfortSeats(
+                0, 0,
+                CarMoves.SEAT_HEAT_AUTO, CarMoves.SEAT_HEAT_AUTO,
+                CarMoves.SEAT_HEAT_AUTO, 0, 0));
+        assertEquals(CarMoves.Result.DONE, res);
+        assertEquals(HEAT + 0x0F, (int) fake.get(HEAT, DRIVER));
+        assertEquals(HEAT + 2, (int) fake.get(HEAT, PASSENGER));
+        assertEquals(HEAT + 0x0F, (int) fake.get(HEAT, ROW_2_LEFT));
+        assertNull(fake.get(HEAT, ROW_2_RIGHT));
+        assertEquals(0xFF, (int) fake.get(AUTO_SEAT_HEAT, DRIVER));
+
+        // Active manual vent level is also preserved by Auto seat vent
+        FakeCar ventFake = new FakeCar();
+        ventFake.set(VENT, DRIVER, VENT + 1);
+        assertEquals(CarMoves.Result.DONE, run(ventFake, CarMoves.smartComfortSeats(
+                CarMoves.SEAT_VENT_AUTO, CarMoves.SEAT_VENT_AUTO, 0, 0, 0, 0, 0)));
+        assertEquals(VENT + 1, (int) ventFake.get(VENT, DRIVER));
+        assertEquals(VENT + 0x0F, (int) ventFake.get(VENT, PASSENGER));
+
+        assertTrue(CarMoves.isAutoSeatHeatFunctionName("HVAC_FUNC_AUTO_SEAT_HEATING"));
+        assertTrue(CarMoves.isAutoSeatHeatFunctionName("HVAC_FUNC_SEAT_HEATING_AUTO"));
+        assertFalse(CarMoves.isAutoSeatHeatFunctionName("HVAC_FUNC_AUTO_SEAT_HEATING_TIME"));
+        assertFalse(CarMoves.isAutoSeatHeatFunctionName("HVAC_FUNC_AUTO_SEAT_VENTILATION"));
+        assertTrue(CarMoves.isAutoSeatHeatValueName("SEAT_HEATING_LEVEL_AUTO"));
+        assertFalse(CarMoves.isAutoSeatHeatValueName("HVAC_FUNC_AUTO_SEAT_HEATING"));
+    }
+
+    @Test
+    public void climateHandoffSwitchesActiveSeatHeatToNativeAutoInsteadOfVent() {
+        FakeCar fake = new FakeCar();
+        fake.set(CLIMATE_POWER, ROW_1, 1);
+        fake.set(AUTO, ROW_1, 1);
+        fake.set(CIRCULATION, ALL, CIRCULATION + CarMoves.CIRCULATION_AUTO);
+        fake.set(DEFROST_FRONT, ALL, 0);
+        fake.set(HEAT, DRIVER, HEAT + 3); // Smart Heat pre-heating active on driver seat
+        fake.floats.put(TEMP + "@" + DRIVER, 24.0f);
+        fake.floats.put(TEMP + "@" + PASSENGER, 24.0f);
+
+        CarMoves.Result res = run(fake, CarMoves.climateHandoff(22.0f, 16.0f));
+        assertEquals(CarMoves.Result.DONE, res);
+        assertEquals(0, (int) fake.get(AUTO, ROW_1));
+        assertEquals(HEAT + 0x0F, (int) fake.get(HEAT, DRIVER));
+        assertNull(fake.get(VENT, DRIVER));
     }
 
     @Test
