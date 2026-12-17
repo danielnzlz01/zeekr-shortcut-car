@@ -195,6 +195,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         CAR_ACTION("car_action"),
         USB_LIST("usb_list"),
         USB_PHOTO("usb_photo"),
+        USB_VIDEO_LIST("usb_video_list"),
+        USB_VIDEO_THUMB("usb_video_thumb"),
+        USB_VIDEO_CLIP("usb_video_clip"),
+        USB_VIDEO_CHUNK("usb_video_chunk"),
         SYNC_LOGS("sync_logs"),
         HUD_CFG("hud_cfg"),
         HVAC_PROBE("hvac_probe"),
@@ -226,6 +230,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "car_action": return CAR_ACTION;
                 case "usb_list": return USB_LIST;
                 case "usb_photo": return USB_PHOTO;
+                case "usb_video_list": return USB_VIDEO_LIST;
+                case "usb_video_thumb": return USB_VIDEO_THUMB;
+                case "usb_video_clip": return USB_VIDEO_CLIP;
+                case "usb_video_chunk": return USB_VIDEO_CHUNK;
                 case "sync_logs": return SYNC_LOGS;
                 case "hud_cfg": return HUD_CFG;
                 case "hvac_probe": return HVAC_PROBE;
@@ -353,7 +361,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         || kind == CommandKind.HUD_CFG) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
                 } else if (kind == CommandKind.STATUS || kind == CommandKind.USB_LIST
-                        || kind == CommandKind.USB_PHOTO || kind == CommandKind.HVAC_PROBE
+                        || kind == CommandKind.USB_PHOTO || kind == CommandKind.USB_VIDEO_LIST
+                        || kind == CommandKind.USB_VIDEO_THUMB || kind == CommandKind.USB_VIDEO_CLIP
+                        || kind == CommandKind.USB_VIDEO_CHUNK || kind == CommandKind.HVAC_PROBE
                         || kind == CommandKind.DIAG_JSON) {
                     maxAgeSec = 60L;
                 } else {
@@ -385,6 +395,19 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 if (kind == CommandKind.USB_PHOTO) {
                     String safeFile = sanitizeUsbPhotoName(getString(payload, "file"));
                     if (safeFile.isEmpty()) {
+                        return null;
+                    }
+                }
+                if (kind == CommandKind.USB_VIDEO_THUMB || kind == CommandKind.USB_VIDEO_CLIP) {
+                    String safeVideo = UsbVideoExporter.sanitizeVideoName(getString(payload, "file"));
+                    if (safeVideo.isEmpty()) {
+                        return null;
+                    }
+                }
+                if (kind == CommandKind.USB_VIDEO_CHUNK) {
+                    String safeVideo = UsbVideoExporter.sanitizeVideoName(getString(payload, "file"));
+                    String safeClip = UsbVideoExporter.sanitizeClipId(getString(payload, "clipId"));
+                    if (safeVideo.isEmpty() && safeClip.isEmpty()) {
                         return null;
                     }
                 }
@@ -853,8 +876,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     /** Builds a compact JSON listing of the newest image files in {@code photoDir} (up to {@code limit}). */
     public static String buildUsbPhotoListJson(File photoDir, int limit) {
         int maxItems = Math.max(1, Math.min(48, limit));
+        boolean usbMounted = photoDir != null && photoDir.isDirectory();
         com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-        if (photoDir != null && photoDir.isDirectory()) {
+        if (usbMounted) {
             File[] listed = photoDir.listFiles();
             if (listed != null && listed.length > 0) {
                 java.util.List<File> images = new java.util.ArrayList<>();
@@ -880,6 +904,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
         }
         JsonObject root = new JsonObject();
+        root.addProperty("usbMounted", usbMounted);
         root.add("files", arr);
         return root.toString();
     }
@@ -1622,6 +1647,25 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                      String message, long cfgVersion, byte[] binary);
     }
 
+    /** Commands permitted over an authenticated local Bluetooth RFCOMM link even when freshly parked. */
+    static boolean isAllowedOnParkedBtBridge(CommandKind kind) {
+        return kind == CommandKind.DIAG_JSON
+                || kind == CommandKind.USB_LIST
+                || kind == CommandKind.USB_PHOTO
+                || kind == CommandKind.USB_VIDEO_LIST
+                || kind == CommandKind.USB_VIDEO_THUMB
+                || kind == CommandKind.USB_VIDEO_CLIP
+                || kind == CommandKind.USB_VIDEO_CHUNK;
+    }
+
+    /** True for commands that may ONLY execute over local Bluetooth RFCOMM (never over ntfy). */
+    static boolean isBluetoothOnlyCommand(CommandKind kind) {
+        return kind == CommandKind.USB_VIDEO_LIST
+                || kind == CommandKind.USB_VIDEO_THUMB
+                || kind == CommandKind.USB_VIDEO_CLIP
+                || kind == CommandKind.USB_VIDEO_CHUNK;
+    }
+
     /** Dispatches a validated command received over the local Classic Bluetooth RFCOMM bridge. */
     static void dispatchLocalBridgeCommand(CommandSpec spec, byte[] directBinary, ReplySink sink) {
         if (spec == null || sink == null) {
@@ -1633,9 +1677,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 sink.onReply(false, spec.reqId, "", "Car not ready", "Car command channel inactive", 0L, null);
                 return;
             }
-            // Allow DIAG_JSON over local Bluetooth whenever the phone is actively connected via RFCOMM
-            // (even if ScreenState hasn't transitioned yet while parked in garage).
-            if (spec.kind != CommandKind.DIAG_JSON && !inst.canListenNow()) {
+            if (!isAllowedOnParkedBtBridge(spec.kind) && !inst.canListenNow()) {
                 sink.onReply(false, spec.reqId, "", "Car not ready", "Car command channel inactive", 0L, null);
                 return;
             }
@@ -2086,6 +2128,22 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 return;
             }
             handleUsbPhotoCommand(spec, sink);
+            return;
+        }
+        if (isBluetoothOnlyCommand(spec.kind)) {
+            if (sink == null) {
+                BlackBox.note("USB video command ignored over ntfy (Bluetooth link required): " + spec.kind.wire);
+                return;
+            }
+            if (spec.kind == CommandKind.USB_VIDEO_LIST) {
+                handleUsbVideoListCommand(spec, sink);
+            } else if (spec.kind == CommandKind.USB_VIDEO_THUMB) {
+                handleUsbVideoThumbCommand(spec, sink);
+            } else if (spec.kind == CommandKind.USB_VIDEO_CLIP) {
+                handleUsbVideoClipCommand(spec, sink);
+            } else if (spec.kind == CommandKind.USB_VIDEO_CHUNK) {
+                handleUsbVideoChunkCommand(spec, sink);
+            }
             return;
         }
         if (spec.kind == CommandKind.SYNC_LOGS) {
@@ -2942,12 +3000,187 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             String tags = usbPhotoReplyTags(spec.reqId, true);
             if (sink != null) {
                 sink.onReply(true, spec.reqId, tags, title, caption, 0L, jpeg);
-                BlackBox.note("U盘照片浏览：" + safeName + " -> BT已回传 " + PictureBudget.size(jpeg.length));
+                BlackBox.note("USB photo browse: " + safeName + " -> BT sent " + PictureBudget.size(jpeg.length));
                 return;
             }
-            AlertChannel.Result res = AlertStore.of(app).channel().sendPhoto(
-                    title, caption, jpeg, safeName, tags, NtfyRequest.PRIORITY_LOW);
-            BlackBox.note("U盘照片浏览：" + safeName + " -> ntfy=" + res.ok);
+            AlertChannel.Result res = sendUsbPhotoOverChannel(
+                    AlertStore.of(app).channel(), title, caption, jpeg, tags, safeName);
+            BlackBox.note("USB photo browse: " + safeName + " -> ntfy=" + res.ok);
+        });
+    }
+
+    static AlertChannel.Result sendUsbPhotoOverChannel(AlertChannel channel, String title, String caption,
+                                                       byte[] jpeg, String tags, String safeName) {
+        return channel.sendPhoto(title, caption, jpeg, tags, safeName, NtfyRequest.PRIORITY_LOW);
+    }
+
+    private void handleUsbVideoListCommand(CommandSpec spec, ReplySink sink) {
+        int limit = 30;
+        if (spec.rawPayload != null && spec.rawPayload.has("limit")
+                && spec.rawPayload.get("limit").isJsonPrimitive()) {
+            try {
+                limit = spec.rawPayload.get("limit").getAsInt();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        final int finalLimit = Math.max(1, Math.min(48, limit));
+        File videoDir = StorageHelper.getVideoDir(app);
+        worker.execute(() -> {
+            java.util.Set<String> locked = com.kooo.evcam.storage.FootageLocks.read(videoDir);
+            String json = UsbVideoExporter.buildVideoListJson(
+                    videoDir, locked, finalLimit, UsbVideoExporter::resolveDurationSecCached);
+            sink.onReply(true, spec.reqId, "car,usb,video_list,req_" + spec.reqId + ",ok",
+                    "USB video list", json, 0L, null);
+        });
+    }
+
+    private void handleUsbVideoThumbCommand(CommandSpec spec, ReplySink sink) {
+        String rawName = "";
+        long posMs = 0L;
+        if (spec.rawPayload != null) {
+            if (spec.rawPayload.has("file") && spec.rawPayload.get("file").isJsonPrimitive()) {
+                rawName = spec.rawPayload.get("file").getAsString();
+            }
+            if (spec.rawPayload.has("posMs") && spec.rawPayload.get("posMs").isJsonPrimitive()) {
+                try {
+                    posMs = Math.max(0L, spec.rawPayload.get("posMs").getAsLong());
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        final String safeName = UsbVideoExporter.sanitizeVideoName(rawName);
+        final long finalPosMs = posMs;
+        File videoDir = StorageHelper.getVideoDir(app);
+        worker.execute(() -> {
+            File target = UsbVideoExporter.resolveVideoFile(videoDir, safeName);
+            if (target == null) {
+                sink.onReply(false, spec.reqId, "car,usb,video_thumb,req_" + spec.reqId + ",error",
+                        "USB video not found", "Video file not found on car USB", 0L, null);
+                return;
+            }
+            AppConfig cfg = new AppConfig(app);
+            byte[] jpeg = UsbVideoExporter.extractFrameJpeg(
+                    target,
+                    finalPosMs,
+                    spec.view,
+                    spec.quality,
+                    cfg.isFisheyeCorrection(),
+                    cfg.getFisheyeFov(),
+                    cfg.getFisheyeProjection());
+            if (jpeg == null) {
+                sink.onReply(false, spec.reqId, "car,usb,video_thumb,req_" + spec.reqId + ",error",
+                        "USB video frame failed", "Could not decode video frame", 0L, null);
+                return;
+            }
+            sink.onReply(true, spec.reqId, "car,usb,video_thumb,req_" + spec.reqId + ",ok",
+                    "USB Video Frame · " + safeName,
+                    (finalPosMs / 1000L) + "s · " + PictureBudget.size(jpeg.length),
+                    0L, jpeg);
+        });
+    }
+
+    private void handleUsbVideoClipCommand(CommandSpec spec, ReplySink sink) {
+        String rawName = "";
+        long startMs = 0L;
+        long durationMs = UsbVideoExporter.DEFAULT_TRIM_MS;
+        if (spec.rawPayload != null) {
+            if (spec.rawPayload.has("file") && spec.rawPayload.get("file").isJsonPrimitive()) {
+                rawName = spec.rawPayload.get("file").getAsString();
+            }
+            if (spec.rawPayload.has("startMs") && spec.rawPayload.get("startMs").isJsonPrimitive()) {
+                try {
+                    startMs = Math.max(0L, spec.rawPayload.get("startMs").getAsLong());
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (spec.rawPayload.has("durationMs") && spec.rawPayload.get("durationMs").isJsonPrimitive()) {
+                try {
+                    durationMs = spec.rawPayload.get("durationMs").getAsLong();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        final String safeName = UsbVideoExporter.sanitizeVideoName(rawName);
+        final long finalStartMs = startMs;
+        final long finalDurationMs = durationMs;
+        File videoDir = StorageHelper.getVideoDir(app);
+        worker.execute(() -> {
+            File target = UsbVideoExporter.resolveVideoFile(videoDir, safeName);
+            if (target == null) {
+                sink.onReply(false, spec.reqId, "car,usb,video_clip,req_" + spec.reqId + ",error",
+                        "USB video not found", "Video file not found on car USB", 0L, null);
+                return;
+            }
+            UsbVideoExporter.TrimmedClip clip = UsbVideoExporter.trimLosslessClip(
+                    app, target, finalStartMs, finalDurationMs);
+            if (clip == null) {
+                sink.onReply(false, spec.reqId, "car,usb,video_clip,req_" + spec.reqId + ",error",
+                        "USB video trim failed", "Could not trim video clip", 0L, null);
+                return;
+            }
+            JsonObject meta = new JsonObject();
+            meta.addProperty("clipId", clip.clipId);
+            meta.addProperty("totalBytes", clip.totalBytes);
+            meta.addProperty("chunkBytes", UsbVideoExporter.MAX_CHUNK_BYTES);
+            meta.addProperty("durationSec", clip.durationSec);
+            sink.onReply(true, spec.reqId, "car,usb,video_clip,req_" + spec.reqId + ",ok",
+                    "USB video clip ready", meta.toString(), 0L, null);
+            BlackBox.note("USB video trim: " + safeName + " @" + (finalStartMs / 1000L) + "s -> "
+                    + clip.clipId + " (" + (clip.totalBytes / 1024L) + " KB)");
+        });
+    }
+
+    private void handleUsbVideoChunkCommand(CommandSpec spec, ReplySink sink) {
+        String rawName = "";
+        String rawClipId = "";
+        long offset = 0L;
+        int length = UsbVideoExporter.MAX_CHUNK_BYTES;
+        if (spec.rawPayload != null) {
+            if (spec.rawPayload.has("file") && spec.rawPayload.get("file").isJsonPrimitive()) {
+                rawName = spec.rawPayload.get("file").getAsString();
+            }
+            if (spec.rawPayload.has("clipId") && spec.rawPayload.get("clipId").isJsonPrimitive()) {
+                rawClipId = spec.rawPayload.get("clipId").getAsString();
+            }
+            if (spec.rawPayload.has("offset") && spec.rawPayload.get("offset").isJsonPrimitive()) {
+                try {
+                    offset = Math.max(0L, spec.rawPayload.get("offset").getAsLong());
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (spec.rawPayload.has("length") && spec.rawPayload.get("length").isJsonPrimitive()) {
+                try {
+                    length = spec.rawPayload.get("length").getAsInt();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        final String safeName = UsbVideoExporter.sanitizeVideoName(rawName);
+        final String safeClipId = UsbVideoExporter.sanitizeClipId(rawClipId);
+        final long finalOffset = offset;
+        final int finalLen = length;
+        File videoDir = StorageHelper.getVideoDir(app);
+        worker.execute(() -> {
+            File target = !safeClipId.isEmpty()
+                    ? UsbVideoExporter.resolveClipFile(app, safeClipId)
+                    : UsbVideoExporter.resolveVideoFile(videoDir, safeName);
+            if (target == null) {
+                sink.onReply(false, spec.reqId, "car,usb,video_chunk,req_" + spec.reqId + ",error",
+                        "USB video not found", "Video or clip expired/not found", 0L, null);
+                return;
+            }
+            UsbVideoExporter.ChunkResult chunk = UsbVideoExporter.readChunk(target, finalOffset, finalLen);
+            if (chunk == null) {
+                sink.onReply(false, spec.reqId, "car,usb,video_chunk,req_" + spec.reqId + ",error",
+                        "USB chunk read failed", "Could not read video chunk", 0L, null);
+                return;
+            }
+            JsonObject meta = new JsonObject();
+            meta.addProperty("offset", chunk.offset);
+            meta.addProperty("totalBytes", chunk.totalBytes);
+            meta.addProperty("eof", chunk.eof);
+            sink.onReply(true, spec.reqId, "car,usb,video_chunk,req_" + spec.reqId + ",ok",
+                    "USB video chunk", meta.toString(), 0L, chunk.bytes);
         });
     }
 
