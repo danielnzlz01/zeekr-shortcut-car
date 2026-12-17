@@ -154,6 +154,28 @@ public class UsbVideoExporterTest {
         assertEquals(28L, CarBtBridgeServer.timeoutSecondsFor(SnapshotCommands.CommandKind.USB_VIDEO_THUMB));
         assertEquals(28L, CarBtBridgeServer.timeoutSecondsFor(SnapshotCommands.CommandKind.USB_VIDEO_CLIP));
         assertEquals(18L, CarBtBridgeServer.timeoutSecondsFor(SnapshotCommands.CommandKind.USB_VIDEO_CHUNK));
+
+        // Park spot 4-cam surround photo command
+        SnapshotCommands.CommandSpec parkPhoto = SnapshotCommands.CommandSpec.parseDirectJson(
+                "{\"cmd\":\"park_photo\",\"reqId\":\"pp_1\",\"ts\":1733000095}", now, false);
+        assertNotNull(parkPhoto);
+        assertEquals(SnapshotCommands.CommandKind.PARK_PHOTO, parkPhoto.kind);
+        assertTrue(SnapshotCommands.isAllowedOnParkedBtBridge(SnapshotCommands.CommandKind.PARK_PHOTO));
+        assertFalse(SnapshotCommands.isBluetoothOnlyCommand(SnapshotCommands.CommandKind.PARK_PHOTO));
+        assertEquals(28L, CarBtBridgeServer.timeoutSecondsFor(SnapshotCommands.CommandKind.PARK_PHOTO));
+
+        byte[] sampleJpeg = new byte[]{1, 2, 3};
+        assertTrue(SnapshotCommands.isParkPhotoFresh(sampleJpeg, 10_000L, 10_000L + 60_000L));
+        assertFalse(SnapshotCommands.isParkPhotoFresh(sampleJpeg, 10_000L, 10_000L + SnapshotCommands.PARK_PHOTO_TTL_MS + 1L));
+        assertFalse(SnapshotCommands.isParkPhotoFresh(null, 10_000L, 20_000L));
+
+        JsonObject meta = JsonParser.parseString(
+                SnapshotCommands.buildParkPhotoMetaJson(1733000095L, 19.4326, -99.1332, 145000, true)
+        ).getAsJsonObject();
+        assertEquals(1733000095L, meta.get("tsSec").getAsLong());
+        assertEquals(19.4326, meta.get("lat").getAsDouble(), 0.0001);
+        assertEquals(145000, meta.get("bytes").getAsInt());
+        assertTrue(meta.get("cached").getAsBoolean());
     }
 
     @Test
