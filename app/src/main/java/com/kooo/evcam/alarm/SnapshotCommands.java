@@ -202,7 +202,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         SYNC_LOGS("sync_logs"),
         HUD_CFG("hud_cfg"),
         HVAC_PROBE("hvac_probe"),
-        DIAG_JSON("diag_json");
+        DIAG_JSON("diag_json"),
+        PARK_PHOTO("park_photo");
 
         public final String wire;
 
@@ -238,6 +239,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "hud_cfg": return HUD_CFG;
                 case "hvac_probe": return HVAC_PROBE;
                 case "diag_json": return DIAG_JSON;
+                case "park_photo": return PARK_PHOTO;
                 default: return null;
             }
         }
@@ -364,7 +366,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         || kind == CommandKind.USB_PHOTO || kind == CommandKind.USB_VIDEO_LIST
                         || kind == CommandKind.USB_VIDEO_THUMB || kind == CommandKind.USB_VIDEO_CLIP
                         || kind == CommandKind.USB_VIDEO_CHUNK || kind == CommandKind.HVAC_PROBE
-                        || kind == CommandKind.DIAG_JSON) {
+                        || kind == CommandKind.DIAG_JSON || kind == CommandKind.PARK_PHOTO) {
                     maxAgeSec = 60L;
                 } else {
                     maxAgeSec = MAX_COMMAND_AGE_SEC;
@@ -1216,7 +1218,40 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private long lastPushedTripId = -1L;
     private long lastPushedChargeId = -1L;
     private boolean wasDrivingObserved = false;
+    private boolean wasDrivingForParkPhoto = false;
+    private long lastAutoParkPhotoAttemptMs = 0L;
+    private volatile byte[] lastParkPhotoJpeg;
+    private volatile long lastParkPhotoCapturedElapsedMs = 0L;
+    private volatile long lastParkPhotoCapturedEpochSec = 0L;
+    private volatile double lastParkPhotoLat = Double.NaN;
+    private volatile double lastParkPhotoLon = Double.NaN;
+
+    static final long PARK_PHOTO_SETTLE_MS = 1_500L;
+    static final long PARK_PHOTO_TTL_MS = 15L * 60_000L;
+    static final long PARK_PHOTO_COOLDOWN_MS = 45_000L;
+
+    static boolean isParkPhotoFresh(byte[] jpeg, long capturedElapsedMs, long nowElapsedMs) {
+        if (jpeg == null || jpeg.length == 0 || capturedElapsedMs <= 0L) {
+            return false;
+        }
+        long age = nowElapsedMs - capturedElapsedMs;
+        return age >= 0L && age <= PARK_PHOTO_TTL_MS;
+    }
+
+    static String buildParkPhotoMetaJson(long tsSec, double lat, double lon, int bytes, boolean cached) {
+        JsonObject o = new JsonObject();
+        o.addProperty("tsSec", tsSec);
+        if (Double.isFinite(lat) && Double.isFinite(lon) && (Math.abs(lat) > 0.0001 || Math.abs(lon) > 0.0001)) {
+            o.addProperty("lat", lat);
+            o.addProperty("lon", lon);
+        }
+        o.addProperty("bytes", bytes);
+        o.addProperty("cached", cached);
+        return o.toString();
+    }
+
     private final Runnable parkSnapRunnable = this::publishParkSnapshotOnMain;
+    private final Runnable autoParkPhotoRunnable = this::captureAutoParkPhotoOnMain;
 
     private SnapshotCommands() {
     }
@@ -1650,6 +1685,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     /** Commands permitted over an authenticated local Bluetooth RFCOMM link even when freshly parked. */
     static boolean isAllowedOnParkedBtBridge(CommandKind kind) {
         return kind == CommandKind.DIAG_JSON
+                || kind == CommandKind.PARK_PHOTO
                 || kind == CommandKind.USB_LIST
                 || kind == CommandKind.USB_PHOTO
                 || kind == CommandKind.USB_VIDEO_LIST
@@ -1843,7 +1879,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private void handleCommandOnMain(CommandSpec spec, byte[] directBinary, ReplySink sink) {
-        if (!canListenNow()) {
+        if (!canListenNow() && !(sink != null && isAllowedOnParkedBtBridge(spec.kind))) {
             if (sink != null) {
                 sink.onReply(false, spec.reqId, "", "Car not ready", "Car command channel inactive", 0L, null);
             }
@@ -2155,6 +2191,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 return;
             }
             handleSyncLogsCommand(spec, sink);
+            return;
+        }
+        if (spec.kind == CommandKind.PARK_PHOTO) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, "car,park_photo,err,req_" + spec.reqId,
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            handleParkPhotoCommand(spec, sink);
             return;
         }
         if (spec.kind == CommandKind.SUNSHADE) {
@@ -3310,6 +3357,204 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
     }
 
+    // ================================================================= 4-Camera Park Spot Photo
+
+    private void handleParkPhotoCommand(CommandSpec spec, ReplySink sink) {
+        boolean force = spec.rawPayload != null
+                && spec.rawPayload.has("force")
+                && spec.rawPayload.get("force").isJsonPrimitive()
+                && spec.rawPayload.get("force").getAsBoolean();
+        long nowElapsed = SystemClock.elapsedRealtime();
+        byte[] cached = lastParkPhotoJpeg;
+        if (!force && isParkPhotoFresh(cached, lastParkPhotoCapturedElapsedMs, nowElapsed)) {
+            long tsSec = lastParkPhotoCapturedEpochSec;
+            double lat = lastParkPhotoLat;
+            double lon = lastParkPhotoLon;
+            worker.execute(() -> deliverParkPhotoReplySync(spec, cached, tsSec, lat, lon, true, sink));
+            return;
+        }
+        new ParkSpotPhotoJob(spec, sink, false).start();
+    }
+
+    private void captureAutoParkPhotoOnMain() {
+        if (app == null || isDrivingNow() || ScreenState.dark() || UserExit.isExited(app)) {
+            return;
+        }
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (lastAutoParkPhotoAttemptMs > 0L && (nowElapsed - lastAutoParkPhotoAttemptMs) < PARK_PHOTO_COOLDOWN_MS) {
+            return;
+        }
+        lastAutoParkPhotoAttemptMs = nowElapsed;
+        new ParkSpotPhotoJob(null, null, true).start();
+    }
+
+    private void deliverParkPhotoReplySync(CommandSpec spec, byte[] jpeg, long tsSec,
+                                           double lat, double lon, boolean cached, ReplySink sink) {
+        if (spec == null || jpeg == null || jpeg.length == 0) {
+            return;
+        }
+        String tags = "car,park_photo,ok,req_" + spec.reqId;
+        String meta = buildParkPhotoMetaJson(tsSec, lat, lon, jpeg.length, cached);
+        if (sink != null) {
+            sink.onReply(true, spec.reqId, tags, "Park spot photo", meta, 0L, jpeg);
+            BlackBox.note("Park spot photo: delivered via BT (" + PictureBudget.size(jpeg.length)
+                    + (cached ? ", cached)" : ", live)"));
+            return;
+        }
+        AlertChannel channel = AlertStore.of(app).channel();
+        String fileName = "park_spot_" + tsSec + ".jpg";
+        AlertChannel.Result res = channel.sendPhoto(
+                "Park spot photo",
+                meta,
+                jpeg,
+                tags,
+                fileName,
+                NtfyRequest.PRIORITY_LOW
+        );
+        BlackBox.note("Park spot photo: delivered via ntfy -> " + (res.ok ? PictureBudget.size(jpeg.length) : res.kind));
+    }
+
+    private final class ParkSpotPhotoJob implements MultiCameraManager.PhotoCallback {
+        private final CommandSpec spec;
+        private final ReplySink sink;
+        private final boolean autoSilent;
+        private final Runnable timeout;
+        private File surround;
+        private boolean done;
+
+        ParkSpotPhotoJob(CommandSpec spec, ReplySink sink, boolean autoSilent) {
+            this.spec = spec;
+            this.sink = sink;
+            this.autoSilent = autoSilent;
+            this.timeout = () -> {
+                if (!done) {
+                    done = true;
+                    if (!autoSilent && spec != null) {
+                        sendParkPhotoError(spec, "Camera timed out waiting for surround frame", sink);
+                    }
+                }
+            };
+        }
+
+        void start() {
+            boolean taken;
+            try {
+                taken = CameraKeeper.get(app).takePhoto(this);
+            } catch (RuntimeException e) {
+                taken = false;
+            }
+            if (taken) {
+                if (!done) {
+                    main.postDelayed(timeout, PHOTO_WAIT_MS);
+                }
+            } else if (!done) {
+                done = true;
+                if (!autoSilent && spec != null) {
+                    sendParkPhotoError(spec, currentPhotoUnavailableReason(), sink);
+                }
+            }
+        }
+
+        @Override
+        public void onPhotoFiles(Map<String, File> files) {
+            surround = files.get(CameraSlots.KEY_SURROUND);
+        }
+
+        @Override
+        public void onPhotoResult(int saved, int pressed, int expected) {
+            finish();
+        }
+
+        @Override
+        public void onNoStorage() {
+            if (done) return;
+            done = true;
+            main.removeCallbacks(timeout);
+            if (!autoSilent && spec != null) {
+                sendParkPhotoError(spec, diagnosePhotoUnavailable(false, false, false, false, false, false), sink);
+            }
+        }
+
+        private void finish() {
+            if (done) return;
+            done = true;
+            main.removeCallbacks(timeout);
+            final File file = surround;
+            if (file == null || !file.exists()) {
+                if (!autoSilent && spec != null) {
+                    sendParkPhotoError(spec, currentPhotoUnavailableReason(), sink);
+                }
+                return;
+            }
+            worker.execute(() -> {
+                try {
+                    AppConfig cfg = new AppConfig(app);
+                    byte[] jpeg = encodeSnapshot(
+                            file,
+                            ViewMode.ALL,
+                            QualityTier.STANDARD,
+                            cfg.isFisheyeCorrection(),
+                            cfg.getFisheyeFov(),
+                            cfg.getFisheyeProjection(),
+                            cfg.isTimestampWatermarkEnabled()
+                    );
+                    // Clean up the raw DCIM file when this was a silent auto park-photo so USB gallery stays tidy.
+                    if (autoSilent) {
+                        try {
+                            //noinspection ResultOfMethodCallIgnored
+                            file.delete();
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
+                    if (jpeg == null || jpeg.length == 0) {
+                        if (!autoSilent && spec != null) {
+                            sendParkPhotoErrorSync(spec, "Could not encode 4-camera park photo", sink);
+                        }
+                        return;
+                    }
+                    long nowElapsed = SystemClock.elapsedRealtime();
+                    long nowEpochSec = System.currentTimeMillis() / 1000L;
+                    double lat = Double.NaN;
+                    double lon = Double.NaN;
+                    com.kooo.evcam.telemetry.VehicleState st = Telemetry.get().latest();
+                    if (st != null && st.latitude != null && st.longitude != null
+                            && com.kooo.evcam.automation.SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
+                        lat = st.latitude;
+                        lon = st.longitude;
+                    }
+                    lastParkPhotoJpeg = jpeg;
+                    lastParkPhotoCapturedElapsedMs = nowElapsed;
+                    lastParkPhotoCapturedEpochSec = nowEpochSec;
+                    lastParkPhotoLat = lat;
+                    lastParkPhotoLon = lon;
+                    if (autoSilent) {
+                        BlackBox.note("Park spot photo: auto-captured 4-cam surround (" + PictureBudget.size(jpeg.length) + ")");
+                    } else if (spec != null) {
+                        deliverParkPhotoReplySync(spec, jpeg, nowEpochSec, lat, lon, false, sink);
+                    }
+                } catch (Throwable t) {
+                    if (!autoSilent && spec != null) {
+                        sendParkPhotoErrorSync(spec, "Park photo failed: " + t.getMessage(), sink);
+                    }
+                }
+            });
+        }
+    }
+
+    private void sendParkPhotoError(CommandSpec spec, String message, ReplySink sink) {
+        worker.execute(() -> sendParkPhotoErrorSync(spec, message, sink));
+    }
+
+    private void sendParkPhotoErrorSync(CommandSpec spec, String message, ReplySink sink) {
+        String tags = "car,park_photo,err,req_" + spec.reqId;
+        if (sink != null) {
+            sink.onReply(false, spec.reqId, tags, "Park photo unavailable", message, 0L, null);
+            return;
+        }
+        AlertChannel channel = AlertStore.of(app).channel();
+        channel.sendText("Park photo unavailable", message, tags, NtfyRequest.PRIORITY_LOW);
+    }
+
     // ================================================================= 状态监听回调
 
     @Override
@@ -3323,6 +3568,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     @Override
     public void onScreenOff() {
         wasDrivingObserved = false;
+        wasDrivingForParkPhoto = false;
+        main.removeCallbacks(autoParkPhotoRunnable);
         scheduleParkSnapshotIfEligible();
         refresh();
     }
@@ -3332,13 +3579,22 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         boolean driving = isDrivingNow();
         if (driving) {
             wasDrivingObserved = true;
+            wasDrivingForParkPhoto = true;
             main.removeCallbacks(parkSnapRunnable);
+            main.removeCallbacks(autoParkPhotoRunnable);
             if (lastScreenOnAtMs == 0L) {
                 lastScreenOnAtMs = SystemClock.elapsedRealtime();
             }
-        } else if (wasDrivingObserved && ScreenState.dark()) {
-            wasDrivingObserved = false;
-            scheduleParkSnapshotIfEligible();
+        } else {
+            if (wasDrivingForParkPhoto && !ScreenState.dark()) {
+                wasDrivingForParkPhoto = false;
+                main.removeCallbacks(autoParkPhotoRunnable);
+                main.postDelayed(autoParkPhotoRunnable, PARK_PHOTO_SETTLE_MS);
+            }
+            if (wasDrivingObserved && ScreenState.dark()) {
+                wasDrivingObserved = false;
+                scheduleParkSnapshotIfEligible();
+            }
         }
         refresh();
     }

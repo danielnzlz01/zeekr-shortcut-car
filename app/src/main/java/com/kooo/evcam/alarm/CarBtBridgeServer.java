@@ -389,6 +389,7 @@ public final class CarBtBridgeServer {
                 || kind == SnapshotCommands.CommandKind.ENHANCE
                 || kind == SnapshotCommands.CommandKind.EVENT
                 || kind == SnapshotCommands.CommandKind.DIAG_JSON
+                || kind == SnapshotCommands.CommandKind.PARK_PHOTO
                 || kind == SnapshotCommands.CommandKind.USB_PHOTO
                 || kind == SnapshotCommands.CommandKind.USB_VIDEO_LIST
                 || kind == SnapshotCommands.CommandKind.USB_VIDEO_THUMB
