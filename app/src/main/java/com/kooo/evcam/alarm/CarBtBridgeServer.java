@@ -388,14 +388,19 @@ public final class CarBtBridgeServer {
         if (kind == SnapshotCommands.CommandKind.SNAP
                 || kind == SnapshotCommands.CommandKind.ENHANCE
                 || kind == SnapshotCommands.CommandKind.EVENT
-                || kind == SnapshotCommands.CommandKind.DIAG_JSON) {
+                || kind == SnapshotCommands.CommandKind.DIAG_JSON
+                || kind == SnapshotCommands.CommandKind.USB_PHOTO
+                || kind == SnapshotCommands.CommandKind.USB_VIDEO_LIST
+                || kind == SnapshotCommands.CommandKind.USB_VIDEO_THUMB
+                || kind == SnapshotCommands.CommandKind.USB_VIDEO_CLIP) {
             return 28L;
         }
         if (kind == SnapshotCommands.CommandKind.SECURE_ALL
                 || kind == SnapshotCommands.CommandKind.TEST_DETER
                 || kind == SnapshotCommands.CommandKind.WARN
                 || kind == SnapshotCommands.CommandKind.WARN_AUDIO
-                || kind == SnapshotCommands.CommandKind.SAVE_DETER_AUDIO) {
+                || kind == SnapshotCommands.CommandKind.SAVE_DETER_AUDIO
+                || kind == SnapshotCommands.CommandKind.USB_VIDEO_CHUNK) {
             return 18L;
         }
         return 10L;
