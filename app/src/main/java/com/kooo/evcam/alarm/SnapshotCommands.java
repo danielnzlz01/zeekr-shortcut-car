@@ -140,7 +140,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     public enum QualityTier {
-        QUICK("quick", 160 * 1024, 65 * 1024, 1280, 960, 75),
+        QUICK("quick", 100 * 1024, 65 * 1024, 1280, 960, 75),
         STANDARD("standard", 420 * 1024, 260 * 1024, 1920, 1280, 82),
         HIGH("high", 1536 * 1024, 640 * 1024, 2570, 1285, 92);
 
@@ -661,7 +661,28 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     public static byte[] encodeSnapshot(File file, ViewMode view, QualityTier quality,
                                         boolean straighten, float fov, String projection,
                                         boolean dvrWatermarkEnabled) {
-        if (file == null || !file.exists()) {
+        if (view == null || quality == null) {
+            return null;
+        }
+        boolean single = view.isSingleCamera();
+        return encodeSnapshotWithBudget(
+                file,
+                view,
+                quality.maxBytes(single),
+                quality.maxSidePx(single),
+                quality.topJpegQuality,
+                straighten,
+                fov,
+                projection,
+                dvrWatermarkEnabled
+        );
+    }
+
+    public static byte[] encodeSnapshotWithBudget(File file, ViewMode view,
+                                                  int maxBytes, int maxSidePx, int topJpegQuality,
+                                                  boolean straighten, float fov, String projection,
+                                                  boolean dvrWatermarkEnabled) {
+        if (file == null || !file.exists() || view == null) {
             return null;
         }
         Bitmap decoded = null;
@@ -678,8 +699,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             // 单路裁剪时先按全幅或两倍目标边长解码，保证切出单格后仍有满分辨率
             int decodeTargetSide = view.isSingleCamera()
-                    ? quality.maxSidePx(true) * 2
-                    : quality.maxSidePx(false);
+                    ? maxSidePx * 2
+                    : maxSidePx;
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = SentryAlerts.sampleFor(bounds.outWidth, bounds.outHeight, decodeTargetSide);
             decoded = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
@@ -698,7 +719,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 working = straight != null ? straight : decoded;
             }
 
-            int maxSide = quality.maxSidePx(view.isSingleCamera());
+            int maxSide = maxSidePx;
             int curMax = Math.max(working.getWidth(), working.getHeight());
             if (curMax > maxSide && maxSide > 0) {
                 float ratio = (float) maxSide / (float) curMax;
@@ -715,8 +736,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             Bitmap toEncode = stamped != null ? stamped : working;
             return AlertPicture.jpegUnderWithMaxQuality(
                     toEncode,
-                    quality.maxBytes(view.isSingleCamera()),
-                    quality.topJpegQuality
+                    maxBytes,
+                    topJpegQuality
             );
         } catch (RuntimeException | OutOfMemoryError e) {
             AppLog.w(TAG, "encodeSnapshot failed: " + e);
@@ -1343,13 +1364,27 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
      */
     static boolean shouldForceReconnectOnWake(boolean threadAlive, boolean inBackoff,
                                               long lastActivityMs, long nowMs) {
+        return shouldForceReconnectOnWake(threadAlive, inBackoff, lastActivityMs, 0L, nowMs);
+    }
+
+    static boolean shouldForceReconnectOnWake(boolean threadAlive, boolean inBackoff,
+                                              long lastActivityMs, long streamStartedAtMs,
+                                              long nowMs) {
         if (!threadAlive) {
             return false;
         }
         if (inBackoff) {
             return true;
         }
-        if (lastActivityMs <= 0L || nowMs < lastActivityMs) {
+        if (lastActivityMs <= 0L) {
+            // Do not kill a brand-new stream while it is still completing its initial TLS handshake.
+            if (streamStartedAtMs > 0L && nowMs >= streamStartedAtMs
+                    && (nowMs - streamStartedAtMs) < STREAM_STALE_WAKE_MS) {
+                return false;
+            }
+            return true;
+        }
+        if (nowMs < lastActivityMs) {
             return true;
         }
         return (nowMs - lastActivityMs) >= STREAM_STALE_WAKE_MS;
@@ -1757,6 +1792,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 cur != null && cur.isAlive(),
                 streamInBackoff,
                 lastStreamActivityMs,
+                streamStartedAtMs,
                 SystemClock.elapsedRealtime())) {
             BlackBox.note("Remote bridge: wake signal received, reconnecting stale command stream");
             stopStream();
@@ -2464,6 +2500,15 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         worker.execute(() -> encodeAndSendSync(spec, file, titlePrefix, sink));
     }
 
+    static final int WEAK_SIGNAL_RETRY_MAX_BYTES = 55 * 1024;
+
+    static boolean shouldRetryWeakSignalSnapshot(AlertChannel.Result res, int sentBytes) {
+        return res != null
+                && !res.ok
+                && res.kind == AlertChannel.Kind.TIMEOUT
+                && sentBytes > WEAK_SIGNAL_RETRY_MAX_BYTES;
+    }
+
     private void encodeAndSendSync(CommandSpec spec, File file, String titlePrefix, ReplySink sink) {
         AppConfig cfg = new AppConfig(app);
         byte[] jpeg = encodeSnapshot(
@@ -2484,8 +2529,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 + " [" + spec.quality.wire + "]";
         if (sink != null) {
             sink.onReply(true, spec.reqId, replyTags(spec, false), title, caption, 0L, jpeg);
-            BlackBox.note("远程抓拍：" + spec.kind.wire + " (" + spec.view.wire + "/" + spec.quality.wire
-                    + ") -> BT已回传 " + PictureBudget.size(jpeg.length));
+            BlackBox.note("Remote snapshot: " + spec.kind.wire + " (" + spec.view.wire + "/" + spec.quality.wire
+                    + ") -> BT sent " + PictureBudget.size(jpeg.length));
             return;
         }
         AlertChannel channel = AlertStore.of(app).channel();
@@ -2498,8 +2543,43 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 fileName,
                 NtfyRequest.PRIORITY_DEFAULT
         );
-        BlackBox.note("远程抓拍：" + spec.kind.wire + " (" + spec.view.wire + "/" + spec.quality.wire + ") -> "
-                + (res.ok ? "已回传 " + PictureBudget.size(jpeg.length) : "失败 " + res.kind));
+        int sentBytes = jpeg.length;
+        if (shouldRetryWeakSignalSnapshot(res, sentBytes)) {
+            BlackBox.note("Remote snapshot: " + spec.kind.wire + " upload timed out ("
+                    + PictureBudget.size(sentBytes) + "), retrying compact <=55 KB");
+            byte[] compact = encodeSnapshotWithBudget(
+                    file,
+                    spec.view,
+                    WEAK_SIGNAL_RETRY_MAX_BYTES,
+                    960,
+                    60,
+                    cfg.isFisheyeCorrection(),
+                    cfg.getFisheyeFov(),
+                    cfg.getFisheyeProjection(),
+                    cfg.isTimestampWatermarkEnabled()
+            );
+            if (compact != null && compact.length > 0) {
+                String compactCaption = SentryAlerts.shotAt(file) + " · " + PictureBudget.size(compact.length)
+                        + " [compact]";
+                res = channel.sendPhoto(
+                        title,
+                        compactCaption,
+                        compact,
+                        replyTags(spec, false),
+                        fileName,
+                        NtfyRequest.PRIORITY_DEFAULT
+                );
+                sentBytes = compact.length;
+            }
+        }
+        BlackBox.note("Remote snapshot: " + spec.kind.wire + " (" + spec.view.wire + "/" + spec.quality.wire + ") -> "
+                + (res.ok ? "sent " + PictureBudget.size(sentBytes) : "failed " + res.kind));
+        if (!res.ok) {
+            String reason = res.kind == AlertChannel.Kind.TIMEOUT
+                    ? "Snapshot upload timed out on weak cellular signal (" + PictureBudget.size(sentBytes) + ")"
+                    : "Snapshot upload failed on car (" + res.kind + ")";
+            sendErrorReplySync(spec, reason, null);
+        }
     }
 
     private void sendErrorReply(CommandSpec spec, String message, ReplySink sink) {
