@@ -74,7 +74,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private static final String TAG = "SnapshotCommands";
 
-    public static final long MAX_COMMAND_AGE_SEC = 60L;
+    public static final long MAX_COMMAND_AGE_SEC = 120L;
     public static final long MAX_SUNSHADE_COMMAND_AGE_SEC = 180L;
     public static final long ENHANCE_RETENTION_MS = 15 * 60_000L;
     public static final long MIN_INTERVAL_MS = 15_000L;
@@ -84,12 +84,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private static final long PHOTO_WAIT_MS = 20_000L;
     private static final int STREAM_CONNECT_TIMEOUT_MS = 15_000;
-    private static final int STREAM_READ_TIMEOUT_MS = 55_000;
+    private static final int STREAM_READ_TIMEOUT_MS = 50_000;
     static final long STREAM_BACKOFF_INITIAL_MS = 1_000L;
     static final long STREAM_BACKOFF_DRIVING_MAX_MS = 10_000L;
-    static final long STREAM_BACKOFF_PARKED_MAX_MS = 30_000L;
+    static final long STREAM_BACKOFF_PARKED_MAX_MS = 10_000L;
     static final long STREAM_BACKOFF_HTTP_MAX_MS = 60_000L;
     static final long STREAM_STALE_WAKE_MS = 15_000L;
+    static final long STREAM_WATCHDOG_INTERVAL_MS = 30_000L;
+    static final long STREAM_WATCHDOG_STALE_MS = 65_000L;
     static final long STREAM_ERR_LOG_COOLDOWN_MS = 60_000L;
     static final long PARK_SNAP_DELAY_MS = 5_000L;
     static final long PARK_SNAP_RETRY_DELAY_MS = 5_000L;
@@ -348,8 +350,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 String reqId = sanitizeToken(getString(payload, "reqId"), 40);
                 if (reqId.isEmpty()) return null;
 
+                // Prefer ntfy server envelope timestamp (`outerTimeSec`) when available so phone-vs-car
+                // clock skew cannot silently drop valid commands; direct BT JSON has outerTimeSec == 0.
                 long cmdTs = getLong(payload, "ts", outerTimeSec);
-                long effectiveTs = cmdTs > 0 ? cmdTs : outerTimeSec;
+                long effectiveTs = outerTimeSec > 0L ? outerTimeSec : cmdTs;
                 long maxAgeSec;
                 if (kind == CommandKind.SUNSHADE_CFG || kind == CommandKind.CAR_CFG
                         || kind == CommandKind.SAVE_DETER_AUDIO) {
@@ -362,12 +366,6 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         || kind == CommandKind.CAR_ACTION || kind == CommandKind.SYNC_LOGS
                         || kind == CommandKind.HUD_CFG) {
                     maxAgeSec = MAX_SUNSHADE_COMMAND_AGE_SEC;
-                } else if (kind == CommandKind.STATUS || kind == CommandKind.USB_LIST
-                        || kind == CommandKind.USB_PHOTO || kind == CommandKind.USB_VIDEO_LIST
-                        || kind == CommandKind.USB_VIDEO_THUMB || kind == CommandKind.USB_VIDEO_CLIP
-                        || kind == CommandKind.USB_VIDEO_CHUNK || kind == CommandKind.HVAC_PROBE
-                        || kind == CommandKind.DIAG_JSON || kind == CommandKind.PARK_PHOTO) {
-                    maxAgeSec = 60L;
                 } else {
                     maxAgeSec = MAX_COMMAND_AGE_SEC;
                 }
@@ -1402,11 +1400,39 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         });
     }
 
-    /** 哨兵提醒或主动抓拍拿到环视原图时顺便更新 15 分钟缓存。 */
-    public static void noteCapture(File surroundFile) {
-        if (surroundFile != null) {
-            instance().captureCache.record(surroundFile, SystemClock.elapsedRealtime());
+    /**
+     * Pure watchdog staleness check used while the command stream is eligible to listen (e.g., parked
+     * in Sentry Mode). Detects half-open TCP sockets silently dropped by mobile carrier NATs when
+     * {@code ntfy.sh}'s 45 s keepalive stops arriving.
+     */
+    static boolean isStreamWatchdogStale(boolean threadAlive, boolean inBackoff,
+                                         long lastActivityMs, long streamStartedAtMs, long nowMs) {
+        if (!threadAlive) {
+            return true;
         }
+        if (inBackoff) {
+            return false;
+        }
+        long refMs = lastActivityMs > 0L ? lastActivityMs : streamStartedAtMs;
+        if (refMs <= 0L || nowMs < refMs) {
+            return false;
+        }
+        return (nowMs - refMs) >= STREAM_WATCHDOG_STALE_MS;
+    }
+
+    /** Called by {@link SentryAlerts} whenever Sentry proves live network connectivity; nudges a stale command stream. */
+    public static void noteSentryActivity() {
+        SnapshotCommands inst = instance();
+        inst.main.post(inst::forceReconnectIfStaleOnMain);
+    }
+
+    /** 哨兵提醒或主动抓拍拿到环视原图时顺便更新 15 分钟缓存，并顺手拉活可能半开的命令流。 */
+    public static void noteCapture(File surroundFile) {
+        SnapshotCommands inst = instance();
+        if (surroundFile != null) {
+            inst.captureCache.record(surroundFile, SystemClock.elapsedRealtime());
+        }
+        inst.main.post(inst::forceReconnectIfStaleOnMain);
     }
 
     private void registerNetworkCallbackIfNeeded(Context appCtx) {
@@ -1738,6 +1764,31 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         refresh();
     }
 
+    private volatile long streamStartedAtMs = 0L;
+
+    private final Runnable streamWatchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!canListenNow()) {
+                return;
+            }
+            Thread cur = streamThread;
+            if (isStreamWatchdogStale(
+                    cur != null && cur.isAlive(),
+                    streamInBackoff,
+                    lastStreamActivityMs,
+                    streamStartedAtMs,
+                    SystemClock.elapsedRealtime())) {
+                BlackBox.note("Remote bridge: stream watchdog detected stale/half-open socket, reconnecting");
+                stopStream();
+                refresh();
+                return;
+            }
+            main.removeCallbacks(this);
+            main.postDelayed(this, STREAM_WATCHDOG_INTERVAL_MS);
+        }
+    };
+
     private void refresh() {
         if (!canListenNow()) {
             stopStream();
@@ -1753,21 +1804,28 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
         CarBtBridgeServer.start(app);
         if (streamThread != null && streamThread.isAlive()) {
+            main.removeCallbacks(streamWatchdogRunnable);
+            main.postDelayed(streamWatchdogRunnable, STREAM_WATCHDOG_INTERVAL_MS);
             return;
         }
         long gen = ++streamGeneration;
         lastStreamActivityMs = 0L;
+        streamStartedAtMs = SystemClock.elapsedRealtime();
         streamInBackoff = false;
         Thread t = new Thread(() -> runStreamLoop(gen), "SnapshotCmdStream");
         t.setDaemon(true);
         streamThread = t;
         t.start();
+        main.removeCallbacks(streamWatchdogRunnable);
+        main.postDelayed(streamWatchdogRunnable, STREAM_WATCHDOG_INTERVAL_MS);
         BlackBox.note("Remote bridge: started listening on ntfy command stream");
     }
 
     private void stopStream() {
+        main.removeCallbacks(streamWatchdogRunnable);
         streamGeneration++;
         lastStreamActivityMs = 0L;
+        streamStartedAtMs = 0L;
         streamInBackoff = false;
         HttpURLConnection conn = activeConnection;
         activeConnection = null;
@@ -1880,6 +1938,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private void handleCommandOnMain(CommandSpec spec, byte[] directBinary, ReplySink sink) {
         if (!canListenNow() && !(sink != null && isAllowedOnParkedBtBridge(spec.kind))) {
+            BlackBox.note("Remote bridge: ignored cmd=" + spec.kind.wire + " (channel inactive)");
             if (sink != null) {
                 sink.onReply(false, spec.reqId, "", "Car not ready", "Car command channel inactive", 0L, null);
             }
