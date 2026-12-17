@@ -383,6 +383,7 @@ public final class SentryAlerts implements Telemetry.Listener {
             if (result.ok) {
                 BlackBox.noteImportant("哨兵提醒：已发送" + (pictureBytes > 0
                         ? "（附图 " + PictureBudget.size(pictureBytes) + "）" : "（文字）"));
+                SnapshotCommands.noteSentryActivity();
             } else {
                 policy.noteFailure(SystemClock.elapsedRealtime());
                 BlackBox.noteImportant("哨兵提醒：发送失败 " + result.kind + " " + result.httpCode + " " + result.detail);

@@ -374,8 +374,9 @@ public final class NtfyRequest {
     }
 
     /**
-     * 命令副通道长连接流地址（{@code GET https://<server>/<topic-cmd>/json?since=90s}）：
-     * 回看 90 秒供刚上车唤醒 / 出地库连网时追回手机已发出的新鲜指令（由 {@code SnapshotCommands} 按时间戳与 reqId 去重）。
+     * Command sub-topic long-lived stream URL ({@code GET https://<server>/<topic-cmd>/json?since=120s}):
+     * looks back 120 seconds so wakeups and brief carrier reconnects never miss freshly sent commands
+     * (deduplicated by reqId & age inside {@code SnapshotCommands}).
      */
     public static String commandStreamUrl(String server, String topic) {
         String cmdTopic = commandTopic(topic);
@@ -383,7 +384,7 @@ public final class NtfyRequest {
             return "";
         }
         String base = topicUrl(server, cmdTopic);
-        return base.isEmpty() ? "" : base + "/json?since=90s";
+        return base.isEmpty() ? "" : base + "/json?since=120s";
     }
 
     /**

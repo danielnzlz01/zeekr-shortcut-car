@@ -36,7 +36,7 @@ public class SnapshotCommandsTest {
         String cmdTopic = NtfyRequest.commandTopic(TOPIC);
         assertEquals(TOPIC + "-cmd", cmdTopic);
         assertTrue(NtfyRequest.looksLikeTopic(cmdTopic));
-        assertEquals("https://ntfy.sh/" + TOPIC + "-cmd/json?since=90s",
+        assertEquals("https://ntfy.sh/" + TOPIC + "-cmd/json?since=120s",
                 NtfyRequest.commandStreamUrl("", TOPIC));
 
         String alarmUrl = NtfyRequest.photoUrl("", TOPIC, "Alert", "Body", "alert_1.jpg",
@@ -62,8 +62,16 @@ public class SnapshotCommandsTest {
         assertEquals(SnapshotCommands.ViewMode.FRONT, spec.view);
         assertEquals(SnapshotCommands.QualityTier.HIGH, spec.quality);
 
-        // Older than 60s -> ignored
-        assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine(ndjson, now + 65L));
+        // Within 120s reconnect catch-up window -> still accepted
+        assertNotNull(SnapshotCommands.CommandSpec.parseNdjsonLine(ndjson, now + 95L));
+        // Older than 120s -> ignored
+        assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine(ndjson, now + 125L));
+
+        // Phone clock skew in inner payload.ts is tolerated when ntfy server envelope time is fresh
+        String skewedPhoneTs = "{\"id\":\"skew\",\"time\":1733000098,\"event\":\"message\","
+                + "\"message\":\"{\\\"cmd\\\":\\\"snap\\\",\\\"reqId\\\":\\\"r_skew\\\","
+                + "\\\"view\\\":\\\"all\\\",\\\"quality\\\":\\\"quick\\\",\\\"ts\\\":1732999800}\"}";
+        assertNotNull(SnapshotCommands.CommandSpec.parseNdjsonLine(skewedPhoneTs, now));
 
         // Keepalive line -> ignored
         assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine("{\"event\":\"keepalive\",\"time\":1733000100}", now));
@@ -199,9 +207,9 @@ public class SnapshotCommandsTest {
         assertEquals(SnapshotCommands.CommandKind.STATUS, stSpec.kind);
         assertEquals("car,status,req_st_7", SnapshotCommands.statusReplyTags("st_7"));
 
-        // Stale status request (>60s) must be ignored
-        String statusStale = "{\"event\":\"message\",\"time\":1733000000,"
-                + "\"message\":\"{\\\"cmd\\\":\\\"status\\\",\\\"reqId\\\":\\\"st_old\\\",\\\"ts\\\":1733000000}\"}";
+        // Stale status request (>120s) must be ignored
+        String statusStale = "{\"event\":\"message\",\"time\":1732999950,"
+                + "\"message\":\"{\\\"cmd\\\":\\\"status\\\",\\\"reqId\\\":\\\"st_old\\\",\\\"ts\\\":1732999950}\"}";
         assertNull(SnapshotCommands.CommandSpec.parseNdjsonLine(statusStale, now));
 
         // Live status JSON includes shadePct (step 26 -> 100%, step 1 -> 0%), locked, valet, cfgVersion
@@ -419,9 +427,9 @@ public class SnapshotCommandsTest {
         // Driving I/O drop caps at 10 s (1s -> 2s -> 4s -> 8s -> 10s)
         assertEquals(2_000L, SnapshotCommands.nextReconnectDelayMs(1_000L, false, false, true));
         assertEquals(10_000L, SnapshotCommands.nextReconnectDelayMs(8_000L, false, false, true));
-        // Parked I/O drop caps at 30 s
-        assertEquals(16_000L, SnapshotCommands.nextReconnectDelayMs(8_000L, false, false, false));
-        assertEquals(30_000L, SnapshotCommands.nextReconnectDelayMs(24_000L, false, false, false));
+        // Parked I/O drop also caps at 10 s so Sentry snapshots recover inside OpenZeekr's 55 s window
+        assertEquals(2_000L, SnapshotCommands.nextReconnectDelayMs(1_000L, false, false, false));
+        assertEquals(10_000L, SnapshotCommands.nextReconnectDelayMs(8_000L, false, false, false));
         // HTTP 429/5xx backs off up to 60 s even while driving
         assertEquals(60_000L, SnapshotCommands.nextReconnectDelayMs(40_000L, false, true, true));
     }
@@ -721,6 +729,15 @@ public class SnapshotCommandsTest {
         org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryParkSnap(false, false, true, false));
         org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryParkSnap(false, true, false, false));
         org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryParkSnap(false, true, true, true));
+
+        // 30s stream watchdog detects half-open sockets while parked in Sentry Mode
+        assertTrue(SnapshotCommands.isStreamWatchdogStale(false, false, t0, t0, t0 + 1_000L));
+        org.junit.Assert.assertFalse(SnapshotCommands.isStreamWatchdogStale(true, true, t0 - 120_000L, t0 - 120_000L, t0));
+        org.junit.Assert.assertFalse(SnapshotCommands.isStreamWatchdogStale(true, false, t0 - 45_000L, t0 - 100_000L, t0));
+        assertTrue(SnapshotCommands.isStreamWatchdogStale(true, false, t0 - 65_000L, t0 - 100_000L, t0));
+        assertTrue(SnapshotCommands.isStreamWatchdogStale(true, false, 0L, t0 - 65_000L, t0));
+        // Parked reconnect backoff capped at 10s so Sentry snapshots recover inside OpenZeekr's 55s window
+        assertEquals(10_000L, SnapshotCommands.nextReconnectDelayMs(8_000L, false, false, false));
     }
 
     private static byte[] buildMinimalValidWav(int samples) {
