@@ -722,6 +722,11 @@ public class SnapshotCommandsTest {
         org.junit.Assert.assertFalse(SnapshotCommands.shouldForceReconnectOnWake(true, false, t0 - 14_999L, t0));
         // Alive thread quiet >= 15s (potentially half-open after sleep) -> force reconnect
         assertTrue(SnapshotCommands.shouldForceReconnectOnWake(true, false, t0 - 15_000L, t0));
+        // Freshly started stream (lastActivity == 0, started < 15s ago) -> do NOT kill mid-TLS handshake
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldForceReconnectOnWake(true, false, 0L, t0 - 50L, t0));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldForceReconnectOnWake(true, false, 0L, t0 - 14_999L, t0));
+        // Stream started >= 15s ago with still zero activity -> force reconnect
+        assertTrue(SnapshotCommands.shouldForceReconnectOnWake(true, false, 0L, t0 - 15_000L, t0));
 
         // park_snap single retry gate
         assertTrue(SnapshotCommands.shouldRetryParkSnap(false, true, true, false));
@@ -738,6 +743,63 @@ public class SnapshotCommandsTest {
         assertTrue(SnapshotCommands.isStreamWatchdogStale(true, false, 0L, t0 - 65_000L, t0));
         // Parked reconnect backoff capped at 10s so Sentry snapshots recover inside OpenZeekr's 55s window
         assertEquals(10_000L, SnapshotCommands.nextReconnectDelayMs(8_000L, false, false, false));
+
+        // QUICK 4-cam grid budget matches 100 KB alert cap & weak-signal TIMEOUT triggers <=55 KB retry
+        assertEquals(100 * 1024, SnapshotCommands.QualityTier.QUICK.maxBytes(false));
+        assertTrue(SnapshotCommands.shouldRetryWeakSignalSnapshot(
+                AlertChannel.Result.fail(AlertChannel.Kind.TIMEOUT, 0, "SocketTimeoutException"), 95 * 1024));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryWeakSignalSnapshot(
+                AlertChannel.Result.fail(AlertChannel.Kind.TIMEOUT, 0, "SocketTimeoutException"), 50 * 1024));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryWeakSignalSnapshot(
+                AlertChannel.Result.fail(AlertChannel.Kind.NETWORK, 0, "IOException"), 95 * 1024));
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldRetryWeakSignalSnapshot(
+                AlertChannel.Result.ok(), 95 * 1024));
+    }
+
+    @Test
+    public void btBridgeLargeChunkedFrameAndDrainWaitWorkCleanly() throws Exception {
+        // 130 KB binary payload spans >8 RFCOMM 16 KB chunks
+        byte[] large = new byte[130 * 1024 + 77];
+        for (int i = 0; i < large.length; i++) {
+            large[i] = (byte) ((i * 31) & 0xFF);
+        }
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        String json = "{\"ok\":true,\"reqId\":\"dg_big\",\"title\":\"zeekr_diagnostics.json\"}";
+        CarBtBridgeServer.writeFrame(baos, json, large);
+        CarBtBridgeServer.Frame decoded = CarBtBridgeServer.readFrame(
+                new java.io.ByteArrayInputStream(baos.toByteArray()),
+                CarBtBridgeServer.MAX_RESP_BIN_BYTES
+        );
+        assertEquals(json, decoded.json);
+        org.junit.Assert.assertArrayEquals(large, decoded.binary);
+
+        // Drain timeouts: 15s for binary replies, 2s for text-only replies
+        assertEquals(15_000L, CarBtBridgeServer.drainTimeoutMsFor(large));
+        assertEquals(2_000L, CarBtBridgeServer.drainTimeoutMsFor(new byte[0]));
+        assertEquals(2_000L, CarBtBridgeServer.drainTimeoutMsFor(null));
+
+        // Immediate EOF returns without waiting for timeout
+        java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
+        CarBtBridgeServer.waitForClientDrain(
+                new java.io.ByteArrayInputStream(new byte[0]),
+                () -> timedOut.set(true),
+                2_000L
+        );
+        org.junit.Assert.assertFalse(timedOut.get());
+
+        // Stalled peer is closed cleanly by the safety watchdog timer
+        java.io.PipedOutputStream pipeOut = new java.io.PipedOutputStream();
+        java.io.PipedInputStream pipeIn = new java.io.PipedInputStream(pipeOut);
+        java.util.concurrent.atomic.AtomicBoolean closedByWatchdog = new java.util.concurrent.atomic.AtomicBoolean(false);
+        CarBtBridgeServer.waitForClientDrain(pipeIn, () -> {
+            closedByWatchdog.set(true);
+            try {
+                pipeOut.close();
+            } catch (java.io.IOException ignored) {
+            }
+        }, 80L);
+        assertTrue(closedByWatchdog.get());
+        pipeIn.close();
     }
 
     private static byte[] buildMinimalValidWav(int samples) {
