@@ -40,6 +40,8 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -117,6 +119,8 @@ public final class CarBtBridgeServer {
                 actual.getBytes(StandardCharsets.US_ASCII));
     }
 
+    private static final int WRITE_CHUNK_BYTES = 16 * 1024;
+
     public static void writeFrame(OutputStream out, String json, byte[] binary) throws IOException {
         byte[] jsonBytes = (json == null ? "{}" : json).getBytes(StandardCharsets.UTF_8);
         if (jsonBytes.length == 0 || jsonBytes.length > MAX_JSON_BYTES) {
@@ -126,14 +130,20 @@ public final class CarBtBridgeServer {
         if (bin.length > MAX_RESP_BIN_BYTES) {
             throw new IOException("Binary frame out of bounds: " + bin.length);
         }
-        DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(out));
+        DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(out, WRITE_CHUNK_BYTES));
         dos.writeInt(jsonBytes.length);
         dos.write(jsonBytes);
         dos.writeInt(bin.length);
-        if (bin.length > 0) {
-            dos.write(bin);
-        }
         dos.flush();
+        if (bin.length > 0) {
+            int offset = 0;
+            while (offset < bin.length) {
+                int step = Math.min(WRITE_CHUNK_BYTES, bin.length - offset);
+                dos.write(bin, offset, step);
+                dos.flush();
+                offset += step;
+            }
+        }
     }
 
     public static Frame readFrame(InputStream in, int maxBinaryBytes) throws IOException {
@@ -173,11 +183,18 @@ public final class CarBtBridgeServer {
     // ================================================================= Runtime Server Lifecycle
 
     private static final Object LOCK = new Object();
-    private static final ExecutorService CLIENT_POOL = Executors.newFixedThreadPool(2, r -> {
+    private static final ExecutorService CLIENT_POOL = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "CarBtBridgeClient");
         t.setDaemon(true);
         return t;
     });
+    private static final ScheduledExecutorService SOCKET_WATCHDOG =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "CarBtBridgeWatchdog");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final long REQ_READ_TIMEOUT_MS = 15_000L;
 
     private static volatile long generation;
     private static volatile Thread acceptThread;
@@ -331,13 +348,60 @@ public final class CarBtBridgeServer {
         }
     }
 
+    private static void closeQuietly(BluetoothSocket s) {
+        if (s != null) {
+            try {
+                s.close();
+            } catch (IOException | RuntimeException ignored) {
+            }
+        }
+    }
+
+    static long drainTimeoutMsFor(byte[] binary) {
+        return (binary != null && binary.length > 0) ? 15_000L : 2_000L;
+    }
+
+    /**
+     * Waits for the phone client to finish reading our reply frame and close its RFCOMM socket
+     * (signaled by EOF / IOException on {@code in.read()}). On Android Classic Bluetooth RFCOMM,
+     * calling {@code socket.close()} immediately after flushing a 100-512 KB payload sends an
+     * RFCOMM DISC that drops in-flight TX-buffer bytes before the phone receives them.
+     */
+    static void waitForClientDrain(InputStream in, Runnable closeOnTimeout, long timeoutMs) {
+        if (in == null || timeoutMs <= 0L) {
+            return;
+        }
+        ScheduledFuture<?> guard = SOCKET_WATCHDOG.schedule(
+                closeOnTimeout != null ? closeOnTimeout : () -> { },
+                timeoutMs,
+                TimeUnit.MILLISECONDS
+        );
+        try {
+            while (in.read() != -1) {
+                // Drain any unexpected trailing byte until the client closes after reading the frame.
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Peer closed or safety timer closed the socket; drain complete.
+        } finally {
+            guard.cancel(false);
+        }
+    }
+
     private static void handleClient(Context appCtx, BluetoothSocket socket) {
         try (BluetoothSocket s = socket) {
-            Frame req = readFrame(s.getInputStream(), MAX_REQ_BIN_BYTES);
+            ScheduledFuture<?> reqGuard = SOCKET_WATCHDOG.schedule(
+                    () -> closeQuietly(s), REQ_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            final Frame req;
+            try {
+                req = readFrame(s.getInputStream(), MAX_REQ_BIN_BYTES);
+            } finally {
+                reqGuard.cancel(false);
+            }
             JsonElement el = JsonParser.parseString(req.json);
             if (!el.isJsonObject()) {
                 writeFrame(s.getOutputStream(),
                         buildReplyJson(false, "", "", "Invalid request", "Malformed JSON", 0L), null);
+                waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(null));
                 return;
             }
             JsonObject obj = el.getAsJsonObject();
@@ -347,6 +411,7 @@ public final class CarBtBridgeServer {
             if (!verifyAuthToken(topic, providedAuth)) {
                 writeFrame(s.getOutputStream(),
                         buildReplyJson(false, "", "", "Unauthorized", "Auth token mismatch", 0L), null);
+                waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(null));
                 return;
             }
             com.kooo.evcam.hudnav.HudMirror.onBluetoothConnected(appCtx);
@@ -358,6 +423,7 @@ public final class CarBtBridgeServer {
             if (spec == null) {
                 writeFrame(s.getOutputStream(),
                         buildReplyJson(false, "", "", "Invalid command", "Command rejected or expired", 0L), null);
+                waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(null));
                 return;
             }
 
@@ -379,6 +445,7 @@ public final class CarBtBridgeServer {
                         null);
             }
             writeFrame(s.getOutputStream(), reply.json, reply.binary);
+            waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(reply.binary));
         } catch (Throwable ignored) {
             // Client disconnected or malformed frame; close cleanly without crashing server loop.
         }
