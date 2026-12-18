@@ -159,4 +159,42 @@ public class ValetGuardTest {
         assertTrue(b3.geofenceBreach);
         assertTrue(b3.geofenceDistanceM > 550);
     }
+
+    @Test
+    public void offlineSecurePausesWhenAnyClosureOpenOrSeatOccupiedAndWorksPostHandover() {
+        ValetGuard.State s = new ValetGuard.State();
+        // Valet armed AFTER handover while car is already parked in P with side door open
+        ValetGuard.Actions d0 = ValetGuard.step(s,
+                new ValetGuard.Input(10_000L, 0f, "P", Signal.DRIVE_MODE_COMFORT, false, false, false, false, true),
+                30, 5, true);
+        assertFalse(d0.triggerOfflineSecure);
+        ValetGuard.Actions d6 = ValetGuard.step(s,
+                new ValetGuard.Input(10_000L + 360_000L, 0f, "P", Signal.DRIVE_MODE_COMFORT, false, false, false, false, true),
+                30, 5, true);
+        assertFalse(d6.triggerOfflineSecure);
+
+        // Trunk open also blocks auto-secure
+        ValetGuard.Actions t6 = ValetGuard.step(s,
+                new ValetGuard.Input(10_000L + 720_000L, 0f, "P", Signal.DRIVE_MODE_COMFORT, false, false, true, false, false),
+                30, 5, true);
+        assertFalse(t6.triggerOfflineSecure);
+
+        // Passenger/rear seat occupied also blocks auto-secure
+        ValetGuard.Actions p6 = ValetGuard.step(s,
+                new ValetGuard.Input(10_000L + 1_080_000L, 0f, "P", Signal.DRIVE_MODE_COMFORT, false, true, false, false, false),
+                30, 5, true);
+        assertFalse(p6.triggerOfflineSecure);
+
+        // Once all doors shut and all seats empty (even with zero prior drive), fresh 5m timer starts
+        long cleanStart = 2_000_000L;
+        assertFalse(ValetGuard.step(s,
+                new ValetGuard.Input(cleanStart, 0f, "P", Signal.DRIVE_MODE_COMFORT, false, false, false, false, false),
+                30, 5, true).triggerOfflineSecure);
+        assertFalse(ValetGuard.step(s,
+                new ValetGuard.Input(cleanStart + 299_000L, 0f, "P", Signal.DRIVE_MODE_COMFORT, false, false, false, false, false),
+                30, 5, true).triggerOfflineSecure);
+        assertTrue(ValetGuard.step(s,
+                new ValetGuard.Input(cleanStart + 300_000L, 0f, "P", Signal.DRIVE_MODE_COMFORT, false, false, false, false, false),
+                30, 5, true).triggerOfflineSecure);
+    }
 }

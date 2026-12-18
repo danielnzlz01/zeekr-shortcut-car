@@ -2753,6 +2753,33 @@ public final class CarMoves {
     }
 
     /**
+     * Valet offline auto-secure wrapper: checks central lock first and skips window/door/lock
+     * commands when the valet already locked the car (still ensuring Sentry Standby if requested),
+     * preventing redundant writes or false "incomplete" alerts.
+     */
+    public static Job valetOfflineSecure(boolean armSentry) {
+        return standstill(c -> {
+            Integer lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "IVehicle");
+            if (lockId == null) {
+                lockId = c.function("SETTING_FUNC_CENTRAL_LOCK", "ISafety");
+            }
+            if (lockId != null) {
+                Integer lv = c.read(lockId, c.all());
+                if (lv == null) lv = c.access.read(lockId);
+                if (lv != null && lv == 1) {
+                    c.note("already_locked");
+                    if (armSentry) {
+                        Result sr = sentryOn().run(c);
+                        c.note("sentry=" + sr);
+                    }
+                    return Result.NO_CHANGE;
+                }
+            }
+            return secureAll(armSentry).run(c);
+        });
+    }
+
+    /**
      * 寻车闪灯（优先用经 7X 实测可写的日行灯/位置灯 + 双闪探针，并验证状态回读；
      * 若所有车灯均未实际翻转则返回 NO_CHANGE，便于手机端自动回退到 Zeekr Cloud FLASH）。
      */

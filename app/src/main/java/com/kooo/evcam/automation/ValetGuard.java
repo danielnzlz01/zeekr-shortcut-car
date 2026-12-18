@@ -239,9 +239,11 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
             s.extraSeatSinceMs = 0L;
         }
 
-        // 5. Offline underground auto-secure after idleLockMin in P with no driver & no movement
+        // 5. Offline underground auto-secure after idleLockMin in P with no occupants & all closures shut
         boolean parked = "P".equalsIgnoreCase(in.gear) || (in.gear.isEmpty() && in.speedKmh < 1.0f);
-        boolean movingOrOccupied = in.speedKmh >= 1.0f || in.driverSeatOccupied || !parked;
+        boolean anyClosureOpen = in.anySideDoorOpen || in.trunkOpen || in.frunkOpen;
+        boolean anySeatOccupied = in.driverSeatOccupied || in.extraSeatOccupied;
+        boolean movingOrOccupied = in.speedKmh >= 1.0f || anySeatOccupied || anyClosureOpen || !parked;
         if (movingOrOccupied) {
             s.idleSinceMs = 0L;
             if (in.speedKmh >= 1.0f) {
@@ -509,12 +511,17 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
 
         if (act.triggerOfflineSecure) {
             int idleMin = cfg.valetIdleLockMin();
-            BlackBox.noteImportant("ValetGuard: idle " + idleMin + "m -> offline auto-close, lock & arm Sentry");
-            CarMoves.runRemote(app, "valet_offline_secure", CarMoves.secureAll(true), (res, detail) ->
-                    sendOrQueueAlert(
-                            res == CarMoves.Result.DONE ? "Valet car secured offline" : "Valet offline secure incomplete",
-                            "After " + idleMin + " min idle: " + res + " (" + detail + ")"
-                    ));
+            BlackBox.noteImportant("ValetGuard: idle " + idleMin + "m -> checking lock & offline secure");
+            CarMoves.runRemote(app, "valet_offline_secure", CarMoves.valetOfflineSecure(true), (res, detail) -> {
+                if (res == CarMoves.Result.NO_CHANGE) {
+                    BlackBox.note("ValetGuard: already locked (" + detail + "), offline secure skipped");
+                    return;
+                }
+                sendOrQueueAlert(
+                        res == CarMoves.Result.DONE ? "Valet car secured offline" : "Valet offline secure incomplete",
+                        "After " + idleMin + " min idle: " + res + " (" + detail + ")"
+                );
+            });
         }
     }
 
