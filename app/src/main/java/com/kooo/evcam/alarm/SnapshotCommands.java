@@ -763,6 +763,47 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
     }
 
+    /**
+     * Re-encodes an already-encoded HIGH-quality JPEG down to {@code maxBytes} / {@code maxSidePx}
+     * for lightweight {@code ntfy} fallback delivery (leaving the cached HIGH bytes untouched for BT).
+     */
+    static byte[] downsizeJpegForNtfy(byte[] jpeg, int maxBytes, int maxSidePx, int topJpegQuality) {
+        if (jpeg == null || jpeg.length == 0) {
+            return jpeg;
+        }
+        if (jpeg.length <= maxBytes) {
+            return jpeg;
+        }
+        Bitmap decoded = null;
+        Bitmap scaled = null;
+        try {
+            decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+            if (decoded == null) {
+                return jpeg;
+            }
+            Bitmap working = decoded;
+            int maxDim = Math.max(working.getWidth(), working.getHeight());
+            if (maxDim > maxSidePx && maxSidePx > 0) {
+                float scale = (float) maxSidePx / (float) maxDim;
+                int w = Math.max(1, Math.round(working.getWidth() * scale));
+                int h = Math.max(1, Math.round(working.getHeight() * scale));
+                scaled = Bitmap.createScaledBitmap(working, w, h, true);
+                working = scaled;
+            }
+            byte[] smaller = AlertPicture.jpegUnderWithMaxQuality(working, maxBytes, topJpegQuality);
+            return (smaller != null && smaller.length > 0) ? smaller : jpeg;
+        } catch (RuntimeException | OutOfMemoryError e) {
+            return jpeg;
+        } finally {
+            if (scaled != null && scaled != decoded) {
+                scaled.recycle();
+            }
+            if (decoded != null) {
+                decoded.recycle();
+            }
+        }
+    }
+
     public static String replyTags(CommandSpec cmd, boolean error) {
         StringBuilder sb = new StringBuilder(NtfyRequest.TAGS_MANUAL);
         if (cmd.kind == CommandKind.ENHANCE) {
@@ -853,6 +894,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     public static String parkSnapshotLogsTags() {
         return NtfyRequest.TAGS_LOGS_SYNC + ",ok,park_snap";
+    }
+
+    public static String parkSnapshotPhotoTags() {
+        return "car,park_photo,ok,park_snap";
     }
 
     /**
@@ -1255,6 +1300,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private volatile long lastParkPhotoCapturedEpochSec = 0L;
     private volatile double lastParkPhotoLat = Double.NaN;
     private volatile double lastParkPhotoLon = Double.NaN;
+    private volatile long lastDeliveredBtParkPhotoElapsedMs = 0L;
+    private volatile long lastPushedParkPhotoElapsedMs = 0L;
 
     static final long PARK_PHOTO_SETTLE_MS = 1_500L;
     static final long PARK_PHOTO_TTL_MS = 15L * 60_000L;
@@ -1266,6 +1313,31 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
         long age = nowElapsedMs - capturedElapsedMs;
         return age >= 0L && age <= PARK_PHOTO_TTL_MS;
+    }
+
+    /**
+     * Pure gate for silently pushing the cached 4-cam park spot photo over {@code ntfy} as a
+     * fallback (e.g. when another driver without OpenZeekr BT parks out in town):
+     * skips if already delivered over BT, skips duplicates, and skips Trusted Areas (where Sentry
+     * doesn't arm).
+     */
+    static boolean shouldAutoPushParkPhotoToNtfy(
+            byte[] jpeg,
+            long capturedElapsedMs,
+            long lastDeliveredBtElapsedMs,
+            long lastPushedElapsedMs,
+            long nowElapsedMs,
+            double lat,
+            double lon,
+            java.util.List<com.kooo.evcam.automation.CarConfigStore.TrustedZone> trustedZones) {
+        if (!isParkPhotoFresh(jpeg, capturedElapsedMs, nowElapsedMs)) {
+            return false;
+        }
+        if (capturedElapsedMs == lastDeliveredBtElapsedMs || capturedElapsedMs == lastPushedElapsedMs) {
+            return false;
+        }
+        String matchedZone = com.kooo.evcam.automation.CarConfigStore.matchTrustedZone(lat, lon, trustedZones);
+        return matchedZone == null;
     }
 
     static String buildParkPhotoMetaJson(long tsSec, double lat, double lon, int bytes, boolean cached) {
@@ -1549,7 +1621,19 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private volatile byte[] stagedDiagBytes;
     private volatile byte[] stagedDiagGzipBytes;
     private volatile long stagedDiagAtElapsedMs = 0L;
+    private volatile boolean stagedDiagManual = false;
     private static final long STAGED_DIAG_TTL_MS = 3 * 60_000L;
+    private static final long STAGED_DIAG_MANUAL_TTL_MS = 30_000L;
+
+    static boolean shouldReuseStagedDiag(boolean hasStaged, long ageMs, int offset, boolean manualStaged) {
+        if (!hasStaged || ageMs < 0L || ageMs > STAGED_DIAG_TTL_MS) {
+            return false;
+        }
+        if (offset > 0) {
+            return true;
+        }
+        return manualStaged && ageMs <= STAGED_DIAG_MANUAL_TTL_MS;
+    }
 
     /**
      * Stages a freshly-built diagnostics JSON snapshot (e.g. when user taps "Send via BT" in
@@ -1566,6 +1650,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         inst.stagedDiagBytes = utf8Bytes;
         inst.stagedDiagGzipBytes = null;
         inst.stagedDiagAtElapsedMs = SystemClock.elapsedRealtime();
+        inst.stagedDiagManual = true;
         CarBtBridgeServer.start(appCtx);
     }
 
@@ -2799,7 +2884,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         try {
             String bb = BlackBox.export(ctx, 1600);
             if (bb != null && !bb.isEmpty()) {
-                root.addProperty("blackbox_tail", bb);
+                root.addProperty("blackbox_tail", com.kooo.evcam.zeekr.DiagEnglishTranslator.translate(bb));
             }
         } catch (Throwable ignored) {
         }
@@ -2852,13 +2937,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 String fileName = "";
                 long nowElapsed = SystemClock.elapsedRealtime();
                 byte[] staged = stagedDiagBytes;
-                if (staged != null && staged.length > 0
-                        && stagedDiagAtElapsedMs > 0L
-                        && nowElapsed >= stagedDiagAtElapsedMs
-                        && (nowElapsed - stagedDiagAtElapsedMs) <= STAGED_DIAG_TTL_MS) {
+                long ageMs = stagedDiagAtElapsedMs > 0L ? (nowElapsed - stagedDiagAtElapsedMs) : -1L;
+                if (shouldReuseStagedDiag(staged != null && staged.length > 0, ageMs, offset, stagedDiagManual)) {
                     rawBytes = staged;
                     cachedGz = stagedDiagGzipBytes;
                     fileName = stagedDiagFileName;
+                    if (offset <= 0) {
+                        stagedDiagManual = false;
+                    }
                 }
                 if (rawBytes == null) {
                     String textReport = com.kooo.evcam.zeekr.DiagnosticsCollector.collect(ctx);
@@ -2871,6 +2957,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     stagedDiagBytes = rawBytes;
                     stagedDiagGzipBytes = null;
                     stagedDiagAtElapsedMs = SystemClock.elapsedRealtime();
+                    stagedDiagManual = false;
                 }
                 if (fileName == null || fileName.isEmpty()) {
                     fileName = "zeekr_diagnostics_"
@@ -3664,10 +3751,66 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     lastPushedTripId = curTripId;
                     lastPushedChargeId = curChargeId;
                 }
-                BlackBox.note("离车快照：status=" + statusRes.ok
+                boolean parkPhotoSent = false;
+                byte[] parkJpeg = lastParkPhotoJpeg;
+                long parkCapturedElapsed = lastParkPhotoCapturedElapsedMs;
+                long parkCapturedSec = lastParkPhotoCapturedEpochSec;
+                double parkLat = lastParkPhotoLat;
+                double parkLon = lastParkPhotoLon;
+                double zoneLat = parkLat;
+                double zoneLon = parkLon;
+                if (!com.kooo.evcam.automation.SolarTimes.isValidCoordinate(zoneLat, zoneLon)) {
+                    com.kooo.evcam.telemetry.VehicleState st = Telemetry.get().latest();
+                    if (st != null && st.latitude != null && st.longitude != null
+                            && com.kooo.evcam.automation.SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
+                        zoneLat = st.latitude;
+                        zoneLon = st.longitude;
+                    } else {
+                        long gpsAt = cfgStore.lastValidGpsAtMs();
+                        if (gpsAt > 0L && Math.abs(System.currentTimeMillis() - gpsAt) <= 15L * 60_000L) {
+                            zoneLat = cfgStore.lastValidGpsLat();
+                            zoneLon = cfgStore.lastValidGpsLon();
+                        }
+                    }
+                }
+                long nowElapsed = SystemClock.elapsedRealtime();
+                if (shouldAutoPushParkPhotoToNtfy(
+                        parkJpeg,
+                        parkCapturedElapsed,
+                        lastDeliveredBtParkPhotoElapsedMs,
+                        lastPushedParkPhotoElapsedMs,
+                        nowElapsed,
+                        zoneLat,
+                        zoneLon,
+                        cfgStore.trustedZones())) {
+                    byte[] ntfyJpeg = downsizeJpegForNtfy(
+                            parkJpeg,
+                            QualityTier.STANDARD.gridMaxBytes,
+                            QualityTier.STANDARD.gridMaxSidePx,
+                            QualityTier.STANDARD.topJpegQuality
+                    );
+                    double outLat = com.kooo.evcam.automation.SolarTimes.isValidCoordinate(parkLat, parkLon) ? parkLat : zoneLat;
+                    double outLon = com.kooo.evcam.automation.SolarTimes.isValidCoordinate(parkLat, parkLon) ? parkLon : zoneLon;
+                    String photoMeta = buildParkPhotoMetaJson(parkCapturedSec, outLat, outLon, ntfyJpeg.length, true);
+                    String fileName = "park_spot_" + parkCapturedSec + ".jpg";
+                    AlertChannel.Result photoRes = AlertStore.of(ctx).channel().sendPhoto(
+                            "Park spot photo",
+                            photoMeta,
+                            ntfyJpeg,
+                            parkSnapshotPhotoTags(),
+                            fileName,
+                            NtfyRequest.PRIORITY_MIN
+                    );
+                    parkPhotoSent = photoRes.ok;
+                    if (photoRes.ok) {
+                        lastPushedParkPhotoElapsedMs = parkCapturedElapsed;
+                    }
+                }
+                BlackBox.note("Park snapshot: status=" + statusRes.ok
                         + (retried ? "(retry)" : "")
                         + (statusRes.ok ? "" : " err=" + statusRes.kind)
-                        + " logs=" + logsSent);
+                        + " logs=" + logsSent
+                        + " parkPhoto=" + parkPhotoSent);
             } catch (Throwable t) {
                 AppLog.w(TAG, "Park snapshot push failed: " + t.getMessage());
             }
@@ -3695,18 +3838,26 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 && spec.rawPayload.get("force").getAsBoolean();
         long nowElapsed = SystemClock.elapsedRealtime();
         byte[] cached = lastParkPhotoJpeg;
-        if (!force && isParkPhotoFresh(cached, lastParkPhotoCapturedElapsedMs, nowElapsed)) {
+        long capturedElapsed = lastParkPhotoCapturedElapsedMs;
+        if (!force && isParkPhotoFresh(cached, capturedElapsed, nowElapsed)) {
             long tsSec = lastParkPhotoCapturedEpochSec;
             double lat = lastParkPhotoLat;
             double lon = lastParkPhotoLon;
-            worker.execute(() -> deliverParkPhotoReplySync(spec, cached, tsSec, lat, lon, true, sink));
+            worker.execute(() -> deliverParkPhotoReplySync(spec, cached, capturedElapsed, tsSec, lat, lon, true, sink));
             return;
         }
         new ParkSpotPhotoJob(spec, sink, false).start();
     }
 
     private void captureAutoParkPhotoOnMain() {
-        if (app == null || isDrivingNow() || ScreenState.dark() || UserExit.isExited(app)) {
+        captureAutoParkPhotoOnMain(false);
+    }
+
+    private void captureAutoParkPhotoOnMain(boolean allowWhileDarkIfRecording) {
+        if (app == null || isDrivingNow() || UserExit.isExited(app)) {
+            return;
+        }
+        if (ScreenState.dark() && (!allowWhileDarkIfRecording || !CameraKeeper.get(app).isRecording())) {
             return;
         }
         long nowElapsed = SystemClock.elapsedRealtime();
@@ -3717,30 +3868,40 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         new ParkSpotPhotoJob(null, null, true).start();
     }
 
-    private void deliverParkPhotoReplySync(CommandSpec spec, byte[] jpeg, long tsSec,
-                                           double lat, double lon, boolean cached, ReplySink sink) {
+    private void deliverParkPhotoReplySync(CommandSpec spec, byte[] jpeg, long capturedElapsedMs,
+                                           long tsSec, double lat, double lon, boolean cached, ReplySink sink) {
         if (spec == null || jpeg == null || jpeg.length == 0) {
             return;
         }
         String tags = "car,park_photo,ok,req_" + spec.reqId;
-        String meta = buildParkPhotoMetaJson(tsSec, lat, lon, jpeg.length, cached);
         if (sink != null) {
+            String meta = buildParkPhotoMetaJson(tsSec, lat, lon, jpeg.length, cached);
             sink.onReply(true, spec.reqId, tags, "Park spot photo", meta, 0L, jpeg);
+            if (capturedElapsedMs > 0L) {
+                lastDeliveredBtParkPhotoElapsedMs = capturedElapsedMs;
+            }
             BlackBox.note("Park spot photo: delivered via BT (" + PictureBudget.size(jpeg.length)
                     + (cached ? ", cached)" : ", live)"));
             return;
         }
+        byte[] ntfyJpeg = downsizeJpegForNtfy(
+                jpeg,
+                QualityTier.STANDARD.gridMaxBytes,
+                QualityTier.STANDARD.gridMaxSidePx,
+                QualityTier.STANDARD.topJpegQuality
+        );
+        String meta = buildParkPhotoMetaJson(tsSec, lat, lon, ntfyJpeg.length, cached);
         AlertChannel channel = AlertStore.of(app).channel();
         String fileName = "park_spot_" + tsSec + ".jpg";
         AlertChannel.Result res = channel.sendPhoto(
                 "Park spot photo",
                 meta,
-                jpeg,
+                ntfyJpeg,
                 tags,
                 fileName,
                 NtfyRequest.PRIORITY_LOW
         );
-        BlackBox.note("Park spot photo: delivered via ntfy -> " + (res.ok ? PictureBudget.size(jpeg.length) : res.kind));
+        BlackBox.note("Park spot photo: delivered via ntfy -> " + (res.ok ? PictureBudget.size(ntfyJpeg.length) : res.kind));
     }
 
     private final class ParkSpotPhotoJob implements MultiCameraManager.PhotoCallback {
@@ -3821,7 +3982,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     byte[] jpeg = encodeSnapshot(
                             file,
                             ViewMode.ALL,
-                            QualityTier.STANDARD,
+                            QualityTier.HIGH,
                             cfg.isFisheyeCorrection(),
                             cfg.getFisheyeFov(),
                             cfg.getFisheyeProjection(),
@@ -3857,9 +4018,18 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     lastParkPhotoLat = lat;
                     lastParkPhotoLon = lon;
                     if (autoSilent) {
-                        BlackBox.note("Park spot photo: auto-captured 4-cam surround (" + PictureBudget.size(jpeg.length) + ")");
+                        boolean hudSent = false;
+                        try {
+                            com.kooo.evcam.hudnav.HudNavServer.pushStatus("park_photo_ready=" + nowEpochSec);
+                            hudSent = true;
+                        } catch (Throwable ignored) {
+                        }
+                        boolean btEventSent = CarBtBridgeServer.broadcastEvent("park_photo_ready", nowEpochSec);
+                        BlackBox.note("Park spot photo: auto-captured HIGH 4-cam surround ("
+                                + PictureBudget.size(jpeg.length)
+                                + ", hudPush=" + hudSent + ", btEvent=" + btEventSent + ")");
                     } else if (spec != null) {
-                        deliverParkPhotoReplySync(spec, jpeg, nowEpochSec, lat, lon, false, sink);
+                        deliverParkPhotoReplySync(spec, jpeg, nowElapsed, nowEpochSec, lat, lon, false, sink);
                     }
                 } catch (Throwable t) {
                     if (!autoSilent && spec != null) {
@@ -3896,9 +4066,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     @Override
     public void onScreenOff() {
+        boolean needQuickParkPhoto = wasDrivingForParkPhoto
+                || !isParkPhotoFresh(lastParkPhotoJpeg, lastParkPhotoCapturedElapsedMs, SystemClock.elapsedRealtime());
         wasDrivingObserved = false;
         wasDrivingForParkPhoto = false;
         main.removeCallbacks(autoParkPhotoRunnable);
+        if (needQuickParkPhoto) {
+            captureAutoParkPhotoOnMain(true);
+        }
         scheduleParkSnapshotIfEligible();
         refresh();
     }

@@ -547,6 +547,25 @@ public final class CarConfigStore {
         return null;
     }
 
+    /**
+     * Returns the matching Trusted Area's label if {@code (lat, lon)} lies inside any synced
+     * Trusted Zone (covered or uncovered), or {@code null} otherwise.
+     */
+    public static String matchTrustedZone(double lat, double lon, List<TrustedZone> zones) {
+        if (!SolarTimes.isValidCoordinate(lat, lon) || zones == null || zones.isEmpty()) {
+            return null;
+        }
+        for (TrustedZone z : zones) {
+            if (z == null || !SolarTimes.isValidCoordinate(z.lat, z.lon)) {
+                continue;
+            }
+            if (distanceMeters(lat, lon, z.lat, z.lon) <= z.radiusM) {
+                return z.name.isEmpty() ? "Trusted Area" : z.name;
+            }
+        }
+        return null;
+    }
+
     static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
         double r = 6_371_008.8;
         double dLat = Math.toRadians(lat2 - lat1);

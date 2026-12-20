@@ -835,6 +835,63 @@ public class SnapshotCommandsTest {
         assertEquals("car,diag_state,ack,req_ds_42,ok", SnapshotCommands.diagStateTags("ds_42", true));
     }
 
+    @Test
+    public void writeFramePacedStreamsMultiChunkAndVerifiesAcks() throws Exception {
+        byte[] payload = new byte[20_000];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) ((i * 17) & 0xFF);
+        }
+        String json = "{\"ok\":true,\"reqId\":\"p1\"}";
+        // 20_000 / 8192 = 3 chunks -> 3 ACK bytes expected
+        byte[] acks = new byte[] {
+                CarBtBridgeServer.PACED_ACK_BYTE,
+                CarBtBridgeServer.PACED_ACK_BYTE,
+                CarBtBridgeServer.PACED_ACK_BYTE
+        };
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        CarBtBridgeServer.writeFramePaced(out, new java.io.ByteArrayInputStream(acks), null, json, payload);
+
+        CarBtBridgeServer.Frame parsed = CarBtBridgeServer.readFrame(
+                new java.io.ByteArrayInputStream(out.toByteArray()),
+                CarBtBridgeServer.MAX_RESP_BIN_BYTES);
+        assertEquals(json, parsed.json);
+        org.junit.Assert.assertArrayEquals(payload, parsed.binary);
+        assertEquals("{\"event\":\"park_photo_ready\",\"tsSec\":1797804868}\n",
+                CarBtBridgeServer.formatEventLine("park_photo_ready", 1797804868L));
+    }
+
+    @Test
+    public void autoPushParkPhotoSkipsBtDeliveredDuplicatesAndTrustedAreas() {
+        byte[] jpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, 1, 2 };
+        java.util.List<com.kooo.evcam.automation.CarConfigStore.TrustedZone> zones = java.util.Collections.singletonList(
+                new com.kooo.evcam.automation.CarConfigStore.TrustedZone("Casa Suiza", 19.3680, -99.1399, 336, true)
+        );
+        // Outside Trusted Areas & not yet delivered over BT -> push!
+        assertTrue(SnapshotCommands.shouldAutoPushParkPhotoToNtfy(
+                jpeg, 100_000L, 0L, 0L, 110_000L, 19.3725, -99.1405, zones));
+        // Already delivered over BT -> skip!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldAutoPushParkPhotoToNtfy(
+                jpeg, 100_000L, 100_000L, 0L, 110_000L, 19.3725, -99.1405, zones));
+        // Already pushed over ntfy -> skip!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldAutoPushParkPhotoToNtfy(
+                jpeg, 100_000L, 0L, 100_000L, 110_000L, 19.3725, -99.1405, zones));
+        // Inside Trusted Area (Casa Suiza) -> skip!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldAutoPushParkPhotoToNtfy(
+                jpeg, 100_000L, 0L, 0L, 110_000L, 19.3680, -99.1399, zones));
+    }
+
+    @Test
+    public void shouldReuseStagedDiagForcesFreshOnOffsetZeroUnlessManuallyStaged() {
+        // Phone Dev Bridge upload (offset=0, not manual) -> always collect fresh!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, 0, false));
+        // Mid-transfer continuation chunk (offset > 0) -> reuse!
+        assertTrue(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, 8192, false));
+        // Manual "Send via BT" staged < 30s ago -> reuse!
+        assertTrue(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, 0, true));
+        // Manual staged > 30s ago -> collect fresh!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReuseStagedDiag(true, 45_000L, 0, true));
+    }
+
     private static byte[] buildMinimalValidWav(int samples) {
         int dataBytes = samples * 2;
         java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
