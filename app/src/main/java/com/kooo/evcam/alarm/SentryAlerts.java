@@ -267,7 +267,12 @@ public final class SentryAlerts implements Telemetry.Listener {
             if (!AlertStore.of(app).picture() || !canTakePhoto) {
                 if (!canTakePhoto) {
                     darkRecordingInactive = true;
-                    BlackBox.note("哨兵提醒：熄屏持续录制未在录 (recordingInDark=false)，仅发文字提醒（不开相机）");
+                    String state = "";
+                    try {
+                        state = " [" + CameraKeeper.get(app).describeDarkRecordingState() + "]";
+                    } catch (RuntimeException ignored) {
+                    }
+                    BlackBox.note("Sentry alert: dark recording inactive (recordingInDark=false), sending text-only alert" + state);
                 }
                 photoDone = true;
                 send();

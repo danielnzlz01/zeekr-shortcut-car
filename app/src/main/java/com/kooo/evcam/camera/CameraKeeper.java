@@ -1136,6 +1136,22 @@ public final class CameraKeeper {
      * 让通道留下了环视 →「这一趟要录」立着就接着录，只录环视。现在用不了相机（前台服务是后台起的）就不开、写一行，亮屏再接。
      * 之后熄屏后的帧率跟着换（{@link #followDarkFps}：停了的不切）。屏幕不知道黑没黑时排到知道了再做。
      */
+    /** Concise English snapshot of dark-recording state for SentryAlerts BlackBox and live diag probes. */
+    public String describeDarkRecordingState() {
+        return "recording=" + isRecording()
+                + ", pending=" + pending
+                + ", keepDark=" + appConfig.isScreenOffKeepRecording()
+                + ", autoRec=" + appConfig.isAutoStartRecording()
+                + ", wanted=" + trip.wanted()
+                + ", autoUsed=" + trip.autoStartUsed()
+                + ", cameraUsable=" + MultiCameraManager.cameraUsableNow()
+                + ", fgsRunning=" + CameraForegroundService.isRunning()
+                + ", fgsVisible=" + CameraForegroundService.startedWhileVisible()
+                + ", surroundVerdict=" + ChannelScheduler.surroundVerdict()
+                + ", darkStart=" + darkStartNow(Why.SENTRY)
+                + ", headUnitSlept=" + com.kooo.evcam.screen.Parked.headUnitSlept();
+    }
+
     private void onChannelVerdict() {
         if (!ScreenState.known()) {
             ScreenState.whenKnown(this::onChannelVerdict);
@@ -1148,9 +1164,19 @@ public final class CameraKeeper {
                 stopForScreenOff(verdict);
                 break;
             case START:
-                if (trip.wanted() && darkStartNow(Why.SENTRY) == ChannelRules.DarkStart.CAMERA_UNUSABLE) {
-                    BlackBox.noteImportant("通道留下了环视（熄屏中哨兵模式变成开或布防），「这一趟要录」立着，但现在用不了相机"
-                            + "（前台服务是后台起的）：不开录，亮屏后接着录" + BlackBox.afterScreenOff());
+                ChannelRules.DarkStart ds = darkStartNow(Why.SENTRY);
+                if (!trip.wanted() && appConfig.isAutoStartRecording() && !trip.autoStartUsed()
+                        && ds == ChannelRules.DarkStart.STARTS) {
+                    BlackBox.noteImportant("Sentry armed in dark with auto-start recording unused -> starting dark surround recording ("
+                            + describeDarkRecordingState() + ")" + BlackBox.afterScreenOff());
+                    trip.useAutoStart();
+                    request(Why.SENTRY);
+                } else if (trip.wanted() && ds == ChannelRules.DarkStart.CAMERA_UNUSABLE) {
+                    BlackBox.noteImportant("Sentry armed in dark (wanted=true) but cameras unavailable from background FGS -> dark recording skipped until screen on ("
+                            + describeDarkRecordingState() + ")" + BlackBox.afterScreenOff());
+                } else if (!trip.wanted()) {
+                    BlackBox.noteImportant("Sentry armed in dark but trip.wanted=false -> dark recording skipped ("
+                            + describeDarkRecordingState() + ")" + BlackBox.afterScreenOff());
                 } else {
                     resume("sentry", Why.SENTRY);
                 }
