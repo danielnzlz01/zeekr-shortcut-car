@@ -1547,6 +1547,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     private volatile String stagedDiagFileName = "";
     private volatile byte[] stagedDiagBytes;
+    private volatile byte[] stagedDiagGzipBytes;
     private volatile long stagedDiagAtElapsedMs = 0L;
     private static final long STAGED_DIAG_TTL_MS = 3 * 60_000L;
 
@@ -1563,6 +1564,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         SnapshotCommands inst = instance();
         inst.stagedDiagFileName = fileName == null ? "" : fileName;
         inst.stagedDiagBytes = utf8Bytes;
+        inst.stagedDiagGzipBytes = null;
         inst.stagedDiagAtElapsedMs = SystemClock.elapsedRealtime();
         CarBtBridgeServer.start(appCtx);
     }
@@ -2827,9 +2829,26 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 && spec.rawPayload.has("gzip")
                 && spec.rawPayload.get("gzip").isJsonPrimitive()
                 && spec.rawPayload.get("gzip").getAsBoolean();
+        int reqOffset = -1;
+        int reqChunkBytes = 0;
+        if (spec.rawPayload != null) {
+            try {
+                if (spec.rawPayload.has("offset") && spec.rawPayload.get("offset").isJsonPrimitive()) {
+                    reqOffset = spec.rawPayload.get("offset").getAsInt();
+                }
+                if (spec.rawPayload.has("chunkBytes") && spec.rawPayload.get("chunkBytes").isJsonPrimitive()) {
+                    reqChunkBytes = spec.rawPayload.get("chunkBytes").getAsInt();
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        final int offset = reqOffset;
+        final int chunkBytes = reqChunkBytes > 0 ? Math.max(2048, Math.min(64 * 1024, reqChunkBytes)) : 0;
+
         diagWorker.execute(() -> {
             try {
                 byte[] rawBytes = null;
+                byte[] cachedGz = null;
                 String fileName = "";
                 long nowElapsed = SystemClock.elapsedRealtime();
                 byte[] staged = stagedDiagBytes;
@@ -2838,6 +2857,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         && nowElapsed >= stagedDiagAtElapsedMs
                         && (nowElapsed - stagedDiagAtElapsedMs) <= STAGED_DIAG_TTL_MS) {
                     rawBytes = staged;
+                    cachedGz = stagedDiagGzipBytes;
                     fileName = stagedDiagFileName;
                 }
                 if (rawBytes == null) {
@@ -2847,35 +2867,73 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     fileName = "zeekr_diagnostics_"
                             + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
                             + ".json";
+                    stagedDiagFileName = fileName;
+                    stagedDiagBytes = rawBytes;
+                    stagedDiagGzipBytes = null;
+                    stagedDiagAtElapsedMs = SystemClock.elapsedRealtime();
                 }
                 if (fileName == null || fileName.isEmpty()) {
                     fileName = "zeekr_diagnostics_"
                             + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
                             + ".json";
                 }
-                byte[] wireBytes = rawBytes;
+                byte[] fullWireBytes = rawBytes;
                 boolean gzipped = false;
                 if (wantGzip && rawBytes.length > 1024) {
-                    byte[] gz = CarBtBridgeServer.gzipBytes(rawBytes);
+                    byte[] gz = cachedGz;
+                    if (gz == null || gz.length == 0) {
+                        gz = CarBtBridgeServer.gzipBytes(rawBytes);
+                        stagedDiagGzipBytes = gz;
+                    }
                     if (gz.length > 0 && gz.length < rawBytes.length) {
-                        wireBytes = gz;
+                        fullWireBytes = gz;
                         gzipped = true;
                     }
                 }
-                if (wireBytes.length > CarBtBridgeServer.MAX_RESP_BIN_BYTES) {
+                if (fullWireBytes.length > CarBtBridgeServer.MAX_RESP_BIN_BYTES) {
                     sink.onReply(false, reqId, diagJsonTags(reqId, false),
                             "Diagnostics too large",
-                            "Diagnostics JSON exceeded 4 MB BT transfer cap (" + (wireBytes.length / 1024) + " KB)",
+                            "Diagnostics JSON exceeded 4 MB BT transfer cap (" + (fullWireBytes.length / 1024) + " KB)",
                             0L, null);
                     return;
                 }
+
+                if (chunkBytes > 0 && offset >= 0) {
+                    if (offset > fullWireBytes.length) {
+                        sink.onReply(false, reqId, diagJsonTags(reqId, false),
+                                "Invalid offset", "Chunk offset past end of diagnostics payload", 0L, null);
+                        return;
+                    }
+                    int sliceLen = Math.min(chunkBytes, fullWireBytes.length - offset);
+                    byte[] slice = new byte[sliceLen];
+                    if (sliceLen > 0) {
+                        System.arraycopy(fullWireBytes, offset, slice, 0, sliceLen);
+                    }
+                    JsonObject meta = new JsonObject();
+                    meta.addProperty("fileName", fileName);
+                    meta.addProperty("totalBytes", fullWireBytes.length);
+                    meta.addProperty("rawBytes", rawBytes.length);
+                    meta.addProperty("offset", offset);
+                    meta.addProperty("chunkLen", sliceLen);
+                    meta.addProperty("gzip", gzipped);
+                    String tags = diagJsonTags(reqId, true) + (gzipped ? ",gzip" : "") + ",chunk";
+                    sink.onReply(true, reqId, tags, fileName, meta.toString(), 0L, slice);
+                    if (offset + sliceLen >= fullWireBytes.length) {
+                        String rawSizeText = PictureBudget.size(rawBytes.length);
+                        String wireSizeText = PictureBudget.size(fullWireBytes.length);
+                        BlackBox.note("BT bridge: sent chunked diagnostics JSON " + fileName + " ("
+                                + (gzipped ? wireSizeText + " gzip from " + rawSizeText : rawSizeText) + ")");
+                    }
+                    return;
+                }
+
                 String rawSizeText = PictureBudget.size(rawBytes.length);
-                String wireSizeText = PictureBudget.size(wireBytes.length);
+                String wireSizeText = PictureBudget.size(fullWireBytes.length);
                 String tags = diagJsonTags(reqId, true) + (gzipped ? ",gzip" : "");
                 String msg = gzipped
                         ? "Car diagnostics JSON (" + wireSizeText + " gzip / " + rawSizeText + ")"
                         : "Car diagnostics JSON (" + rawSizeText + ")";
-                sink.onReply(true, reqId, tags, fileName, msg, 0L, wireBytes);
+                sink.onReply(true, reqId, tags, fileName, msg, 0L, fullWireBytes);
                 BlackBox.note("BT bridge: sent diagnostics JSON " + fileName + " ("
                         + (gzipped ? wireSizeText + " gzip from " + rawSizeText : rawSizeText) + ")");
             } catch (Throwable t) {

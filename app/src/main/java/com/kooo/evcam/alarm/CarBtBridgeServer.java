@@ -121,7 +121,7 @@ public final class CarBtBridgeServer {
                 actual.getBytes(StandardCharsets.US_ASCII));
     }
 
-    private static final int WRITE_CHUNK_BYTES = 4 * 1024;
+    private static final int WRITE_CHUNK_BYTES = 512;
 
     /** Gzip-compresses a byte payload for fast Classic BT RFCOMM transfer (e.g. 500 KB JSON -> ~55 KB). */
     public static byte[] gzipBytes(byte[] raw) throws IOException {
@@ -135,6 +135,17 @@ public final class CarBtBridgeServer {
         return baos.toByteArray();
     }
 
+    private static void writeChunked(OutputStream out, byte[] data, int off, int len) throws IOException {
+        int pos = off;
+        int end = off + len;
+        while (pos < end) {
+            int step = Math.min(WRITE_CHUNK_BYTES, end - pos);
+            out.write(data, pos, step);
+            out.flush();
+            pos += step;
+        }
+    }
+
     public static void writeFrame(OutputStream out, String json, byte[] binary) throws IOException {
         byte[] jsonBytes = (json == null ? "{}" : json).getBytes(StandardCharsets.UTF_8);
         if (jsonBytes.length == 0 || jsonBytes.length > MAX_JSON_BYTES) {
@@ -144,19 +155,16 @@ public final class CarBtBridgeServer {
         if (bin.length > MAX_RESP_BIN_BYTES) {
             throw new IOException("Binary frame out of bounds: " + bin.length);
         }
-        DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(out, WRITE_CHUNK_BYTES));
+        ByteArrayOutputStream hdr = new ByteArrayOutputStream(8 + jsonBytes.length);
+        DataOutputStream dos = new DataOutputStream(hdr);
         dos.writeInt(jsonBytes.length);
         dos.write(jsonBytes);
         dos.writeInt(bin.length);
         dos.flush();
+        byte[] hdrBytes = hdr.toByteArray();
+        writeChunked(out, hdrBytes, 0, hdrBytes.length);
         if (bin.length > 0) {
-            int offset = 0;
-            while (offset < bin.length) {
-                int step = Math.min(WRITE_CHUNK_BYTES, bin.length - offset);
-                dos.write(bin, offset, step);
-                dos.flush();
-                offset += step;
-            }
+            writeChunked(out, bin, 0, bin.length);
         }
     }
 
