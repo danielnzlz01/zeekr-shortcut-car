@@ -773,10 +773,31 @@ public class SnapshotCommandsTest {
         assertEquals(json, decoded.json);
         org.junit.Assert.assertArrayEquals(large, decoded.binary);
 
-        // Drain timeouts: 15s for binary replies, 2s for text-only replies
-        assertEquals(15_000L, CarBtBridgeServer.drainTimeoutMsFor(large));
+        // Drain timeouts: 30s for binary replies, 2s for text-only replies
+        assertEquals(30_000L, CarBtBridgeServer.drainTimeoutMsFor(large));
         assertEquals(2_000L, CarBtBridgeServer.drainTimeoutMsFor(new byte[0]));
         assertEquals(2_000L, CarBtBridgeServer.drainTimeoutMsFor(null));
+
+        // Gzip compression shrinks repetitive JSON payloads dramatically for fast BT transfer
+        StringBuilder bigJson = new StringBuilder("{\"schema_version\":3,\"text_report\":\"");
+        for (int i = 0; i < 4000; i++) {
+            bigJson.append("2026-12-20 14:50:11 D/SingleCamera: Camera 2 FPS: 29.6\\n");
+        }
+        bigJson.append("\"}");
+        byte[] rawJson = bigJson.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] gz = CarBtBridgeServer.gzipBytes(rawJson);
+        assertTrue(gz.length > 2 && gz.length < rawJson.length / 5);
+        assertEquals((byte) 0x1F, gz[0]);
+        assertEquals((byte) 0x8B, gz[1]);
+        java.io.ByteArrayOutputStream gunzipped = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.GZIPInputStream gis = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(gz))) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = gis.read(buf)) > 0) {
+                gunzipped.write(buf, 0, n);
+            }
+        }
+        org.junit.Assert.assertArrayEquals(rawJson, gunzipped.toByteArray());
 
         // Immediate EOF returns without waiting for timeout
         java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);

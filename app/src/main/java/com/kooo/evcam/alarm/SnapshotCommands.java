@@ -1223,6 +1223,11 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService diagWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "SnapshotDiagWorker");
+        t.setDaemon(true);
+        return t;
+    });
     private final RateLimiter rateLimiter = new RateLimiter();
     private final LastCaptureCache captureCache = new LastCaptureCache();
 
@@ -2133,7 +2138,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
                 return;
             }
-            sendDiagJsonReply(spec.reqId, sink);
+            sendDiagJsonReply(spec, sink);
             return;
         }
         if (spec.kind == CommandKind.DIAG_STATE) {
@@ -2710,7 +2715,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private void sendDiagStateReply(String reqId, ReplySink sink) {
-        worker.execute(() -> {
+        diagWorker.execute(() -> {
             String json = buildDiagStateJson(app);
             if (sink != null) {
                 sink.onReply(true, reqId, diagStateTags(reqId, true), "Car diag state", json, 0L, null);
@@ -2811,15 +2816,20 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         });
     }
 
-    private void sendDiagJsonReply(String reqId, ReplySink sink) {
+    private void sendDiagJsonReply(CommandSpec spec, ReplySink sink) {
         final Context ctx = app;
         if (sink == null) {
             // Diagnostics JSON is transferred over local Bluetooth RFCOMM (not uploaded to public ntfy).
             return;
         }
-        worker.execute(() -> {
+        final String reqId = spec.reqId;
+        final boolean wantGzip = spec.rawPayload != null
+                && spec.rawPayload.has("gzip")
+                && spec.rawPayload.get("gzip").isJsonPrimitive()
+                && spec.rawPayload.get("gzip").getAsBoolean();
+        diagWorker.execute(() -> {
             try {
-                byte[] bytes = null;
+                byte[] rawBytes = null;
                 String fileName = "";
                 long nowElapsed = SystemClock.elapsedRealtime();
                 byte[] staged = stagedDiagBytes;
@@ -2827,13 +2837,13 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         && stagedDiagAtElapsedMs > 0L
                         && nowElapsed >= stagedDiagAtElapsedMs
                         && (nowElapsed - stagedDiagAtElapsedMs) <= STAGED_DIAG_TTL_MS) {
-                    bytes = staged;
+                    rawBytes = staged;
                     fileName = stagedDiagFileName;
                 }
-                if (bytes == null) {
+                if (rawBytes == null) {
                     String textReport = com.kooo.evcam.zeekr.DiagnosticsCollector.collect(ctx);
                     String json = com.kooo.evcam.zeekr.DiagnosticsJson.build(ctx, textReport);
-                    bytes = json.getBytes(StandardCharsets.UTF_8);
+                    rawBytes = json.getBytes(StandardCharsets.UTF_8);
                     fileName = "zeekr_diagnostics_"
                             + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
                             + ".json";
@@ -2843,17 +2853,31 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                             + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
                             + ".json";
                 }
-                if (bytes.length > CarBtBridgeServer.MAX_RESP_BIN_BYTES) {
+                byte[] wireBytes = rawBytes;
+                boolean gzipped = false;
+                if (wantGzip && rawBytes.length > 1024) {
+                    byte[] gz = CarBtBridgeServer.gzipBytes(rawBytes);
+                    if (gz.length > 0 && gz.length < rawBytes.length) {
+                        wireBytes = gz;
+                        gzipped = true;
+                    }
+                }
+                if (wireBytes.length > CarBtBridgeServer.MAX_RESP_BIN_BYTES) {
                     sink.onReply(false, reqId, diagJsonTags(reqId, false),
                             "Diagnostics too large",
-                            "Diagnostics JSON exceeded 4 MB BT transfer cap (" + (bytes.length / 1024) + " KB)",
+                            "Diagnostics JSON exceeded 4 MB BT transfer cap (" + (wireBytes.length / 1024) + " KB)",
                             0L, null);
                     return;
                 }
-                String sizeText = PictureBudget.size(bytes.length);
-                sink.onReply(true, reqId, diagJsonTags(reqId, true), fileName,
-                        "Car diagnostics JSON (" + sizeText + ")", 0L, bytes);
-                BlackBox.note("BT bridge: sent diagnostics JSON " + fileName + " (" + sizeText + ")");
+                String rawSizeText = PictureBudget.size(rawBytes.length);
+                String wireSizeText = PictureBudget.size(wireBytes.length);
+                String tags = diagJsonTags(reqId, true) + (gzipped ? ",gzip" : "");
+                String msg = gzipped
+                        ? "Car diagnostics JSON (" + wireSizeText + " gzip / " + rawSizeText + ")"
+                        : "Car diagnostics JSON (" + rawSizeText + ")";
+                sink.onReply(true, reqId, tags, fileName, msg, 0L, wireBytes);
+                BlackBox.note("BT bridge: sent diagnostics JSON " + fileName + " ("
+                        + (gzipped ? wireSizeText + " gzip from " + rawSizeText : rawSizeText) + ")");
             } catch (Throwable t) {
                 AppLog.w(TAG, "sendDiagJsonReply failed: " + t);
                 sink.onReply(false, reqId, diagJsonTags(reqId, false),

@@ -27,6 +27,7 @@ import com.kooo.evcam.blackbox.BlackBox;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -44,6 +45,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Optional local-first Classic Bluetooth RFCOMM/SPP bridge server paired with {@code OpenZeekr}'s
@@ -119,7 +121,19 @@ public final class CarBtBridgeServer {
                 actual.getBytes(StandardCharsets.US_ASCII));
     }
 
-    private static final int WRITE_CHUNK_BYTES = 16 * 1024;
+    private static final int WRITE_CHUNK_BYTES = 4 * 1024;
+
+    /** Gzip-compresses a byte payload for fast Classic BT RFCOMM transfer (e.g. 500 KB JSON -> ~55 KB). */
+    public static byte[] gzipBytes(byte[] raw) throws IOException {
+        if (raw == null || raw.length == 0) {
+            return new byte[0];
+        }
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(256, raw.length / 4));
+        try (GZIPOutputStream gzos = new GZIPOutputStream(baos)) {
+            gzos.write(raw);
+        }
+        return baos.toByteArray();
+    }
 
     public static void writeFrame(OutputStream out, String json, byte[] binary) throws IOException {
         byte[] jsonBytes = (json == null ? "{}" : json).getBytes(StandardCharsets.UTF_8);
@@ -358,7 +372,7 @@ public final class CarBtBridgeServer {
     }
 
     static long drainTimeoutMsFor(byte[] binary) {
-        return (binary != null && binary.length > 0) ? 15_000L : 2_000L;
+        return (binary != null && binary.length > 0) ? 30_000L : 2_000L;
     }
 
     /**
@@ -388,6 +402,8 @@ public final class CarBtBridgeServer {
     }
 
     private static void handleClient(Context appCtx, BluetoothSocket socket) {
+        final long startedAtMs = android.os.SystemClock.elapsedRealtime();
+        String cmdLabel = "unknown";
         try (BluetoothSocket s = socket) {
             ScheduledFuture<?> reqGuard = SOCKET_WATCHDOG.schedule(
                     () -> closeQuietly(s), REQ_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -426,6 +442,7 @@ public final class CarBtBridgeServer {
                 waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(null));
                 return;
             }
+            cmdLabel = spec.kind.wire;
 
             CountDownLatch latch = new CountDownLatch(1);
             AtomicReference<Frame> replyRef = new AtomicReference<>();
@@ -446,8 +463,11 @@ public final class CarBtBridgeServer {
             }
             writeFrame(s.getOutputStream(), reply.json, reply.binary);
             waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(reply.binary));
-        } catch (Throwable ignored) {
-            // Client disconnected or malformed frame; close cleanly without crashing server loop.
+        } catch (Throwable t) {
+            long elapsedMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - startedAtMs);
+            BlackBox.note("BT bridge error (" + cmdLabel + ", " + elapsedMs + "ms): "
+                    + t.getClass().getSimpleName()
+                    + (t.getMessage() != null ? " " + t.getMessage() : ""));
         }
     }
 
