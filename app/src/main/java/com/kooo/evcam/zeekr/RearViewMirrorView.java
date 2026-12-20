@@ -469,15 +469,14 @@ public class RearViewMirrorView extends ViewGroup {
         params.gravity = Gravity.TOP | Gravity.LEFT;
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
 
-        int savedX = appConfig.getRearViewX();
-        int savedY = appConfig.getRearViewY();
-        if (savedX < 0 || savedY < 0) {
-            // 默认落在右上角，和车内后视镜的位置感一致
-            savedX = screenWidth() - width - 40;
-            savedY = 40;
-        }
-        params.x = RearViewTouchModel.clampX(savedX, width, screenWidth(), PEEK_WIDTH_PX);
-        params.y = RearViewTouchModel.clampY(savedY, height, screenHeight());
+        int[] pos = RearViewTouchModel.resolveSavedPosition(
+                appConfig.hasRearViewPosition(),
+                appConfig.getRearViewX(),
+                appConfig.getRearViewY(),
+                width,
+                screenWidth());
+        params.x = RearViewTouchModel.clampX(pos[0], width, screenWidth(), PEEK_WIDTH_PX);
+        params.y = RearViewTouchModel.clampY(pos[1], height, screenHeight());
 
         try {
             windowManager.addView(this, params);
@@ -1279,7 +1278,8 @@ public class RearViewMirrorView extends ViewGroup {
             canvas.drawRect(left, 0, left + edge, height, scrimPaint);
         }
 
-        String label = getContext().getString(R.string.mirror_dock_label);
+        String label = com.kooo.evcam.settings.Languages.localized(getContext())
+                .getString(R.string.mirror_dock_label);
         if (label.isEmpty() || height <= 0) {
             return;
         }
@@ -1308,7 +1308,8 @@ public class RearViewMirrorView extends ViewGroup {
     private void drawFrozenHint(Canvas canvas, int width, int height) {
         // 压暗、字色、字怎么摆和主界面预览同一套（StalledPicture）；窗口小，字号只随窗口走
         StalledPicture.draw(canvas, scrimPaint, labelPaint, 0, 0, width, height,
-                getContext().getString(R.string.mirror_paused_tap), Float.MAX_VALUE);
+                com.kooo.evcam.settings.Languages.localized(getContext())
+                        .getString(R.string.mirror_paused_tap), Float.MAX_VALUE);
     }
 
     private int screenWidth() {

@@ -508,4 +508,26 @@ public class RearViewTouchModelTest {
         assertEquals(0, RearViewTouchModel.clampY(50, 3000, 2000));
         assertTrue(RearViewTouchModel.clampX(50, 4000, 3200, 60) <= 0);
     }
+
+    @Test
+    public void resolveSavedPositionPreservesLeftDockedNegativeX() {
+        int[] pos = RearViewTouchModel.resolveSavedPosition(true, -866, 89, 938, 2560);
+        assertEquals(-866, pos[0]);
+        assertEquals(89, pos[1]);
+        assertEquals(RearViewTouchModel.Dock.LEFT, RearViewTouchModel.dockedAt(pos[0], 938, 2560));
+    }
+
+    @Test
+    public void resolveSavedPositionDefaultsToUpperRightWhenUnset() {
+        int[] pos = RearViewTouchModel.resolveSavedPosition(false, -1, -1, 938, 2560);
+        assertEquals(2560 - 938 - 40, pos[0]);
+        assertEquals(40, pos[1]);
+    }
+
+    @Test
+    public void resolveSavedPositionDefaultsToUpperRightWhenNegativeY() {
+        int[] pos = RearViewTouchModel.resolveSavedPosition(true, 100, -1, 938, 2560);
+        assertEquals(2560 - 938 - 40, pos[0]);
+        assertEquals(40, pos[1]);
+    }
 }

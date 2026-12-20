@@ -294,14 +294,13 @@ public final class RearViewWindowEditor {
             DisplayMetrics metrics = displayMetrics();
             int width = appConfig.getRearViewWidth(metrics.widthPixels);
             int height = appConfig.getRearViewHeight(metrics.heightPixels);
-            int x = appConfig.getRearViewX();
-            int y = appConfig.getRearViewY();
-            if (x < 0 || y < 0) {
-                // 没存过位置：窗口默认落在右上角（RearViewMirrorView#show）
-                x = metrics.widthPixels - width - 40;
-                y = 40;
-            }
-            frame = RearViewFrameModel.keepInside(x - origin[0], y - origin[1], width, height, w, h);
+            int[] pos = RearViewTouchModel.resolveSavedPosition(
+                    appConfig.hasRearViewPosition(),
+                    appConfig.getRearViewX(),
+                    appConfig.getRearViewY(),
+                    width,
+                    metrics.widthPixels);
+            frame = RearViewFrameModel.keepInside(pos[0] - origin[0], pos[1] - origin[1], width, height, w, h);
         }
 
         private int maxWidth() {

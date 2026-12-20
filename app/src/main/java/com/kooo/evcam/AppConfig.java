@@ -1503,6 +1503,11 @@ public class AppConfig {
                 com.kooo.evcam.zeekr.RearViewGeometry.clampPan(pan)).apply();
     }
 
+    /** True when the user has explicitly saved a Super Mirror position (allows negative left-docked X). */
+    public boolean hasRearViewPosition() {
+        return prefs.contains(KEY_REARVIEW_X) && prefs.contains(KEY_REARVIEW_Y);
+    }
+
     /** 窗口位置；返回 -1 表示还没拖过，由调用方决定初始位置。 */
     public int getRearViewX() {
         return prefs.getInt(KEY_REARVIEW_X, -1);
