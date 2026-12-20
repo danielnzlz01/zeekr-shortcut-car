@@ -75,6 +75,20 @@ public final class RearViewTouchModel {
     }
 
     /**
+     * Resolves the initial Super Mirror (x, y) window position.
+     *
+     * <p>Preserves negative X coordinates when {@code hasSaved} is true because left-docked mirrors
+     * legitimately store {@code x < 0} (e.g. {@code -(width - PEEK_WIDTH_PX)}). Falls back to the
+     * upper-right default only when no position has been saved yet or {@code savedY < 0}.</p>
+     */
+    public static int[] resolveSavedPosition(boolean hasSaved, int savedX, int savedY, int width, int screenW) {
+        if (!hasSaved || savedY < 0) {
+            return new int[] { screenW - width - 40, 40 };
+        }
+        return new int[] { savedX, savedY };
+    }
+
+    /**
      * 放回来之后该停在哪：<b>整个滑进屏幕，贴着刚才藏进去的那条边</b>。
      *
      * <p>不是回到贴边前的位置 —— 那个位置多半就在边上一点点，

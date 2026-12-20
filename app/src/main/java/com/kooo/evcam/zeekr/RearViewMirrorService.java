@@ -307,6 +307,11 @@ public class RearViewMirrorService extends Service {
         takeBackKeptCanvas();
         // 看不见的那块画布不会自己建、也就不会来 onSurfaceTextureAvailable（停在后座舱上打开时环视那块）：现在就对一次
         ensureStillBound();
+        if (!com.kooo.evcam.screen.ScreenState.dark()
+                && mirrorView != null && mirrorView.isShowing() && !mirrorView.isDocked()
+                && !MultiCameraManager.cameraUsableNow()) {
+            com.kooo.evcam.recovery.Recovery.bringUpMainForRecording(this, "MIRROR_SHOW");
+        }
     }
 
     /**
@@ -538,6 +543,11 @@ public class RearViewMirrorService extends Service {
             return;
         }
         bindCamera(canvas);
+        if (explainIfItFails
+                && !com.kooo.evcam.screen.ScreenState.dark()
+                && !MultiCameraManager.cameraUsableNow()) {
+            com.kooo.evcam.recovery.Recovery.bringUpMainForRecording(this, "MIRROR_TAP");
+        }
         if (explainIfItFails) {
             // 开相机、加输出都是调度异步做的，当场问一定还没好。等两秒半再看；连着点只留最后那一次
             explainSince = android.os.SystemClock.uptimeMillis();
@@ -598,12 +608,13 @@ public class RearViewMirrorService extends Service {
             return;
         }
         String error = camera == null ? null : camera.lastErrorName();
+        Context localized = com.kooo.evcam.settings.Languages.localized(this);
         String message = condition == ChannelRules.Condition.TAKEN
-                ? getString(R.string.mirror_resume_busy)
-                : getString(R.string.mirror_resume_failed, error == null ? "?" : error);
+                ? localized.getString(R.string.mirror_resume_busy)
+                : localized.getString(R.string.mirror_resume_failed, error == null ? "?" : error);
         AppLog.w(TAG, "点击恢复之后画面仍然没回来: " + (onCabin ? "后座舱 " : "环视 ") + condition + "，最后一次报错 " + error);
         try {
-            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
+            android.widget.Toast.makeText(localized, message, android.widget.Toast.LENGTH_LONG).show();
         } catch (Exception e) {
             AppLog.w(TAG, "提示弹不出来: " + e);
         }
