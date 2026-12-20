@@ -71,9 +71,11 @@ public final class CarBtBridgeServer {
     public static final int MAX_JSON_BYTES = 64 * 1024;
     public static final int MAX_REQ_BIN_BYTES = 512 * 1024;
     public static final int MAX_RESP_BIN_BYTES = 4 * 1024 * 1024;
-    public static final int PACED_CHUNK_BYTES = 8 * 1024;
+    public static final int PACED_CHUNK_BYTES = 4 * 1024;
+    public static final int MIN_PACED_CHUNK_BYTES = 2 * 1024;
+    public static final int MAX_PACED_CHUNK_BYTES = 8 * 1024;
     public static final int PACED_ACK_BYTE = 0x06;
-    private static final long PACED_ACK_TIMEOUT_MS = 12_000L;
+    private static final long PACED_ACK_TIMEOUT_MS = 4_000L;
 
     private static final String AUTH_SALT = "oz-bt-v1:";
     private static final int AUTH_HEX_LEN = 32;
@@ -179,12 +181,30 @@ public final class CarBtBridgeServer {
      * phone after each slice so SA8295/AppLab Classic BT RFCOMM TX buffers never overflow while
      * keeping single-socket full EDR throughput (~150-250 KB/s).
      */
+    public static int resolvePacedChunkBytes(int requested) {
+        if (requested <= 0) {
+            return PACED_CHUNK_BYTES;
+        }
+        return Math.max(MIN_PACED_CHUNK_BYTES, Math.min(MAX_PACED_CHUNK_BYTES, requested));
+    }
+
     public static void writeFramePaced(
             OutputStream out,
             InputStream in,
             Runnable closeOnTimeout,
             String json,
             byte[] binary) throws IOException {
+        writeFramePaced(out, in, closeOnTimeout, json, binary, PACED_CHUNK_BYTES);
+    }
+
+    public static void writeFramePaced(
+            OutputStream out,
+            InputStream in,
+            Runnable closeOnTimeout,
+            String json,
+            byte[] binary,
+            int pacedChunkBytes) throws IOException {
+        final int sliceBytes = resolvePacedChunkBytes(pacedChunkBytes);
         byte[] jsonBytes = (json == null ? "{}" : json).getBytes(StandardCharsets.UTF_8);
         if (jsonBytes.length == 0 || jsonBytes.length > MAX_JSON_BYTES) {
             throw new IOException("JSON frame out of bounds: " + jsonBytes.length);
@@ -204,13 +224,13 @@ public final class CarBtBridgeServer {
         if (bin.length == 0) {
             return;
         }
-        if (bin.length <= PACED_CHUNK_BYTES) {
+        if (bin.length <= sliceBytes) {
             writeChunked(out, bin, 0, bin.length);
             return;
         }
         int pos = 0;
         while (pos < bin.length) {
-            int step = Math.min(PACED_CHUNK_BYTES, bin.length - pos);
+            int step = Math.min(sliceBytes, bin.length - pos);
             writeChunked(out, bin, pos, step);
             pos += step;
             ScheduledFuture<?> guard = SOCKET_WATCHDOG.schedule(
@@ -225,7 +245,8 @@ public final class CarBtBridgeServer {
                 guard.cancel(false);
             }
             if (ack != PACED_ACK_BYTE) {
-                throw new IOException("Paced ACK aborted at " + pos + "/" + bin.length + " (got=" + ack + ")");
+                throw new IOException("Paced ACK aborted at " + pos + "/" + bin.length
+                        + " (chunk=" + sliceBytes + ", got=" + ack + ")");
             }
         }
     }
@@ -680,6 +701,14 @@ public final class CarBtBridgeServer {
             boolean wantPaced = obj.has("paced")
                     && obj.get("paced").isJsonPrimitive()
                     && obj.get("paced").getAsBoolean();
+            int pacedSliceBytes = MAX_PACED_CHUNK_BYTES;
+            if (obj.has("pacedChunkBytes") && obj.get("pacedChunkBytes").isJsonPrimitive()) {
+                try {
+                    pacedSliceBytes = resolvePacedChunkBytes(obj.get("pacedChunkBytes").getAsInt());
+                } catch (RuntimeException ignored) {
+                    pacedSliceBytes = PACED_CHUNK_BYTES;
+                }
+            }
 
             long nowSec = System.currentTimeMillis() / 1000L;
             boolean hasBin = req.binary != null && req.binary.length > 0;
@@ -710,9 +739,13 @@ public final class CarBtBridgeServer {
                         buildReplyJson(false, spec.reqId, "", "Timed out", "Car handler timed out", 0L),
                         null);
             }
-            if (wantPaced && reply.binary != null && reply.binary.length > PACED_CHUNK_BYTES) {
+            if (wantPaced && reply.binary != null && reply.binary.length > pacedSliceBytes) {
+                long txStartMs = android.os.SystemClock.elapsedRealtime();
                 writeFramePaced(s.getOutputStream(), s.getInputStream(), () -> closeQuietly(s),
-                        reply.json, reply.binary);
+                        reply.json, reply.binary, pacedSliceBytes);
+                long txElapsedMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - txStartMs);
+                BlackBox.note("BT bridge: paced " + cmdLabel + " " + (reply.binary.length / 1024) + " kB"
+                        + " in " + txElapsedMs + "ms (" + (pacedSliceBytes / 1024) + "KB)");
             } else {
                 writeFrame(s.getOutputStream(), reply.json, reply.binary);
                 waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(reply.binary));

@@ -842,22 +842,40 @@ public class SnapshotCommandsTest {
             payload[i] = (byte) ((i * 17) & 0xFF);
         }
         String json = "{\"ok\":true,\"reqId\":\"p1\"}";
-        // 20_000 / 8192 = 3 chunks -> 3 ACK bytes expected
-        byte[] acks = new byte[] {
-                CarBtBridgeServer.PACED_ACK_BYTE,
-                CarBtBridgeServer.PACED_ACK_BYTE,
-                CarBtBridgeServer.PACED_ACK_BYTE
-        };
+        // Default 4 KB slices: 20_000 / 4096 = 4 full + 1 remainder = 5 ACK bytes expected
+        byte[] acks4k = new byte[5];
+        java.util.Arrays.fill(acks4k, (byte) CarBtBridgeServer.PACED_ACK_BYTE);
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-        CarBtBridgeServer.writeFramePaced(out, new java.io.ByteArrayInputStream(acks), null, json, payload);
+        CarBtBridgeServer.writeFramePaced(out, new java.io.ByteArrayInputStream(acks4k), null, json, payload);
 
         CarBtBridgeServer.Frame parsed = CarBtBridgeServer.readFrame(
                 new java.io.ByteArrayInputStream(out.toByteArray()),
                 CarBtBridgeServer.MAX_RESP_BIN_BYTES);
         assertEquals(json, parsed.json);
         org.junit.Assert.assertArrayEquals(payload, parsed.binary);
+
+        // Negotiated 8 KB slices (legacy client compat): 20_000 / 8192 = 3 ACK bytes
+        byte[] acks8k = new byte[3];
+        java.util.Arrays.fill(acks8k, (byte) CarBtBridgeServer.PACED_ACK_BYTE);
+        java.io.ByteArrayOutputStream out8k = new java.io.ByteArrayOutputStream();
+        CarBtBridgeServer.writeFramePaced(out8k, new java.io.ByteArrayInputStream(acks8k), null, json, payload, 8192);
+        CarBtBridgeServer.Frame parsed8k = CarBtBridgeServer.readFrame(
+                new java.io.ByteArrayInputStream(out8k.toByteArray()),
+                CarBtBridgeServer.MAX_RESP_BIN_BYTES);
+        org.junit.Assert.assertArrayEquals(payload, parsed8k.binary);
+
+        assertEquals(CarBtBridgeServer.PACED_CHUNK_BYTES, CarBtBridgeServer.resolvePacedChunkBytes(0));
+        assertEquals(CarBtBridgeServer.MIN_PACED_CHUNK_BYTES, CarBtBridgeServer.resolvePacedChunkBytes(512));
+        assertEquals(CarBtBridgeServer.MAX_PACED_CHUNK_BYTES, CarBtBridgeServer.resolvePacedChunkBytes(65536));
         assertEquals("{\"event\":\"park_photo_ready\",\"tsSec\":1797804868}\n",
                 CarBtBridgeServer.formatEventLine("park_photo_ready", 1797804868L));
+
+        // USB photo 60s RAM cache gate + quick lot re-park cooldown (<= 10s)
+        byte[] cachedJpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, 9, 9 };
+        assertTrue(SnapshotCommands.isUsbPhotoCacheFresh("a|all|std", cachedJpeg, 10_000L, "a|all|std", 50_000L));
+        org.junit.Assert.assertFalse(SnapshotCommands.isUsbPhotoCacheFresh("a|all|std", cachedJpeg, 10_000L, "b|all|std", 50_000L));
+        org.junit.Assert.assertFalse(SnapshotCommands.isUsbPhotoCacheFresh("a|all|std", cachedJpeg, 10_000L, "a|all|std", 80_000L));
+        assertTrue(SnapshotCommands.PARK_PHOTO_COOLDOWN_MS <= 10_000L);
     }
 
     @Test

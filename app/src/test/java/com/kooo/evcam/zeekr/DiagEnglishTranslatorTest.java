@@ -70,6 +70,27 @@ public class DiagEnglishTranslatorTest {
     }
 
     @Test
+    public void translatesResidualHistoricalLinesToZeroCjk() {
+        String residual = String.join("\n",
+                "12-20 14:10:32.550  通道：车机睡醒了（睡了 7534 秒）：它醒来会把相机重新初始化一遍，醒来满 8 秒再开相机",
+                "12-20 14:48:16.188  「这一趟要录」还在（亮屏，SCREEN_OFF 停的）：接着录",
+                "12-20 14:48:16.688  前台服务 CameraForegroundService onCreate",
+                "12-20 14:48:16.847  通道：相机服务的通知 0.4 秒前才挂上，之前别人动没动过相机听不到，听满 3 秒再开环视",
+                "12-20 15:18:10.000  回到前台的提示：主界面是应用带到前面的，5 秒没人碰屏幕就退回后台",
+                "12-20 15:18:11.000  后视镜贴边收起：放开相机登记，画面留在会话里（不重建）",
+                "12-20 15:18:12.000  车辆信号（限量后补记，时刻不是变化的时刻）：gear D → P (+1 skipped)",
+                "12-20 15:18:13.000  盲区画面（HUD）「右」边框：黄（盲区指示灯亮，往这一侧打着转向灯），闪",
+                "12-20 15:18:14.000  新的一趟（reboot）：撤掉「这一趟要录」",
+                "12-20 15:18:15.000  自动遮阳帘：检测到车内手动调节遮阳帘（9 -> 6），本行程暂停自动开合"
+        );
+        String out = DiagEnglishTranslator.translate(residual);
+        assertFalse("Expected zero CJK chars, got:\n" + out, DiagEnglishTranslator.containsCjk(out));
+        assertTrue(out.contains("FGS CameraForegroundService onCreate"));
+        assertTrue(out.contains("Foreground return prompt:"));
+        assertTrue(out.contains("Vehicle signal (rate-limited backfill"));
+    }
+
+    @Test
     public void leavesPureAsciiUnchanged() {
         String ascii = "app 4.25.5.52-alpha+dev.8dffeb2 recording=true cameraUsable=true";
         assertEquals(ascii, DiagEnglishTranslator.translate(ascii));

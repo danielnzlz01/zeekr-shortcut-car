@@ -1303,9 +1303,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private volatile long lastDeliveredBtParkPhotoElapsedMs = 0L;
     private volatile long lastPushedParkPhotoElapsedMs = 0L;
 
+    private volatile String lastUsbPhotoCacheKey = "";
+    private volatile byte[] lastUsbPhotoCacheJpeg;
+    private volatile long lastUsbPhotoCacheElapsedMs = 0L;
+
     static final long PARK_PHOTO_SETTLE_MS = 1_500L;
     static final long PARK_PHOTO_TTL_MS = 15L * 60_000L;
-    static final long PARK_PHOTO_COOLDOWN_MS = 45_000L;
+    static final long PARK_PHOTO_COOLDOWN_MS = 8_000L;
+    static final long USB_PHOTO_CACHE_TTL_MS = 60_000L;
 
     static boolean isParkPhotoFresh(byte[] jpeg, long capturedElapsedMs, long nowElapsedMs) {
         if (jpeg == null || jpeg.length == 0 || capturedElapsedMs <= 0L) {
@@ -1313,6 +1318,22 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
         long age = nowElapsedMs - capturedElapsedMs;
         return age >= 0L && age <= PARK_PHOTO_TTL_MS;
+    }
+
+    static boolean isUsbPhotoCacheFresh(
+            String cachedKey,
+            byte[] cachedJpeg,
+            long cachedElapsedMs,
+            String requestedKey,
+            long nowElapsedMs) {
+        if (cachedKey == null || cachedKey.isEmpty() || !cachedKey.equals(requestedKey)) {
+            return false;
+        }
+        if (cachedJpeg == null || cachedJpeg.length == 0 || cachedElapsedMs <= 0L) {
+            return false;
+        }
+        long age = nowElapsedMs - cachedElapsedMs;
+        return age >= 0L && age <= USB_PHOTO_CACHE_TTL_MS;
     }
 
     /**
@@ -3438,15 +3459,33 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 return;
             }
             AppConfig cfg = new AppConfig(app);
-            byte[] jpeg = encodeSnapshot(
-                    target,
-                    spec.view,
-                    spec.quality,
-                    cfg.isFisheyeCorrection(),
-                    cfg.getFisheyeFov(),
-                    cfg.getFisheyeProjection(),
-                    cfg.isTimestampWatermarkEnabled()
-            );
+            String cacheKey = safeName + "|" + spec.view.wire + "|" + spec.quality.wire
+                    + "|" + target.lastModified() + "|" + target.length()
+                    + "|" + cfg.isFisheyeCorrection() + "|" + cfg.getFisheyeFov()
+                    + "|" + cfg.getFisheyeProjection() + "|" + cfg.isTimestampWatermarkEnabled();
+            long nowElapsed = SystemClock.elapsedRealtime();
+            byte[] jpeg;
+            boolean fromCache = false;
+            if (isUsbPhotoCacheFresh(lastUsbPhotoCacheKey, lastUsbPhotoCacheJpeg, lastUsbPhotoCacheElapsedMs,
+                    cacheKey, nowElapsed)) {
+                jpeg = lastUsbPhotoCacheJpeg;
+                fromCache = true;
+            } else {
+                jpeg = encodeSnapshot(
+                        target,
+                        spec.view,
+                        spec.quality,
+                        cfg.isFisheyeCorrection(),
+                        cfg.getFisheyeFov(),
+                        cfg.getFisheyeProjection(),
+                        cfg.isTimestampWatermarkEnabled()
+                );
+                if (jpeg != null && jpeg.length > 0) {
+                    lastUsbPhotoCacheKey = cacheKey;
+                    lastUsbPhotoCacheJpeg = jpeg;
+                    lastUsbPhotoCacheElapsedMs = SystemClock.elapsedRealtime();
+                }
+            }
             if (jpeg == null) {
                 String tags = usbPhotoReplyTags(spec.reqId, false);
                 if (sink != null) {
@@ -3463,12 +3502,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             String tags = usbPhotoReplyTags(spec.reqId, true);
             if (sink != null) {
                 sink.onReply(true, spec.reqId, tags, title, caption, 0L, jpeg);
-                BlackBox.note("USB photo browse: " + safeName + " -> BT sent " + PictureBudget.size(jpeg.length));
+                BlackBox.note("USB photo browse: " + safeName + " -> BT sent "
+                        + PictureBudget.size(jpeg.length) + (fromCache ? " (cached)" : ""));
                 return;
             }
             AlertChannel.Result res = sendUsbPhotoOverChannel(
                     AlertStore.of(app).channel(), title, caption, jpeg, tags, safeName);
-            BlackBox.note("USB photo browse: " + safeName + " -> ntfy=" + res.ok);
+            BlackBox.note("USB photo browse: " + safeName + " -> ntfy=" + res.ok
+                    + (fromCache ? " (cached)" : ""));
         });
     }
 
