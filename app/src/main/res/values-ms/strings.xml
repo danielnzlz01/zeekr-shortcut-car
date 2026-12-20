@@ -1086,6 +1086,9 @@
     <string name="diag_btn_save">Simpan</string>
     <string name="diag_btn_copy">Salin</string>
     <string name="diag_btn_send_bt">Hantar via BT</string>
+    <string name="diag_btn_dev_update">Kemas Kini Dev</string>
+    <string name="upd_dev_title">Binaan Dev Terkini</string>
+    <string name="upd_dev_none">Tiada binaan Dev diterbitkan lagi</string>
     <string name="diag_btn_refresh">Kumpul semula</string>
     <string name="diag_send_phone_note">Laporan ialah fail .json. Setelah ada di telefon, hantar kepada sesiapa yang perlu melihatnya.</string>
     <string name="diag_bt_ready">JSON diagnostik sedia (%1$s, %2$d KB, jambatan BT: %3$s). Ketik \"Get Car Diagnostics JSON (BT)\" dalam OpenZeekr pada telefon anda.</string>

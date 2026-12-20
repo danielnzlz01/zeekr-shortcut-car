@@ -111,6 +111,10 @@ public class DiagnosticsActivity extends AppCompatActivity {
         if (sendBtButton != null) {
             sendBtButton.setOnClickListener(v -> sendViaBluetooth());
         }
+        View devUpdateButton = findViewById(R.id.diagnostics_dev_update);
+        if (devUpdateButton != null) {
+            devUpdateButton.setOnClickListener(v -> com.kooo.evcam.update.UpdateFlow.startDev(this));
+        }
 
         runCollection();
     }

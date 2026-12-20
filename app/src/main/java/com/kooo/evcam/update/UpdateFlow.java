@@ -91,6 +91,56 @@ public final class UpdateFlow {
         }, "update-check").start();
     }
 
+    /** 1-tap check & install for the rolling {@code dev-latest} pre-release build. */
+    public static void startDev(Activity activity) {
+        if (activity == null || activity.isFinishing()) {
+            return;
+        }
+        AlertDialog checking = message(activity,
+                activity.getString(R.string.upd_checking), false);
+        new Thread(() -> {
+            GithubReleases.Release release = null;
+            String error = null;
+            try {
+                release = GithubReleases.fetchDevLatest();
+            } catch (Exception e) {
+                AppLog.w(TAG, "Dev update check failed", e);
+                error = failureText(activity, e,
+                        R.string.upd_check_failed, R.string.upd_cannot_check);
+            }
+            final GithubReleases.Release found = release;
+            final String failure = error;
+            post(activity, () -> {
+                dismiss(checking);
+                if (failure != null) {
+                    toast(activity, failure);
+                } else if (found == null) {
+                    toast(activity, activity.getString(R.string.upd_dev_none));
+                } else {
+                    offerDevBuild(activity, found);
+                }
+            });
+        }, "dev-update-check").start();
+    }
+
+    private static void offerDevBuild(Activity activity, GithubReleases.Release release) {
+        String current = currentVersion(activity);
+        String size = release.apkBytes > 0
+                ? activity.getString(R.string.upd_size_suffix,
+                        String.format(Locale.US, "%.1f", release.apkBytes / 1024f / 1024f))
+                : "";
+        String msg = release.notes.isEmpty()
+                ? activity.getString(R.string.upd_found_msg, release.tagName, size, current)
+                : activity.getString(R.string.upd_found_msg_notes,
+                        release.tagName, size, current, release.notes);
+        com.kooo.evcam.ui.CamDialogs.show(new MaterialAlertDialogBuilder(activity, R.style.Theme_Cam_MaterialAlertDialog)
+                .setTitle(R.string.upd_dev_title)
+                .setMessage(msg)
+                .setPositiveButton(R.string.upd_download, (d, w) -> UpdateInstallGuide.show(
+                        activity, () -> download(activity, release)))
+                .setNegativeButton(R.string.upd_later, null));
+    }
+
     private static void compareAndOffer(Activity activity, GithubReleases.Release release) {
         String current = currentVersion(activity);
         if (!VersionName.isNewer(release.tagName, current)) {

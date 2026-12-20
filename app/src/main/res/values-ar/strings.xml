@@ -1120,6 +1120,9 @@
     <string name="diag_btn_save">حفظ</string>
     <string name="diag_btn_copy">نسخ</string>
     <string name="diag_btn_send_bt">إرسال عبر BT</string>
+    <string name="diag_btn_dev_update">تحديث Dev</string>
+    <string name="upd_dev_title">إصدار Dev التجريبي</string>
+    <string name="upd_dev_none">لا يوجد إصدار Dev منشور بعد</string>
     <string name="diag_btn_refresh">إعادة الجمع</string>
     <string name="diag_send_phone_note">تقرير التشخيص ملف ‎.json. بعد حفظه على الهاتف، يمكن إرساله مباشرة إلى من يحتاج إليه.</string>
     <string name="diag_bt_ready">ملف JSON للتشخيص جاهز (%1$s، %2$d KB، جسر BT: %3$s). اضغط \"Get Car Diagnostics JSON (BT)\" في OpenZeekr على هاتفك.</string>

@@ -1,0 +1,93 @@
+name: Build Rolling Dev APK
+
+on:
+  push:
+    branches: ['dev']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zeekr-shortcut-dev-build
+  cancel-in-progress: true
+
+jobs:
+  build-dev-apk:
+    name: Build & Publish Rolling Dev APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Stamp dev versionName (keeps versionCode for in-place upgrade/downgrade)
+        id: meta
+        run: |
+          set -euo pipefail
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          SUBJECT=$(git log -1 --pretty=%s)
+          BUILT_AT=$(date -u +"%Y-%m-%d %H:%M UTC")
+          BASE_VER=$(grep -E '^[[:space:]]*versionName[[:space:]]*=' app/build.gradle.kts | head -1 | cut -d'"' -f2)
+          DEV_VER="${BASE_VER}+dev.${SHORT_SHA}"
+          python3 - "$DEV_VER" <<'PY'
+          import re, sys
+          p = "app/build.gradle.kts"
+          s = open(p, encoding="utf-8").read()
+          s = re.sub(r'(versionName\s*=\s*)"[^"]+"', rf'\g<1>"{sys.argv[1]}"', s, count=1)
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "dev_ver=${DEV_VER}" >> "$GITHUB_OUTPUT"
+          echo "built_at=${BUILT_AT}" >> "$GITHUB_OUTPUT"
+          cat > DEV_NOTES.md <<EOF
+          Rolling Dev Build \`${DEV_VER}\`
+          Commit: \`${SHORT_SHA}\` — ${SUBJECT}
+          Built: ${BUILT_AT}
+
+          Recent commits:
+          $(git log -5 --pretty='- %h %s')
+          EOF
+
+      - name: Build signed release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --parallel --build-cache --stacktrace -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8"
+
+      - name: Stage APK
+        run: |
+          set -euo pipefail
+          SRC=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          cp "$SRC" ZeekrShortcut-dev.apk
+          ls -lh ZeekrShortcut-dev.apk
+
+      - name: Move dev-latest tag & publish rolling pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev-latest
+          target_commitish: ${{ github.sha }}
+          name: "Dev Build (${{ steps.meta.outputs.dev_ver }})"
+          body_path: DEV_NOTES.md
+          files: ZeekrShortcut-dev.apk
+          prerelease: true
+          make_latest: false
+          draft: false
