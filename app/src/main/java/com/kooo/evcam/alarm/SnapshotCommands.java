@@ -205,6 +205,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         HUD_CFG("hud_cfg"),
         HVAC_PROBE("hvac_probe"),
         DIAG_JSON("diag_json"),
+        DIAG_STATE("diag_state"),
         PARK_PHOTO("park_photo");
 
         public final String wire;
@@ -241,6 +242,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "hud_cfg": return HUD_CFG;
                 case "hvac_probe": return HVAC_PROBE;
                 case "diag_json": return DIAG_JSON;
+                case "diag_state": return DIAG_STATE;
                 case "park_photo": return PARK_PHOTO;
                 default: return null;
             }
@@ -807,6 +809,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     public static String diagJsonTags(String reqId, boolean ok) {
         return "car,diag_json,ack,req_" + reqId + (ok ? ",ok" : ",error");
+    }
+
+    public static String diagStateTags(String reqId, boolean ok) {
+        return "car,diag_state,ack,req_" + reqId + (ok ? ",ok" : ",error");
     }
 
     public static String secureAckTags(String reqId, boolean ok) {
@@ -1746,6 +1752,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     /** Commands permitted over an authenticated local Bluetooth RFCOMM link even when freshly parked. */
     static boolean isAllowedOnParkedBtBridge(CommandKind kind) {
         return kind == CommandKind.DIAG_JSON
+                || kind == CommandKind.DIAG_STATE
                 || kind == CommandKind.PARK_PHOTO
                 || kind == CommandKind.USB_LIST
                 || kind == CommandKind.USB_PHOTO
@@ -2127,6 +2134,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 return;
             }
             sendDiagJsonReply(spec.reqId, sink);
+            return;
+        }
+        if (spec.kind == CommandKind.DIAG_STATE) {
+            if (!rateLimiter.rememberIfNew(spec.reqId)) {
+                if (sink != null) {
+                    sink.onReply(false, spec.reqId, diagStateTags(spec.reqId, false),
+                            "Duplicate request", "Command already processed", 0L, null);
+                }
+                return;
+            }
+            sendDiagStateReply(spec.reqId, sink);
             return;
         }
         if (spec.kind == CommandKind.HVAC_PROBE) {
@@ -2689,6 +2707,96 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText("Live car status", json, statusReplyTags(reqId), NtfyRequest.PRIORITY_LOW);
         });
+    }
+
+    private void sendDiagStateReply(String reqId, ReplySink sink) {
+        worker.execute(() -> {
+            String json = buildDiagStateJson(app);
+            if (sink != null) {
+                sink.onReply(true, reqId, diagStateTags(reqId, true), "Car diag state", json, 0L, null);
+                return;
+            }
+            AlertChannel channel = AlertStore.of(app).channel();
+            channel.sendText("Car diag state", json, diagStateTags(reqId, true), NtfyRequest.PRIORITY_MIN);
+        });
+    }
+
+    /**
+     * Compact (~2 KB) PII-free internal state probe for fast debugging over BT or ntfy:
+     * camera/dark-recording state, Super Mirror position/dock, ScreenState, Sentry mode, and recent BlackBox tail.
+     */
+    static String buildDiagStateJson(Context ctx) {
+        JsonObject root = new JsonObject();
+        root.addProperty("ts", System.currentTimeMillis() / 1000L);
+        root.addProperty("uptime_ms", SystemClock.elapsedRealtime());
+        try {
+            android.content.pm.PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            root.addProperty("app_version", pi != null && pi.versionName != null ? pi.versionName : "?");
+        } catch (Throwable ignored) {
+        }
+
+        JsonObject screen = new JsonObject();
+        try {
+            screen.addProperty("dark", com.kooo.evcam.screen.ScreenState.dark());
+            screen.addProperty("android_off", com.kooo.evcam.screen.ScreenState.androidOff());
+            screen.addProperty("known", com.kooo.evcam.screen.ScreenState.known());
+            screen.addProperty("parked", com.kooo.evcam.screen.Parked.is());
+            screen.addProperty("head_unit_slept", com.kooo.evcam.screen.Parked.headUnitSlept());
+            screen.addProperty("overlays_owed", com.kooo.evcam.screen.Parked.overlaysOwed());
+        } catch (Throwable ignored) {
+        }
+        root.add("screen", screen);
+
+        JsonObject camera = new JsonObject();
+        try {
+            CameraKeeper keeper = CameraKeeper.get(ctx);
+            camera.addProperty("recording", keeper.isRecording());
+            camera.addProperty("dark_state", keeper.describeDarkRecordingState());
+        } catch (Throwable t) {
+            camera.addProperty("error", String.valueOf(t.getMessage()));
+        }
+        root.add("camera", camera);
+
+        JsonObject mirror = new JsonObject();
+        try {
+            AppConfig cfg = new AppConfig(ctx);
+            mirror.addProperty("enabled", cfg.isRearViewEnabled());
+            mirror.addProperty("running", com.kooo.evcam.zeekr.RearViewMirrorService.isRunning());
+            mirror.addProperty("has_saved_pos", cfg.hasRearViewPosition());
+            mirror.addProperty("saved_x", cfg.getRearViewX());
+            mirror.addProperty("saved_y", cfg.getRearViewY());
+            mirror.addProperty("describe", com.kooo.evcam.zeekr.RearViewMirrorService.describeForStall());
+        } catch (Throwable t) {
+            mirror.addProperty("error", String.valueOf(t.getMessage()));
+        }
+        root.add("mirror", mirror);
+
+        JsonObject sentry = new JsonObject();
+        try {
+            Readings r = Telemetry.get().readings();
+            Integer raw = r != null ? r.code(Signal.SENTRY_MODE) : null;
+            if (raw != null) {
+                sentry.addProperty("mode_raw", raw);
+            }
+            sentry.addProperty("mode_token", com.kooo.evcam.telemetry.Sentry.token(raw));
+            sentry.addProperty("alerts_ready", AlertStore.of(ctx).ready());
+        } catch (Throwable ignored) {
+        }
+        root.add("sentry", sentry);
+
+        try {
+            root.addProperty("bt_bridge", CarBtBridgeServer.status());
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            String bb = BlackBox.export(ctx, 1600);
+            if (bb != null && !bb.isEmpty()) {
+                root.addProperty("blackbox_tail", bb);
+            }
+        } catch (Throwable ignored) {
+        }
+        return root.toString();
     }
 
     private void sendHvacProbeReply(String reqId, ReplySink sink) {

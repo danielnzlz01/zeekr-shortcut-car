@@ -802,6 +802,18 @@ public class SnapshotCommandsTest {
         pipeIn.close();
     }
 
+    @Test
+    public void diagStateCommandParsesAndAllowedOnParkedBtBridge() {
+        long now = 1_733_000_100L;
+        String json = "{\"cmd\":\"diag_state\",\"reqId\":\"ds_42\",\"ts\":1733000095}";
+        SnapshotCommands.CommandSpec spec = SnapshotCommands.CommandSpec.parseDirectJson(json, now, false);
+        assertNotNull(spec);
+        assertEquals(SnapshotCommands.CommandKind.DIAG_STATE, spec.kind);
+        assertEquals("ds_42", spec.reqId);
+        assertTrue(SnapshotCommands.isAllowedOnParkedBtBridge(SnapshotCommands.CommandKind.DIAG_STATE));
+        assertEquals("car,diag_state,ack,req_ds_42,ok", SnapshotCommands.diagStateTags("ds_42", true));
+    }
+
     private static byte[] buildMinimalValidWav(int samples) {
         int dataBytes = samples * 2;
         java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
