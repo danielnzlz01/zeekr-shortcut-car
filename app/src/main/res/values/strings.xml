@@ -1102,6 +1102,9 @@
     <string name="diag_btn_save">保存</string>
     <string name="diag_btn_copy">复制</string>
     <string name="diag_btn_send_bt">蓝牙传手机</string>
+    <string name="diag_btn_dev_update">Dev 更新</string>
+    <string name="upd_dev_title">发现 Dev 测试版</string>
+    <string name="upd_dev_none">暂无可用的 Dev 测试版</string>
     <string name="diag_btn_refresh">重新采集</string>
     <string name="diag_send_phone_note">诊断报告为 .json 文件。保存到手机后，可直接发送给需要的人。</string>
     <string name="diag_bt_ready">诊断 JSON 已就绪（%1$s，%2$d KB，蓝牙桥：%3$s）。请在手机 OpenZeekr 中点击「Get Car Diagnostics JSON (BT)」接收。</string>

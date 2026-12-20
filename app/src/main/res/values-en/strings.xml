@@ -1106,6 +1106,9 @@
     <string name="diag_btn_save">Save</string>
     <string name="diag_btn_copy">Copy</string>
     <string name="diag_btn_send_bt">Send via BT</string>
+    <string name="diag_btn_dev_update">Dev Update</string>
+    <string name="upd_dev_title">Rolling Dev Build</string>
+    <string name="upd_dev_none">No dev build published yet</string>
     <string name="diag_btn_refresh">Collect again</string>
     <string name="diag_send_phone_note">The report is a .json file. Once it is on your phone, send it to whoever needs to see it.</string>
     <string name="diag_bt_ready">Diagnostics JSON ready (%1$s, %2$d KB, BT bridge: %3$s). Tap \"Get Car Diagnostics JSON (BT)\" in OpenZeekr on your phone.</string>

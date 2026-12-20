@@ -110,9 +110,18 @@
             style="@style/Widget.Cam.RailSmall"
             android:layout_width="0dp"
             android:layout_height="52dp"
-            android:layout_marginEnd="0dp"
+            android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:text="@string/diag_btn_refresh" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/diagnostics_dev_update"
+            style="@style/Widget.Cam.RailSmall"
+            android:layout_width="0dp"
+            android:layout_height="52dp"
+            android:layout_marginEnd="0dp"
+            android:layout_weight="1"
+            android:text="@string/diag_btn_dev_update" />
     </LinearLayout>
 
     <!-- 报告正文：等宽字体，横竖都能滚，垫在一块卡片上 -->

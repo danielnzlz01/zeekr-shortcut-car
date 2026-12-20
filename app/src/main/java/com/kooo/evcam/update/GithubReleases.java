@@ -200,6 +200,42 @@ public final class GithubReleases {
         return best.withNotes(ReleaseNotes.combine(entries));
     }
 
+    private static final String DEV_LATEST_URL =
+            "https://api.github.com/repos/" + OWNER + "/" + REPO + "/releases/tags/dev-latest";
+
+    /**
+     * Fetches the rolling {@code dev-latest} pre-release build (used by the 1-tap Dev Update button
+     * in Diagnostics). Returns {@code null} if no dev build has been published yet.
+     */
+    public static Release fetchDevLatest() throws IOException {
+        String body;
+        try {
+            body = getText(DEV_LATEST_URL);
+        } catch (Failure f) {
+            if (f.getMessage() != null && f.getMessage().contains("HTTP 404")) {
+                return null;
+            }
+            throw f;
+        }
+        try {
+            JSONObject release = new JSONObject(body);
+            if (release.optBoolean("draft", false)) {
+                return null;
+            }
+            Release candidate = toRelease(release);
+            if (candidate == null) {
+                return null;
+            }
+            String title = release.optString("name", candidate.tagName);
+            String notes = candidate.body == null ? "" : candidate.body.trim();
+            String combined = title.isEmpty() ? notes : (notes.isEmpty() ? title : title + "\n\n" + notes);
+            return candidate.withNotes(combined);
+        } catch (org.json.JSONException e) {
+            throw new Failure("Unreadable GitHub dev release: " + e.getMessage(),
+                    R.string.upd_err_bad_response).because(e);
+        }
+    }
+
     /** 挑出这个版本里的 APK 附件；没有就返回 null。 */
     private static Release toRelease(JSONObject release) {
         JSONArray assets = release.optJSONArray("assets");
