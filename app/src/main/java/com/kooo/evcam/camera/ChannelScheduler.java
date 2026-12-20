@@ -287,6 +287,14 @@ public final class ChannelScheduler {
         /** 前台服务是在主界面在前时起的、或那时刷新过（安卓 12 起后台才起的前台服务用不了相机）。 */
         boolean serviceStartedWhileVisible();
 
+        /**
+         * True in containers (e.g. AppLab/VLite) where background {@code openCamera} throws
+         * {@code CAMERA_DISABLED (1)} while dark even with a foreground service.
+         */
+        default boolean darkBackgroundReopenRestricted() {
+            return false;
+        }
+
         /** 相机服务的可用性回调收到过没有。 */
         boolean heardAnything();
 
@@ -1814,6 +1822,19 @@ public final class ChannelScheduler {
     public static ChannelRules.SurroundInDark surroundVerdict() {
         ChannelScheduler s = app;
         return s == null ? ChannelRules.SurroundInDark.RELEASED : s.verdict();
+    }
+
+    /**
+     * True when the scheduler latched a background {@code CAMERA_DISABLED} failure and is waiting
+     * for {@code MainActivity} to return to foreground before reopening cameras. Thread-safe.
+     */
+    public static boolean isWaitingForMain() {
+        ChannelScheduler s = app;
+        if (s == null) {
+            return false;
+        }
+        Snapshot snap = s.snapshot;
+        return snap != null && snap.unusableSince != 0;
     }
 
     /** 那个决定为什么变成这样（{@link #verdictCause}）；null = 不是环视留不留变出来的。主线程。 */
@@ -3403,6 +3424,7 @@ public final class ChannelScheduler {
             w.mainForeground = main;
             serviceStartedVisible = facts.serviceStartedWhileVisible();
             w.cameraUsable = main || serviceStartedVisible;
+            w.darkBackgroundReopenRestricted = facts.darkBackgroundReopenRestricted();
             w.heardAnything = facts.heardAnything();
             w.lastOthersChangeAt = ourClock(facts.lastOthersChangeAt(), offset);
             w.headUnitWokeAt = headUnitWokeAt;

@@ -525,6 +525,12 @@ public final class ChannelRules {
         boolean cameraUsable;
         /** 主界面在前（{@link ChannelRules#applyVerdict}：开相机报「用不了」时主界面一直在前，就没什么可等）。 */
         boolean mainForeground;
+        /**
+         * Running inside a container (e.g. AppLab/VLite) where closing and reopening Surround while
+         * screen-off and background triggers CAMERA_DISABLED (1). When true, {@link #surroundFirst}
+         * keeps Surround open during dark background cabin release instead of closing and failing reopen.
+         */
+        boolean darkBackgroundReopenRestricted;
         /** 相机服务的可用性回调收到过没有（哪一路都算）：从没收到过，判不出被拿走（{@link CameraTaken#judge} 第 3 条）。 */
         boolean heardAnything;
         /** 上一次<b>别人引起的</b>变化（CameraAvailabilityWatch.lastOthersChangeAt）；0 = 没有过。 */
@@ -3127,6 +3133,9 @@ public final class ChannelRules {
     }
 
     private static boolean surroundFirst(World w, Lane surround) {
+        if (w.darkBackgroundReopenRestricted && !w.mainForeground && !w.screenOn) {
+            return false;
+        }
         return surround != null && (surround.device == Device.OPEN || surround.device == Device.OPENING)
                 && shouldOpen(w, surround) && usable(w) && w.screenKnown && surround.mark == null
                 && !rescuing(surround) && !camHeld(surround);
