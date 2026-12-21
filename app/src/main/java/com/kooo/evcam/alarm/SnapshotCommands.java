@@ -1311,6 +1311,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     static final long PARK_PHOTO_TTL_MS = 15L * 60_000L;
     static final long PARK_PHOTO_COOLDOWN_MS = 8_000L;
     static final long USB_PHOTO_CACHE_TTL_MS = 60_000L;
+    static final int PARK_PHOTO_BT_MAX_BYTES = 720 * 1024;
+    static final int PARK_PHOTO_BT_JPEG_QUALITY = 85;
 
     static boolean isParkPhotoFresh(byte[] jpeg, long capturedElapsedMs, long nowElapsedMs) {
         if (jpeg == null || jpeg.length == 0 || capturedElapsedMs <= 0L) {
@@ -1647,13 +1649,18 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private static final long STAGED_DIAG_MANUAL_TTL_MS = 30_000L;
 
     static boolean shouldReuseStagedDiag(boolean hasStaged, long ageMs, int offset, boolean manualStaged) {
+        return shouldReuseStagedDiag(hasStaged, ageMs, offset, manualStaged, false);
+    }
+
+    static boolean shouldReuseStagedDiag(
+            boolean hasStaged, long ageMs, int offset, boolean manualStaged, boolean reuseRequested) {
         if (!hasStaged || ageMs < 0L || ageMs > STAGED_DIAG_TTL_MS) {
             return false;
         }
         if (offset > 0) {
             return true;
         }
-        return manualStaged && ageMs <= STAGED_DIAG_MANUAL_TTL_MS;
+        return (manualStaged || reuseRequested) && ageMs <= STAGED_DIAG_MANUAL_TTL_MS;
     }
 
     /**
@@ -2935,6 +2942,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 && spec.rawPayload.has("gzip")
                 && spec.rawPayload.get("gzip").isJsonPrimitive()
                 && spec.rawPayload.get("gzip").getAsBoolean();
+        final boolean reuseRequested = spec.rawPayload != null
+                && spec.rawPayload.has("reuseStaged")
+                && spec.rawPayload.get("reuseStaged").isJsonPrimitive()
+                && spec.rawPayload.get("reuseStaged").getAsBoolean();
         int reqOffset = -1;
         int reqChunkBytes = 0;
         if (spec.rawPayload != null) {
@@ -2959,7 +2970,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 long nowElapsed = SystemClock.elapsedRealtime();
                 byte[] staged = stagedDiagBytes;
                 long ageMs = stagedDiagAtElapsedMs > 0L ? (nowElapsed - stagedDiagAtElapsedMs) : -1L;
-                if (shouldReuseStagedDiag(staged != null && staged.length > 0, ageMs, offset, stagedDiagManual)) {
+                if (shouldReuseStagedDiag(
+                        staged != null && staged.length > 0, ageMs, offset, stagedDiagManual, reuseRequested)) {
                     rawBytes = staged;
                     cachedGz = stagedDiagGzipBytes;
                     fileName = stagedDiagFileName;
@@ -4020,10 +4032,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             worker.execute(() -> {
                 try {
                     AppConfig cfg = new AppConfig(app);
-                    byte[] jpeg = encodeSnapshot(
+                    byte[] jpeg = encodeSnapshotWithBudget(
                             file,
                             ViewMode.ALL,
-                            QualityTier.HIGH,
+                            PARK_PHOTO_BT_MAX_BYTES,
+                            QualityTier.HIGH.gridMaxSidePx,
+                            PARK_PHOTO_BT_JPEG_QUALITY,
                             cfg.isFisheyeCorrection(),
                             cfg.getFisheyeFov(),
                             cfg.getFisheyeProjection(),

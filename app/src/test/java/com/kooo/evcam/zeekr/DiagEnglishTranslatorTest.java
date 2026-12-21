@@ -81,13 +81,19 @@ public class DiagEnglishTranslatorTest {
                 "12-20 15:18:12.000  车辆信号（限量后补记，时刻不是变化的时刻）：gear D → P (+1 skipped)",
                 "12-20 15:18:13.000  盲区画面（HUD）「右」边框：黄（盲区指示灯亮，往这一侧打着转向灯），闪",
                 "12-20 15:18:14.000  新的一趟（reboot）：撤掉「这一趟要录」",
-                "12-20 15:18:15.000  自动遮阳帘：检测到车内手动调节遮阳帘（9 -> 6），本行程暂停自动开合"
+                "12-20 15:18:15.000  自动遮阳帘：检测到车内手动调节遮阳帘（9 -> 6），本行程暂停自动开合",
+                "12-20 15:18:16.000  通道：熄屏，环视放开（哨兵关）, screenOff +30000ms",
+                "12-20 15:18:17.000  关相机小结：环视 这一次开 30 分 6 秒：重配 0 次（加输出 0、摘死 0、救援 0），没为摘输出重建过",
+                "12-20 15:18:18.000  后视镜放回来：画面还在会话里，直接接着显示",
+                "12-20 15:18:19.000  通道：开 环视 时的情形：哨兵 0（关）；点火 5.8 秒前变过、主驾门 4.1 秒前变过、屏幕电源事件 9.4 秒前变过；主界面在后台"
         );
         String out = DiagEnglishTranslator.translate(residual);
         assertFalse("Expected zero CJK chars, got:\n" + out, DiagEnglishTranslator.containsCjk(out));
+        assertFalse("Expected no duplicate 'ago ago', got:\n" + out, out.contains("ago ago"));
         assertTrue(out.contains("FGS CameraForegroundService onCreate"));
         assertTrue(out.contains("Foreground return prompt:"));
         assertTrue(out.contains("Vehicle signal (rate-limited backfill"));
+        assertTrue(out.contains("Camera close summary:"));
     }
 
     @Test

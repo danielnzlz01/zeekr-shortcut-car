@@ -902,12 +902,19 @@ public class SnapshotCommandsTest {
     public void shouldReuseStagedDiagForcesFreshOnOffsetZeroUnlessManuallyStaged() {
         // Phone Dev Bridge upload (offset=0, not manual) -> always collect fresh!
         org.junit.Assert.assertFalse(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, 0, false));
+        // Immediate BT retry (reuseRequested=true, age <= 30s) -> reuse staged gzip!
+        assertTrue(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, -1, false, true));
+        // Stale retry (> 30s) -> collect fresh!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReuseStagedDiag(true, 45_000L, -1, false, true));
         // Mid-transfer continuation chunk (offset > 0) -> reuse!
         assertTrue(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, 8192, false));
         // Manual "Send via BT" staged < 30s ago -> reuse!
         assertTrue(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, 0, true));
         // Manual staged > 30s ago -> collect fresh!
         org.junit.Assert.assertFalse(SnapshotCommands.shouldReuseStagedDiag(true, 45_000L, 0, true));
+        // Park spot photo BT budget keeps full HD side with faster q=85 / 720 KB target
+        assertEquals(85, SnapshotCommands.PARK_PHOTO_BT_JPEG_QUALITY);
+        assertEquals(720 * 1024, SnapshotCommands.PARK_PHOTO_BT_MAX_BYTES);
     }
 
     private static byte[] buildMinimalValidWav(int samples) {
