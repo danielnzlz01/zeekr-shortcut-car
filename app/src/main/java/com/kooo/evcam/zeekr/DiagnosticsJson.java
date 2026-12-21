@@ -67,13 +67,15 @@ public final class DiagnosticsJson {
             root.put("schema_version", SCHEMA_VERSION);
             root.put("generated_at", System.currentTimeMillis());
             root.put("meta", meta(context));
-            root.put("settings", settings(context));
-            root.put("text_report", textReport != null ? textReport : "");
+            JSONObject settingsObj = settings(context);
+            DiagEnglishTranslator.translateJsonStringsInPlace(settingsObj);
+            root.put("settings", settingsObj);
+            root.put("text_report", DiagEnglishTranslator.translate(textReport != null ? textReport : ""));
         } catch (Throwable t) {
             AppLog.e(TAG, "组装 JSON 失败", t);
             try {
                 root.put("error", String.valueOf(t));
-                root.put("text_report", textReport != null ? textReport : "");
+                root.put("text_report", DiagEnglishTranslator.translate(textReport != null ? textReport : ""));
             } catch (Throwable ignored) {
                 return "{\"error\":\"failed to build report\"}";
             }

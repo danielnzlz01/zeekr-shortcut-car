@@ -2463,7 +2463,13 @@ public class MultiCameraManager {
      * 哪个线程都能读。
      */
     public static boolean cameraUsableNow() {
-        return StallWatch.isForeground() || com.kooo.evcam.CameraForegroundService.startedWhileVisible();
+        if (StallWatch.isForeground()) {
+            return true;
+        }
+        if (ChannelScheduler.isWaitingForMain()) {
+            return false;
+        }
+        return com.kooo.evcam.CameraForegroundService.startedWhileVisible();
     }
 
     /**

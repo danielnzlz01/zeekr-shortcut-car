@@ -11,6 +11,13 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.53-alpha] - 2026-12-20
+
+- Paced 4 KB Bluetooth RFCOMM Bridge & Dedicated Push Event Channel (`CarBtBridgeServer` / `SnapshotCommands`): added in-socket paced 4 KB + 1-byte ACK streaming (`writeFramePaced`, 4 s ACK watchdog, backwards-compatible `pacedChunkBytes` negotiation, and elapsed-ms BlackBox logging) plus a dedicated Classic BT push event channel (`EVENT_STREAM_UUID`) so large BT transfers (`usb_photo` in ~3 s, `park_photo` in ~6.9 s, gzipped `diag_json` in ~1 s) never stall SA8295/AppLab RFCOMM buffers; added a 60 s encoded RAM cache for USB photo browse retries and `reuseStaged` fast-retry support for `diag_json`.
+- Fast HD 4-Camera Park Spot Photos & Outside-Trusted-Area `ntfy` Fallback (`SnapshotCommands` / `CarConfigStore`): auto-captures full-resolution 2570 px (q=85 / 720 KB cap) 4-camera surround park spot photos on `D/R → P` (with 8 s cooldown for quick parking-lot repositioning) and notifies OpenZeekr over both AA HUD and BT event stream; falls back to pushing a compact `STANDARD` `ntfy` photo (`car,park_photo,ok,park_snap`) only when not delivered via BT and parked outside Trusted Areas.
+- Dark Sentry Recording Fix in AppLab/VLite (`CameraKeeper` / `ChannelRules`): exposed `waitingForMain` in `cameraUsableNow` and skipped dark background surround-first opens that triggered `CAMERA_DISABLED` in virtualized containers, keeping Sentry dark recording and parked on-demand snapshots reliable.
+- Complete English Diagnostics Export (`DiagEnglishTranslator` / `DiagnosticsJson`): added fork-isolated export-time translation covering full diagnostics `text_report`, `settings`, and `car_diag_state.blackbox_tail` without touching upstream camera/service files.
+
 ## [4.25.5.43-alpha] - 2026-12-15
 
 - Native Auto Seat Heating & Seat-Active Guards (`ReadyToDrive` / `CarMoves`): switched Ready-to-Drive Auto Seat Heating (`autoSeatHeatLevel = 0`) from fixed Level 2/3 to Zeekr 7X native `SEAT_HEATING_LEVEL_AUTO` (`0x1005020F` = `HVAC_FUNC_SEAT_HEATING + 0x0F`, matching `SEAT_VENTILATION_LEVEL_AUTO`); guarded both Auto Seat Vent and Auto Seat Heat in `smartComfortSeats` so already-active manual seat levels are never overwritten; updated `climateHandoff` so active driver seat heating (Smart Heat) transitions to native Auto seat heating instead of turning on seat ventilation.

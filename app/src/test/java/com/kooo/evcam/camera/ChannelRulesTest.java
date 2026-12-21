@@ -768,6 +768,29 @@ public class ChannelRulesTest {
         assertTrue("座舱照旧熄屏放开", ChannelRules.releasedByDark(w, rear) && rear.device == Device.CLOSED);
     }
 
+    @Test
+    public void darkBackgroundReopenRestricted_closesCabinsDirectlyWithoutSurroundFirst() {
+        claim(Holder.RECORDING);
+        planAll();
+        streaming(surround, recS);
+        streaming(rear, recR);
+        streaming(front, recF);
+        assertEquals(Move.IDLE, round().move);
+
+        w.sentry = 2;
+        w.screenOn = false;
+        w.mainForeground = false;
+        w.darkBackgroundReopenRestricted = true;
+
+        Decision d = round();
+        assertEquals(ChannelRules.SurroundInDark.KEPT, w.surroundInDark);
+        assertEquals(Move.CLOSE, d.move);
+        assertEquals("Skip surround-first in restricted container so Surround stays open",
+                Arrays.asList(REAR, FRONT), d.keys);
+        assertEquals(Why.DARK_RELEASE, d.why);
+        assertEquals(Device.OPEN, surround.device);
+    }
+
     /**
      * 同一个形状，哨兵模式关着（项目所有者 2026-10-27）：环视没留着，和座舱同一轮放开 —— 环视先单独关（原因「熄屏」，不是
      * 「关座舱前先关环视」），关完座舱一起关（熄屏：座舱放开），什么都不开回来。不会先关环视、开回来给录像、紧接着又关。

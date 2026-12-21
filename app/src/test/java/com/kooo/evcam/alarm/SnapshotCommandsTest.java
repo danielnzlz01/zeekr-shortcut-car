@@ -773,10 +773,31 @@ public class SnapshotCommandsTest {
         assertEquals(json, decoded.json);
         org.junit.Assert.assertArrayEquals(large, decoded.binary);
 
-        // Drain timeouts: 15s for binary replies, 2s for text-only replies
-        assertEquals(15_000L, CarBtBridgeServer.drainTimeoutMsFor(large));
+        // Drain timeouts: 30s for binary replies, 2s for text-only replies
+        assertEquals(30_000L, CarBtBridgeServer.drainTimeoutMsFor(large));
         assertEquals(2_000L, CarBtBridgeServer.drainTimeoutMsFor(new byte[0]));
         assertEquals(2_000L, CarBtBridgeServer.drainTimeoutMsFor(null));
+
+        // Gzip compression shrinks repetitive JSON payloads dramatically for fast BT transfer
+        StringBuilder bigJson = new StringBuilder("{\"schema_version\":3,\"text_report\":\"");
+        for (int i = 0; i < 4000; i++) {
+            bigJson.append("2026-12-20 14:50:11 D/SingleCamera: Camera 2 FPS: 29.6\\n");
+        }
+        bigJson.append("\"}");
+        byte[] rawJson = bigJson.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] gz = CarBtBridgeServer.gzipBytes(rawJson);
+        assertTrue(gz.length > 2 && gz.length < rawJson.length / 5);
+        assertEquals((byte) 0x1F, gz[0]);
+        assertEquals((byte) 0x8B, gz[1]);
+        java.io.ByteArrayOutputStream gunzipped = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.GZIPInputStream gis = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(gz))) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = gis.read(buf)) > 0) {
+                gunzipped.write(buf, 0, n);
+            }
+        }
+        org.junit.Assert.assertArrayEquals(rawJson, gunzipped.toByteArray());
 
         // Immediate EOF returns without waiting for timeout
         java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -812,6 +833,88 @@ public class SnapshotCommandsTest {
         assertEquals("ds_42", spec.reqId);
         assertTrue(SnapshotCommands.isAllowedOnParkedBtBridge(SnapshotCommands.CommandKind.DIAG_STATE));
         assertEquals("car,diag_state,ack,req_ds_42,ok", SnapshotCommands.diagStateTags("ds_42", true));
+    }
+
+    @Test
+    public void writeFramePacedStreamsMultiChunkAndVerifiesAcks() throws Exception {
+        byte[] payload = new byte[20_000];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) ((i * 17) & 0xFF);
+        }
+        String json = "{\"ok\":true,\"reqId\":\"p1\"}";
+        // Default 4 KB slices: 20_000 / 4096 = 4 full + 1 remainder = 5 ACK bytes expected
+        byte[] acks4k = new byte[5];
+        java.util.Arrays.fill(acks4k, (byte) CarBtBridgeServer.PACED_ACK_BYTE);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        CarBtBridgeServer.writeFramePaced(out, new java.io.ByteArrayInputStream(acks4k), null, json, payload);
+
+        CarBtBridgeServer.Frame parsed = CarBtBridgeServer.readFrame(
+                new java.io.ByteArrayInputStream(out.toByteArray()),
+                CarBtBridgeServer.MAX_RESP_BIN_BYTES);
+        assertEquals(json, parsed.json);
+        org.junit.Assert.assertArrayEquals(payload, parsed.binary);
+
+        // Negotiated 8 KB slices (legacy client compat): 20_000 / 8192 = 3 ACK bytes
+        byte[] acks8k = new byte[3];
+        java.util.Arrays.fill(acks8k, (byte) CarBtBridgeServer.PACED_ACK_BYTE);
+        java.io.ByteArrayOutputStream out8k = new java.io.ByteArrayOutputStream();
+        CarBtBridgeServer.writeFramePaced(out8k, new java.io.ByteArrayInputStream(acks8k), null, json, payload, 8192);
+        CarBtBridgeServer.Frame parsed8k = CarBtBridgeServer.readFrame(
+                new java.io.ByteArrayInputStream(out8k.toByteArray()),
+                CarBtBridgeServer.MAX_RESP_BIN_BYTES);
+        org.junit.Assert.assertArrayEquals(payload, parsed8k.binary);
+
+        assertEquals(CarBtBridgeServer.PACED_CHUNK_BYTES, CarBtBridgeServer.resolvePacedChunkBytes(0));
+        assertEquals(CarBtBridgeServer.MIN_PACED_CHUNK_BYTES, CarBtBridgeServer.resolvePacedChunkBytes(512));
+        assertEquals(CarBtBridgeServer.MAX_PACED_CHUNK_BYTES, CarBtBridgeServer.resolvePacedChunkBytes(65536));
+        assertEquals("{\"event\":\"park_photo_ready\",\"tsSec\":1797804868}\n",
+                CarBtBridgeServer.formatEventLine("park_photo_ready", 1797804868L));
+
+        // USB photo 60s RAM cache gate + quick lot re-park cooldown (<= 10s)
+        byte[] cachedJpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, 9, 9 };
+        assertTrue(SnapshotCommands.isUsbPhotoCacheFresh("a|all|std", cachedJpeg, 10_000L, "a|all|std", 50_000L));
+        org.junit.Assert.assertFalse(SnapshotCommands.isUsbPhotoCacheFresh("a|all|std", cachedJpeg, 10_000L, "b|all|std", 50_000L));
+        org.junit.Assert.assertFalse(SnapshotCommands.isUsbPhotoCacheFresh("a|all|std", cachedJpeg, 10_000L, "a|all|std", 80_000L));
+        assertTrue(SnapshotCommands.PARK_PHOTO_COOLDOWN_MS <= 10_000L);
+    }
+
+    @Test
+    public void autoPushParkPhotoSkipsBtDeliveredDuplicatesAndTrustedAreas() {
+        byte[] jpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, 1, 2 };
+        java.util.List<com.kooo.evcam.automation.CarConfigStore.TrustedZone> zones = java.util.Collections.singletonList(
+                new com.kooo.evcam.automation.CarConfigStore.TrustedZone("Casa Suiza", 19.3680, -99.1399, 336, true)
+        );
+        // Outside Trusted Areas & not yet delivered over BT -> push!
+        assertTrue(SnapshotCommands.shouldAutoPushParkPhotoToNtfy(
+                jpeg, 100_000L, 0L, 0L, 110_000L, 19.3725, -99.1405, zones));
+        // Already delivered over BT -> skip!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldAutoPushParkPhotoToNtfy(
+                jpeg, 100_000L, 100_000L, 0L, 110_000L, 19.3725, -99.1405, zones));
+        // Already pushed over ntfy -> skip!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldAutoPushParkPhotoToNtfy(
+                jpeg, 100_000L, 0L, 100_000L, 110_000L, 19.3725, -99.1405, zones));
+        // Inside Trusted Area (Casa Suiza) -> skip!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldAutoPushParkPhotoToNtfy(
+                jpeg, 100_000L, 0L, 0L, 110_000L, 19.3680, -99.1399, zones));
+    }
+
+    @Test
+    public void shouldReuseStagedDiagForcesFreshOnOffsetZeroUnlessManuallyStaged() {
+        // Phone Dev Bridge upload (offset=0, not manual) -> always collect fresh!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, 0, false));
+        // Immediate BT retry (reuseRequested=true, age <= 30s) -> reuse staged gzip!
+        assertTrue(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, -1, false, true));
+        // Stale retry (> 30s) -> collect fresh!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReuseStagedDiag(true, 45_000L, -1, false, true));
+        // Mid-transfer continuation chunk (offset > 0) -> reuse!
+        assertTrue(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, 8192, false));
+        // Manual "Send via BT" staged < 30s ago -> reuse!
+        assertTrue(SnapshotCommands.shouldReuseStagedDiag(true, 10_000L, 0, true));
+        // Manual staged > 30s ago -> collect fresh!
+        org.junit.Assert.assertFalse(SnapshotCommands.shouldReuseStagedDiag(true, 45_000L, 0, true));
+        // Park spot photo BT budget keeps full HD side with faster q=85 / 720 KB target
+        assertEquals(85, SnapshotCommands.PARK_PHOTO_BT_JPEG_QUALITY);
+        assertEquals(720 * 1024, SnapshotCommands.PARK_PHOTO_BT_MAX_BYTES);
     }
 
     private static byte[] buildMinimalValidWav(int samples) {

@@ -27,6 +27,7 @@ import com.kooo.evcam.blackbox.BlackBox;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -44,6 +45,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Optional local-first Classic Bluetooth RFCOMM/SPP bridge server paired with {@code OpenZeekr}'s
@@ -63,10 +65,17 @@ public final class CarBtBridgeServer {
 
     public static final UUID BRIDGE_UUID = UUID.fromString("9f4c2a10-7b3e-4d5a-9c81-3e2f1a0b5c7d");
     public static final String SERVICE_NAME = "OpenZeekrBridge";
+    public static final UUID EVENT_STREAM_UUID = UUID.fromString("9f4c2a10-7b3e-4d5a-9c81-3e2f1a0b5c7e");
+    public static final String EVENT_SERVICE_NAME = "OpenZeekrEvents";
 
     public static final int MAX_JSON_BYTES = 64 * 1024;
     public static final int MAX_REQ_BIN_BYTES = 512 * 1024;
     public static final int MAX_RESP_BIN_BYTES = 4 * 1024 * 1024;
+    public static final int PACED_CHUNK_BYTES = 4 * 1024;
+    public static final int MIN_PACED_CHUNK_BYTES = 2 * 1024;
+    public static final int MAX_PACED_CHUNK_BYTES = 8 * 1024;
+    public static final int PACED_ACK_BYTE = 0x06;
+    private static final long PACED_ACK_TIMEOUT_MS = 4_000L;
 
     private static final String AUTH_SALT = "oz-bt-v1:";
     private static final int AUTH_HEX_LEN = 32;
@@ -119,7 +128,30 @@ public final class CarBtBridgeServer {
                 actual.getBytes(StandardCharsets.US_ASCII));
     }
 
-    private static final int WRITE_CHUNK_BYTES = 16 * 1024;
+    private static final int WRITE_CHUNK_BYTES = 512;
+
+    /** Gzip-compresses a byte payload for fast Classic BT RFCOMM transfer (e.g. 500 KB JSON -> ~55 KB). */
+    public static byte[] gzipBytes(byte[] raw) throws IOException {
+        if (raw == null || raw.length == 0) {
+            return new byte[0];
+        }
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(256, raw.length / 4));
+        try (GZIPOutputStream gzos = new GZIPOutputStream(baos)) {
+            gzos.write(raw);
+        }
+        return baos.toByteArray();
+    }
+
+    private static void writeChunked(OutputStream out, byte[] data, int off, int len) throws IOException {
+        int pos = off;
+        int end = off + len;
+        while (pos < end) {
+            int step = Math.min(WRITE_CHUNK_BYTES, end - pos);
+            out.write(data, pos, step);
+            out.flush();
+            pos += step;
+        }
+    }
 
     public static void writeFrame(OutputStream out, String json, byte[] binary) throws IOException {
         byte[] jsonBytes = (json == null ? "{}" : json).getBytes(StandardCharsets.UTF_8);
@@ -130,18 +162,91 @@ public final class CarBtBridgeServer {
         if (bin.length > MAX_RESP_BIN_BYTES) {
             throw new IOException("Binary frame out of bounds: " + bin.length);
         }
-        DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(out, WRITE_CHUNK_BYTES));
+        ByteArrayOutputStream hdr = new ByteArrayOutputStream(8 + jsonBytes.length);
+        DataOutputStream dos = new DataOutputStream(hdr);
         dos.writeInt(jsonBytes.length);
         dos.write(jsonBytes);
         dos.writeInt(bin.length);
         dos.flush();
+        byte[] hdrBytes = hdr.toByteArray();
+        writeChunked(out, hdrBytes, 0, hdrBytes.length);
         if (bin.length > 0) {
-            int offset = 0;
-            while (offset < bin.length) {
-                int step = Math.min(WRITE_CHUNK_BYTES, bin.length - offset);
-                dos.write(bin, offset, step);
-                dos.flush();
-                offset += step;
+            writeChunked(out, bin, 0, bin.length);
+        }
+    }
+
+    /**
+     * In-socket paced binary frame writer: writes the JSON header and streams {@code binary} in
+     * 8 KB slices (using 512 B sub-MTU writes), waiting for a 1-byte {@code 0x06} ACK from the
+     * phone after each slice so SA8295/AppLab Classic BT RFCOMM TX buffers never overflow while
+     * keeping single-socket full EDR throughput (~150-250 KB/s).
+     */
+    public static int resolvePacedChunkBytes(int requested) {
+        if (requested <= 0) {
+            return PACED_CHUNK_BYTES;
+        }
+        return Math.max(MIN_PACED_CHUNK_BYTES, Math.min(MAX_PACED_CHUNK_BYTES, requested));
+    }
+
+    public static void writeFramePaced(
+            OutputStream out,
+            InputStream in,
+            Runnable closeOnTimeout,
+            String json,
+            byte[] binary) throws IOException {
+        writeFramePaced(out, in, closeOnTimeout, json, binary, PACED_CHUNK_BYTES);
+    }
+
+    public static void writeFramePaced(
+            OutputStream out,
+            InputStream in,
+            Runnable closeOnTimeout,
+            String json,
+            byte[] binary,
+            int pacedChunkBytes) throws IOException {
+        final int sliceBytes = resolvePacedChunkBytes(pacedChunkBytes);
+        byte[] jsonBytes = (json == null ? "{}" : json).getBytes(StandardCharsets.UTF_8);
+        if (jsonBytes.length == 0 || jsonBytes.length > MAX_JSON_BYTES) {
+            throw new IOException("JSON frame out of bounds: " + jsonBytes.length);
+        }
+        byte[] bin = binary == null ? new byte[0] : binary;
+        if (bin.length > MAX_RESP_BIN_BYTES) {
+            throw new IOException("Binary frame out of bounds: " + bin.length);
+        }
+        ByteArrayOutputStream hdr = new ByteArrayOutputStream(8 + jsonBytes.length);
+        DataOutputStream dos = new DataOutputStream(hdr);
+        dos.writeInt(jsonBytes.length);
+        dos.write(jsonBytes);
+        dos.writeInt(bin.length);
+        dos.flush();
+        byte[] hdrBytes = hdr.toByteArray();
+        writeChunked(out, hdrBytes, 0, hdrBytes.length);
+        if (bin.length == 0) {
+            return;
+        }
+        if (bin.length <= sliceBytes) {
+            writeChunked(out, bin, 0, bin.length);
+            return;
+        }
+        int pos = 0;
+        while (pos < bin.length) {
+            int step = Math.min(sliceBytes, bin.length - pos);
+            writeChunked(out, bin, pos, step);
+            pos += step;
+            ScheduledFuture<?> guard = SOCKET_WATCHDOG.schedule(
+                    closeOnTimeout != null ? closeOnTimeout : () -> { },
+                    PACED_ACK_TIMEOUT_MS,
+                    TimeUnit.MILLISECONDS
+            );
+            int ack;
+            try {
+                ack = in.read();
+            } finally {
+                guard.cancel(false);
+            }
+            if (ack != PACED_ACK_BYTE) {
+                throw new IOException("Paced ACK aborted at " + pos + "/" + bin.length
+                        + " (chunk=" + sliceBytes + ", got=" + ack + ")");
             }
         }
     }
@@ -198,7 +303,11 @@ public final class CarBtBridgeServer {
 
     private static volatile long generation;
     private static volatile Thread acceptThread;
+    private static volatile Thread eventAcceptThread;
     private static volatile BluetoothServerSocket activeServerSocket;
+    private static volatile BluetoothServerSocket activeEventServerSocket;
+    private static volatile BluetoothSocket activeEventClientSocket;
+    private static final Object EVENT_WRITE_LOCK = new Object();
     private static volatile String runtimeStatus = "stopped";
     private static volatile boolean loggedUnsupported;
     private static volatile boolean loggedListening;
@@ -209,6 +318,43 @@ public final class CarBtBridgeServer {
     /** Short ASCII runtime status for telemetry diagnostics (`listening`, `stopped`, `unsupported:...`). */
     public static String status() {
         return runtimeStatus;
+    }
+
+    /** Formats a single newline-delimited JSON event line sent on the dedicated BT event channel. */
+    public static String formatEventLine(String eventName, long tsSec) {
+        JsonObject o = new JsonObject();
+        o.addProperty("event", eventName == null ? "" : eventName);
+        if (tsSec > 0L) {
+            o.addProperty("tsSec", tsSec);
+        }
+        return o.toString() + "\n";
+    }
+
+    /**
+     * Pushes a lightweight event (e.g. {@code "park_photo_ready"}) over the dedicated Classic BT
+     * event channel to OpenZeekr. Safe no-op when no phone event listener is connected.
+     */
+    public static boolean broadcastEvent(String eventName, long tsSec) {
+        BluetoothSocket sock = activeEventClientSocket;
+        if (sock == null || eventName == null || eventName.isEmpty()) {
+            return false;
+        }
+        final byte[] lineBytes = formatEventLine(eventName, tsSec).getBytes(StandardCharsets.UTF_8);
+        synchronized (EVENT_WRITE_LOCK) {
+            if (activeEventClientSocket != sock) {
+                return false;
+            }
+            try {
+                OutputStream out = sock.getOutputStream();
+                out.write(lineBytes);
+                out.flush();
+                return true;
+            } catch (IOException | RuntimeException e) {
+                activeEventClientSocket = null;
+                closeQuietly(sock);
+                return false;
+            }
+        }
     }
 
     public static void start(Context context) {
@@ -232,18 +378,32 @@ public final class CarBtBridgeServer {
             t.setDaemon(true);
             acceptThread = t;
             t.start();
+
+            Thread evT = new Thread(() -> runEventAcceptLoop(appCtx, gen), "CarBtEventAccept");
+            evT.setDaemon(true);
+            eventAcceptThread = evT;
+            evT.start();
         }
     }
 
     public static void stop() {
         BluetoothServerSocket toClose;
+        BluetoothServerSocket evToClose;
+        BluetoothSocket evClientToClose;
         Thread toInterrupt;
+        Thread evToInterrupt;
         synchronized (LOCK) {
             generation++;
             toClose = activeServerSocket;
             activeServerSocket = null;
+            evToClose = activeEventServerSocket;
+            activeEventServerSocket = null;
+            evClientToClose = activeEventClientSocket;
+            activeEventClientSocket = null;
             toInterrupt = acceptThread;
             acceptThread = null;
+            evToInterrupt = eventAcceptThread;
+            eventAcceptThread = null;
             if (!loggedUnsupported) {
                 runtimeStatus = "stopped";
             }
@@ -254,9 +414,130 @@ public final class CarBtBridgeServer {
             } catch (IOException | RuntimeException ignored) {
             }
         }
+        if (evToClose != null) {
+            try {
+                evToClose.close();
+            } catch (IOException | RuntimeException ignored) {
+            }
+        }
+        closeQuietly(evClientToClose);
         if (toInterrupt != null) {
             toInterrupt.interrupt();
         }
+        if (evToInterrupt != null) {
+            evToInterrupt.interrupt();
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private static void runEventAcceptLoop(Context appCtx, long gen) {
+        long backoffMs = 5_000L;
+        while (gen == generation && !Thread.currentThread().isInterrupted()) {
+            BluetoothServerSocket server = null;
+            try {
+                BluetoothManager mgr = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
+                BluetoothAdapter adapter = mgr != null ? mgr.getAdapter() : null;
+                if (adapter == null || !adapter.isEnabled()) {
+                    Thread.sleep(10_000L);
+                    continue;
+                }
+                server = adapter.listenUsingRfcommWithServiceRecord(EVENT_SERVICE_NAME, EVENT_STREAM_UUID);
+                synchronized (LOCK) {
+                    if (gen != generation) {
+                        server.close();
+                        return;
+                    }
+                    activeEventServerSocket = server;
+                }
+                backoffMs = 5_000L;
+                while (gen == generation && !Thread.currentThread().isInterrupted()) {
+                    BluetoothSocket client = server.accept();
+                    if (client != null) {
+                        handleEventClient(appCtx, client, gen);
+                    }
+                }
+            } catch (SecurityException se) {
+                return;
+            } catch (IOException | RuntimeException e) {
+                if (gen != generation || Thread.currentThread().isInterrupted()) {
+                    return;
+                }
+                try {
+                    Thread.sleep(backoffMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                backoffMs = Math.min(30_000L, backoffMs * 2L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            } finally {
+                synchronized (LOCK) {
+                    if (activeEventServerSocket == server) {
+                        activeEventServerSocket = null;
+                    }
+                }
+                if (server != null) {
+                    try {
+                        server.close();
+                    } catch (IOException | RuntimeException ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    private static void handleEventClient(Context appCtx, BluetoothSocket socket, long gen) {
+        Thread reader = new Thread(() -> {
+            try (BluetoothSocket s = socket) {
+                ScheduledFuture<?> authGuard = SOCKET_WATCHDOG.schedule(
+                        () -> closeQuietly(s), REQ_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                final Frame req;
+                try {
+                    req = readFrame(s.getInputStream(), 1024);
+                } finally {
+                    authGuard.cancel(false);
+                }
+                JsonElement el = JsonParser.parseString(req.json);
+                if (!el.isJsonObject()) {
+                    return;
+                }
+                JsonObject obj = el.getAsJsonObject();
+                String providedAuth = obj.has("auth") && obj.get("auth").isJsonPrimitive()
+                        ? obj.get("auth").getAsString() : "";
+                String topic = AlertStore.of(appCtx).topic();
+                if (!verifyAuthToken(topic, providedAuth)) {
+                    return;
+                }
+                BluetoothSocket prev;
+                synchronized (EVENT_WRITE_LOCK) {
+                    prev = activeEventClientSocket;
+                    activeEventClientSocket = s;
+                    OutputStream out = s.getOutputStream();
+                    out.write(formatEventLine("hello", System.currentTimeMillis() / 1000L)
+                            .getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+                if (prev != null && prev != s) {
+                    closeQuietly(prev);
+                }
+                // Block until peer disconnects or server generation advances.
+                InputStream in = s.getInputStream();
+                while (gen == generation && in.read() != -1) {
+                    // Ignore keepalive bytes.
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                synchronized (EVENT_WRITE_LOCK) {
+                    if (activeEventClientSocket == socket) {
+                        activeEventClientSocket = null;
+                    }
+                }
+            }
+        }, "CarBtEventClient");
+        reader.setDaemon(true);
+        reader.start();
     }
 
     private static boolean hasBluetoothConnectPermission(Context ctx) {
@@ -358,7 +639,7 @@ public final class CarBtBridgeServer {
     }
 
     static long drainTimeoutMsFor(byte[] binary) {
-        return (binary != null && binary.length > 0) ? 15_000L : 2_000L;
+        return (binary != null && binary.length > 0) ? 30_000L : 2_000L;
     }
 
     /**
@@ -388,6 +669,8 @@ public final class CarBtBridgeServer {
     }
 
     private static void handleClient(Context appCtx, BluetoothSocket socket) {
+        final long startedAtMs = android.os.SystemClock.elapsedRealtime();
+        String cmdLabel = "unknown";
         try (BluetoothSocket s = socket) {
             ScheduledFuture<?> reqGuard = SOCKET_WATCHDOG.schedule(
                     () -> closeQuietly(s), REQ_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -415,6 +698,17 @@ public final class CarBtBridgeServer {
                 return;
             }
             com.kooo.evcam.hudnav.HudMirror.onBluetoothConnected(appCtx);
+            boolean wantPaced = obj.has("paced")
+                    && obj.get("paced").isJsonPrimitive()
+                    && obj.get("paced").getAsBoolean();
+            int pacedSliceBytes = MAX_PACED_CHUNK_BYTES;
+            if (obj.has("pacedChunkBytes") && obj.get("pacedChunkBytes").isJsonPrimitive()) {
+                try {
+                    pacedSliceBytes = resolvePacedChunkBytes(obj.get("pacedChunkBytes").getAsInt());
+                } catch (RuntimeException ignored) {
+                    pacedSliceBytes = PACED_CHUNK_BYTES;
+                }
+            }
 
             long nowSec = System.currentTimeMillis() / 1000L;
             boolean hasBin = req.binary != null && req.binary.length > 0;
@@ -426,6 +720,7 @@ public final class CarBtBridgeServer {
                 waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(null));
                 return;
             }
+            cmdLabel = spec.kind.wire;
 
             CountDownLatch latch = new CountDownLatch(1);
             AtomicReference<Frame> replyRef = new AtomicReference<>();
@@ -444,10 +739,22 @@ public final class CarBtBridgeServer {
                         buildReplyJson(false, spec.reqId, "", "Timed out", "Car handler timed out", 0L),
                         null);
             }
-            writeFrame(s.getOutputStream(), reply.json, reply.binary);
-            waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(reply.binary));
-        } catch (Throwable ignored) {
-            // Client disconnected or malformed frame; close cleanly without crashing server loop.
+            if (wantPaced && reply.binary != null && reply.binary.length > pacedSliceBytes) {
+                long txStartMs = android.os.SystemClock.elapsedRealtime();
+                writeFramePaced(s.getOutputStream(), s.getInputStream(), () -> closeQuietly(s),
+                        reply.json, reply.binary, pacedSliceBytes);
+                long txElapsedMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - txStartMs);
+                BlackBox.note("BT bridge: paced " + cmdLabel + " " + (reply.binary.length / 1024) + " kB"
+                        + " in " + txElapsedMs + "ms (" + (pacedSliceBytes / 1024) + "KB)");
+            } else {
+                writeFrame(s.getOutputStream(), reply.json, reply.binary);
+                waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(reply.binary));
+            }
+        } catch (Throwable t) {
+            long elapsedMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - startedAtMs);
+            BlackBox.note("BT bridge error (" + cmdLabel + ", " + elapsedMs + "ms): "
+                    + t.getClass().getSimpleName()
+                    + (t.getMessage() != null ? " " + t.getMessage() : ""));
         }
     }
 

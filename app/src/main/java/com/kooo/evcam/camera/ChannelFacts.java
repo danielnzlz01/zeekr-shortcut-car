@@ -339,6 +339,51 @@ public final class ChannelFacts implements ChannelScheduler.Facts {
         return com.kooo.evcam.CameraForegroundService.startedWhileVisible();
     }
 
+    private volatile Boolean cachedVliteContainer;
+
+    @Override
+    public boolean darkBackgroundReopenRestricted() {
+        Boolean cached = cachedVliteContainer;
+        if (cached == null) {
+            cached = detectVliteContainer(app);
+            cachedVliteContainer = cached;
+        }
+        return cached;
+    }
+
+    /**
+     * Detects AppLab/VLite virtualization (e.g. {@code com.puneetlj.box}), where Android's camera
+     * policy rejects background {@code openCamera} with {@code CAMERA_DISABLED (1)} while dark
+     * even when a foreground service was started while visible.
+     */
+    static boolean detectVliteContainer(Context ctx) {
+        try {
+            if (ctx != null && ctx.getApplicationInfo() != null && ctx.getApplicationInfo().dataDir != null) {
+                String dir = ctx.getApplicationInfo().dataDir.toLowerCase(java.util.Locale.ROOT);
+                if (dir.contains("vlite") || dir.contains("puneetlj") || dir.contains("applab")) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class.forName("com.vlite.sdk.context.g");
+            return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            String display = android.os.Build.DISPLAY != null
+                    ? android.os.Build.DISPLAY.toLowerCase(java.util.Locale.ROOT) : "";
+            String mfg = android.os.Build.MANUFACTURER != null
+                    ? android.os.Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT) : "";
+            if (display.contains("zeekr") && "google".equals(mfg)) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     // ---- 相机服务
 
     @Override

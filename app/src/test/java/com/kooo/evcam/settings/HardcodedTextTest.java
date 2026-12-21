@@ -92,6 +92,8 @@ public class HardcodedTextTest {
                 "拍照失败原因只写进日志（onFailed 唯一的实现改抓预览并记日志）");
         JAVA_ALLOWED.put("camera/MultiCameraManager.java",
                 "相机错误码的日志说明和调试统计；状态回调用的是英文标记");
+        JAVA_ALLOWED.put("zeekr/DiagEnglishTranslator.java",
+                "诊断报告中译英词典，只在导出英文诊断 JSON 时做源词匹配，不上界面");
         // ---- 故意中英并列 ----
         JAVA_ALLOWED.put("share/FileShareServer.java",
                 "手机浏览器里那一页：不知道手机是什么语言，中英并列");
