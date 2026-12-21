@@ -283,11 +283,6 @@ public final class CarConfigStore {
         return prefs.getFloat(KEY_HANDOFF_TEMP_C, 0f);
     }
 
-    public String handoffMode() {
-        String raw = prefs.getString(KEY_HANDOFF_MODE, "");
-        return raw == null ? "" : raw;
-    }
-
     public long handoffValidUntilSec() {
         return prefs.getLong(KEY_HANDOFF_VALID_UNTIL_SEC, 0L);
     }
@@ -396,14 +391,6 @@ public final class CarConfigStore {
         );
     }
 
-    public String customAudioLabel(String slot) {
-        String key = "tier3".equalsIgnoreCase(slot) ? KEY_T3_CUSTOM_LABEL
-                : ("tier4".equalsIgnoreCase(slot) ? KEY_T4_CUSTOM_LABEL : null);
-        if (key == null) return "";
-        String raw = prefs.getString(key, "");
-        return raw == null ? "" : raw;
-    }
-
     public void setCustomAudioLabel(String slot, String label) {
         String key = "tier3".equalsIgnoreCase(slot) ? KEY_T3_CUSTOM_LABEL
                 : ("tier4".equalsIgnoreCase(slot) ? KEY_T4_CUSTOM_LABEL : null);
@@ -450,10 +437,6 @@ public final class CarConfigStore {
         return exp == 0L || nowEpochSec < exp;
     }
 
-    public long valetExpiresAtSec() {
-        return prefs.getLong(KEY_VALET_EXPIRES_SEC, 0L);
-    }
-
     public int valetMaxSpeedKmh() {
         return clampInt(prefs.getInt(KEY_VALET_MAX_SPEED_KMH, DEFAULT_VALET_MAX_SPEED_KMH), 15, 120);
     }
@@ -498,13 +481,6 @@ public final class CarConfigStore {
                 .apply();
     }
 
-    public void clearValetAnchor() {
-        prefs.edit()
-                .remove(KEY_VALET_ANCHOR_LAT)
-                .remove(KEY_VALET_ANCHOR_LON)
-                .apply();
-    }
-
     public void setValetActive(boolean active, long expiresAtSec) {
         SharedPreferences.Editor ed = prefs.edit()
                 .putBoolean(KEY_VALET_ACTIVE, active)
@@ -523,9 +499,19 @@ public final class CarConfigStore {
         return prefs.getBoolean(KEY_SUNSHADE_SKIP_COVERED, false);
     }
 
+    private static volatile String cachedZonesRaw;
+    private static volatile List<TrustedZone> cachedZonesParsed;
+
     public List<TrustedZone> trustedZones() {
         String raw = prefs.getString(KEY_AUTO_SENTRY_ZONES_JSON, "");
-        return parseTrustedZonesJson(raw);
+        String key = raw == null ? "" : raw;
+        if (key.equals(cachedZonesRaw) && cachedZonesParsed != null) {
+            return cachedZonesParsed;
+        }
+        List<TrustedZone> parsed = Collections.unmodifiableList(parseTrustedZonesJson(key));
+        cachedZonesRaw = key;
+        cachedZonesParsed = parsed;
+        return parsed;
     }
 
     /**
@@ -566,7 +552,8 @@ public final class CarConfigStore {
         return null;
     }
 
-    static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
+    /** Pure WGS-84 Haversine distance in meters. */
+    public static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
         double r = 6_371_008.8;
         double dLat = Math.toRadians(lat2 - lat1);
         double dLon = Math.toRadians(lon2 - lon1);

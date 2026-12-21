@@ -1629,9 +1629,6 @@
     <string name="auto_sunshade_summary_off">100% offline: opens once after sunset for any driver, closes once after sunrise</string>
     <string name="auto_sunshade_summary_on">Sunrise %1$s · Sunset %2$s</string>
     <string name="auto_sunshade_summary_on_status">Sunrise %1$s · Sunset %2$s · %3$s</string>
-    <string name="auto_sunshade_phone_title">Target phone (Bluetooth)</string>
-    <string name="auto_sunshade_phone_any">Any paired phone</string>
-    <string name="auto_sunshade_phone_item_connected">%1$s (Connected · %2$s)</string>
     <string name="auto_sunshade_location_title">Sunrise / Sunset coordinates</string>
     <string name="auto_sunshade_location_none">Waiting for car GPS (tap to set manually)</string>
     <string name="auto_sunshade_location_hint">Uses car GPS automatically; enter "lat, lon" manually if GPS is unavailable</string>

@@ -8,14 +8,10 @@
 package com.kooo.evcam.automation;
 
 import android.Manifest;
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationManager;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -38,13 +34,9 @@ import com.kooo.evcam.telemetry.Signal;
 import com.kooo.evcam.telemetry.Telemetry;
 import com.kooo.evcam.telemetry.VehicleState;
 
-import java.lang.reflect.Method;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.TimeZone;
-import java.util.TreeSet;
 
 /**
  * Offline in-car Auto Sunshade (driver-agnostic, no Bluetooth phone required):
@@ -74,6 +66,10 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private static final long PARKED_EVAL_THROTTLE_MS = 30_000L;
     /** Minimum gap between Android LocationManager fallback refreshes when Telemetry GPS is unavailable. */
     private static final long ANDROID_LOC_REFRESH_MS = 60_000L;
+    /** Minimum gap between SharedPreferences GPS writes while driving (prevents eMMC wear & QueuedWork ANRs). */
+    private static final long GPS_PERSIST_MIN_INTERVAL_MS = 20_000L;
+    /** Minimum movement delta (meters) that justifies persisting GPS before the time throttle elapses. */
+    private static final double GPS_PERSIST_MIN_DELTA_M = 150.0;
     /** Max cached-GPS age trusted to defer a driving close inside a covered zone while moving. */
     static final long DRIVING_CACHED_GPS_MAX_AGE_MS = 3 * 60_000L;
     /** Speed threshold (km/h) indicating the car is actively driving away from a garage. */
@@ -87,10 +83,6 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     /** Default hot-cabin ceiling (°C) above which rain/wiper auto-open is skipped. */
     static final int RAIN_OPEN_MAX_CABIN_C = 30;
     private static final int MAX_RETRIES_PER_CYCLE = 2;
-
-    /** System hidden BT profile IDs kept for optional diagnostics / backwards compatibility. */
-    private static final int PROFILE_HEADSET_CLIENT = 16;
-    private static final int PROFILE_A2DP_SINK = 11;
 
     public enum Action {
         NONE,
@@ -121,6 +113,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private boolean inFlight;
     private long lastAttemptElapsedMs;
     private long lastAndroidLocElapsedMs;
+    private long lastGpsPersistElapsedMs;
+    private double lastGpsPersistLat = Double.NaN;
+    private double lastGpsPersistLon = Double.NaN;
     private long lastParkedCheckElapsedMs;
     private long parkedSunriseTargetWallMs;
     private String retryCycleKey = "";
@@ -414,27 +409,6 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         return new Decision(Action.CLOSE, solar.dayKey);
     }
 
-    /** Pure phone-matching rule (kept for compatibility / diagnostics). */
-    public static boolean matchesTargetPhone(String targetMac, Set<String> connectedMacs,
-                                             boolean anyProfileConnected) {
-        String target = targetMac == null ? "" : targetMac.trim();
-        if (!target.isEmpty()) {
-            if (connectedMacs == null) {
-                return false;
-            }
-            for (String mac : connectedMacs) {
-                if (target.equalsIgnoreCase(mac)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        if (connectedMacs != null && !connectedMacs.isEmpty()) {
-            return true;
-        }
-        return anyProfileConnected;
-    }
-
     private boolean isDrivingNow() {
         try {
             return ChannelFacts.drivingNow();
@@ -527,7 +501,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return;
         }
         if (isAwakeInCar()) {
-            cacheLatestGpsIfAvailable();
+            // pollTick() already refreshes & throttles GPS persistence every 3s while awake.
             if (parkedSunriseTargetWallMs > 0L) {
                 main.post(this::scheduleCheck);
             } else if (ScreenState.dark() || Parked.is()) {
@@ -801,15 +775,21 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return;
         }
         cacheLatestGpsIfAvailable();
-        observeManualShadeOverride();
-        evaluateAndAct();
-        maybeCheckRainWiperOpen();
+        Integer liveStep = readLiveSunshadeStep();
+        observeManualShadeOverride(liveStep);
+        AutoSunshadeStore store = app != null ? AutoSunshadeStore.of(app) : null;
+        SolarTimes.Evaluation solar = (store != null && store.enabled())
+                ? SolarTimes.evaluateByElevation(
+                        System.currentTimeMillis(), store.lat(), store.lon(), TimeZone.getDefault(),
+                        store.amCloseElevDeg(), store.pmOpenElevDeg())
+                : null;
+        evaluateAndAct(solar, liveStep);
+        maybeCheckRainWiperOpen(solar, liveStep);
         main.postDelayed(pollTask, POLL_MS);
     }
 
     /** Tracks live ECARX sunshade step during the current drive to detect manual driver overrides. */
-    private void observeManualShadeOverride() {
-        Integer curStep = readLiveSunshadeStep();
+    private void observeManualShadeOverride(Integer curStep) {
         if (curStep == null || curStep < 1 || curStep > 26) {
             return;
         }
@@ -830,7 +810,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
      * or rain sensor stay continuously active for {@value #RAIN_SUSTAIN_MS} ms (ignoring short
      * windshield-washer wipes) while the shade is closed and cabin isn't hot.
      */
-    private void maybeCheckRainWiperOpen() {
+    private void maybeCheckRainWiperOpen(SolarTimes.Evaluation precomputedSolar, Integer precomputedStep) {
         if (!watching || app == null || inFlight || rainCheckInFlight || manualOverrideActive || !isAwakeInCar()) {
             return;
         }
@@ -838,16 +818,17 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (!store.enabled()) {
             return;
         }
-        long nowMs = System.currentTimeMillis();
-        SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
-                nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
-                store.amCloseElevDeg(), store.pmOpenElevDeg());
+        SolarTimes.Evaluation solar = precomputedSolar != null
+                ? precomputedSolar
+                : SolarTimes.evaluateByElevation(
+                        System.currentTimeMillis(), store.lat(), store.lon(), TimeZone.getDefault(),
+                        store.amCloseElevDeg(), store.pmOpenElevDeg());
         if (solar.isNight) {
             rainWiperActiveSinceElapsedMs = 0L;
             return;
         }
         boolean alreadyOpenedToday = solar.dayKey.equals(store.lastOpenedNightKey());
-        Integer liveStep = readLiveSunshadeStep();
+        Integer liveStep = precomputedStep != null ? precomputedStep : readLiveSunshadeStep();
         if (alreadyOpenedToday || liveStep == null || liveStep > 5) {
             rainWiperActiveSinceElapsedMs = 0L;
             return;
@@ -906,6 +887,10 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     }
 
     private void evaluateAndAct() {
+        evaluateAndAct(null, null);
+    }
+
+    private void evaluateAndAct(SolarTimes.Evaluation precomputedSolar, Integer precomputedStep) {
         if (!watching || app == null || inFlight || !isAwakeInCar()) {
             return;
         }
@@ -913,14 +898,15 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (!store.enabled()) {
             return;
         }
-        long nowMs = System.currentTimeMillis();
-        SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
-                nowMs, store.lat(), store.lon(), TimeZone.getDefault(),
-                store.amCloseElevDeg(), store.pmOpenElevDeg());
+        SolarTimes.Evaluation solar = precomputedSolar != null
+                ? precomputedSolar
+                : SolarTimes.evaluateByElevation(
+                        System.currentTimeMillis(), store.lat(), store.lon(), TimeZone.getDefault(),
+                        store.amCloseElevDeg(), store.pmOpenElevDeg());
         if (!solar.isNight) {
             nightHandledThisSession = false;
         }
-        Integer liveStep = readLiveSunshadeStep();
+        Integer liveStep = precomputedStep != null ? precomputedStep : readLiveSunshadeStep();
         Decision decision = evaluate(solar, store.lastOpenedNightKey(), store.lastClosedDayKey());
         if (decision.action == Action.NONE) {
             if (shouldReopenClosedShadeOnNewNightTrip(solar, nightHandledThisSession, manualOverrideActive, liveStep)) {
@@ -1025,13 +1011,31 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         refreshCoordsInternal(app, false);
     }
 
+    private void persistCoordsThrottled(Context context, AutoSunshadeStore store,
+                                        double lat, double lon, long fixWallMs, boolean force) {
+        long nowElapsed = SystemClock.elapsedRealtime();
+        boolean movedEnough = !SolarTimes.isValidCoordinate(lastGpsPersistLat, lastGpsPersistLon)
+                || CarConfigStore.distanceMeters(lastGpsPersistLat, lastGpsPersistLon, lat, lon)
+                >= GPS_PERSIST_MIN_DELTA_M;
+        boolean intervalElapsed = lastGpsPersistElapsedMs <= 0L
+                || (nowElapsed - lastGpsPersistElapsedMs) >= GPS_PERSIST_MIN_INTERVAL_MS;
+        if (!force && store.hasCoords() && !intervalElapsed && !movedEnough) {
+            return;
+        }
+        lastGpsPersistElapsedMs = nowElapsed;
+        lastGpsPersistLat = lat;
+        lastGpsPersistLon = lon;
+        store.setCoords(lat, lon);
+        CarConfigStore.of(context).recordLastValidGps(lat, lon, fixWallMs);
+    }
+
     private boolean refreshCoordsInternal(Context context, boolean forceAndroidCheck) {
         AutoSunshadeStore store = AutoSunshadeStore.of(context);
         VehicleState st = Telemetry.get().latest();
         if (st != null && st.latitude != null && st.longitude != null
                 && SolarTimes.isValidCoordinate(st.latitude, st.longitude)) {
-            store.setCoords(st.latitude, st.longitude);
-            CarConfigStore.of(context).recordLastValidGps(st.latitude, st.longitude, System.currentTimeMillis());
+            persistCoordsThrottled(context, store, st.latitude, st.longitude,
+                    System.currentTimeMillis(), forceAndroidCheck);
             return true;
         }
         long nowElapsed = SystemClock.elapsedRealtime();
@@ -1060,80 +1064,15 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 }
             }
             if (best != null) {
-                store.setCoords(best.getLatitude(), best.getLongitude());
                 long fixWallMs = best.getTime() > 0L ? best.getTime() : System.currentTimeMillis();
-                CarConfigStore.of(context).recordLastValidGps(best.getLatitude(), best.getLongitude(), fixWallMs);
+                persistCoordsThrottled(context, store, best.getLatitude(), best.getLongitude(),
+                        fixWallMs, forceAndroidCheck);
                 return true;
             }
         } catch (RuntimeException ignored) {
             // Location service unavailable in container
         }
         return false;
-    }
-
-    public static boolean isTargetPhoneConnected(Context context, String targetMac) {
-        if (!hasBluetoothConnect(context)) {
-            return false;
-        }
-        BluetoothAdapter adapter = bluetoothAdapter(context);
-        if (adapter == null || !adapter.isEnabled()) {
-            return false;
-        }
-        Set<String> connectedMacs = connectedClassicMacs(adapter);
-        boolean anyProfile = isAnyPhoneProfileConnected(adapter);
-        return matchesTargetPhone(targetMac, connectedMacs, anyProfile);
-    }
-
-    public static Set<String> connectedClassicMacs(BluetoothAdapter adapter) {
-        if (adapter == null) {
-            return Collections.emptySet();
-        }
-        try {
-            Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-            if (bonded == null || bonded.isEmpty()) {
-                return Collections.emptySet();
-            }
-            Method isConnected = BluetoothDevice.class.getMethod("isConnected");
-            Set<String> out = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-            for (BluetoothDevice d : bonded) {
-                if (d.getType() != BluetoothDevice.DEVICE_TYPE_LE
-                        && Boolean.TRUE.equals(isConnected.invoke(d))) {
-                    String addr = d.getAddress();
-                    if (addr != null && !addr.isEmpty()) {
-                        out.add(addr);
-                    }
-                }
-            }
-            return out;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static boolean isAnyPhoneProfileConnected(BluetoothAdapter adapter) {
-        try {
-            return adapter.getProfileConnectionState(PROFILE_HEADSET_CLIENT) == BluetoothAdapter.STATE_CONNECTED
-                    || adapter.getProfileConnectionState(PROFILE_A2DP_SINK) == BluetoothAdapter.STATE_CONNECTED;
-        } catch (RuntimeException ignored) {
-            return false;
-        }
-    }
-
-    public static BluetoothAdapter bluetoothAdapter(Context context) {
-        try {
-            BluetoothManager mgr = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
-            return mgr == null ? null : mgr.getAdapter();
-        } catch (RuntimeException ignored) {
-            return null;
-        }
-    }
-
-    public static boolean hasBluetoothConnect(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            return true;
-        }
-        return ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
-                == PackageManager.PERMISSION_GRANTED;
     }
 
     public static String describeCoords(double lat, double lon) {

@@ -2081,47 +2081,8 @@ public final class CarMoves {
         return sb.toString();
     }
 
-    /**
-     * Compact live HVAC + {@code IHvac SEAT/VENT} probe returned to OpenZeekr's AA Diagnostic Log
-     * on {@code cmd: "hvac_probe"} so the exact Zeekr 7X native Auto seat ventilation constant can
-     * be inspected in one tap without scrolling the full car Diagnostics screen.
-     */
-    public static String hvacLiveProbeText(CarAccess access) {
-        StringBuilder sb = new StringBuilder();
-        if (access != null) {
-            int row1 = CarNames.zone(CarNames.ROW_1);
-            int drv = CarNames.zone(CarNames.DRIVER);
-            int all = CarNames.zone(CarNames.ALL);
-            Integer autoId = CarNames.function("IHvac", "HVAC_FUNC_AUTO");
-            Integer fanId = CarNames.function("IHvac", "HVAC_FUNC_FAN_SPEED");
-            Integer circId = CarNames.function("IHvac", "HVAC_FUNC_CIRCULATION");
-            Integer tempId = CarNames.function("IHvac", TEMP_FIELD);
-            Integer autoV = autoId != null ? firstNonNull(access.read(autoId, row1), access.read(autoId, all)) : null;
-            Integer fanRaw = fanId != null ? firstNonNull(access.read(fanId, row1), access.read(fanId, all)) : null;
-            Integer circRaw = circId != null ? firstNonNull(access.read(circId, all), access.read(circId)) : null;
-            Float drvTemp = tempId != null ? access.readFloat(tempId, drv) : null;
-            String fanStr = (fanRaw != null && fanId != null)
-                    ? ((fanRaw >= fanId && fanRaw <= fanId + 9) ? ("lvl=" + (fanRaw - fanId)) : hex(fanRaw))
-                    : "null";
-            String circStr = (circRaw != null && circId != null)
-                    ? ("off=" + (circRaw - circId) + " (" + hex(circRaw) + ")")
-                    : "null";
-            sb.append("Live HVAC: auto=").append(autoV)
-                    .append(" fan=").append(fanStr)
-                    .append(" circ=").append(circStr)
-                    .append(" drvTemp=").append(drvTemp != null ? String.format(Locale.US, "%.1fC", drvTemp) : "null")
-                    .append('\n');
-        } else {
-            sb.append("Live HVAC: CarAccess=null\n");
-        }
-        sb.append("IHvac SEAT/VENT:\n");
-        sb.append(hvacSeatVentDiagnostics(access));
-        sb.append("Rain/Wiper Probe:\n");
-        sb.append(rainWiperDiagnostics(access));
-        return sb.toString().trim();
-    }
-
     private static volatile java.util.Map<String, Integer> cachedRainWiperFields;
+    private static volatile java.util.List<java.util.Map.Entry<String, Integer>> cachedReadableRainWiperIds;
 
     /** Reflects {@code public static int} fields containing {@code WIPER} or {@code RAIN} across ECARX car interfaces. */
     static java.util.Map<String, Integer> discoverRainWiperConstants() {
@@ -2260,6 +2221,8 @@ public final class CarMoves {
      * Best-effort live check for active rain sensor / front automatic wipers on the
      * {@code SmartButtonCar} worker thread. Delivers {@code true} if active wiping/rain is read,
      * {@code false} if sensors are readable and currently dry/off, or {@code null} if unavailable.
+     * On first successful probe, caches the subset of ECARX IDs that actually returned readable
+     * values to avoid dozens of failing binder IPC calls every 5 seconds.
      */
     public static void readRainWiperActive(Context app,
                                            java.util.function.Consumer<Boolean> seen) {
@@ -2269,13 +2232,17 @@ public final class CarMoves {
             Boolean result = null;
             CarAccess access = Telemetry.get().carAccess();
             if (access != null && !UserExit.isExited(app)) {
-                java.util.Map<String, Integer> fields = discoverRainWiperConstants();
                 int all = CarNames.zone(CarNames.ALL);
+                java.util.List<java.util.Map.Entry<String, Integer>> cachedList = cachedReadableRainWiperIds;
+                Iterable<java.util.Map.Entry<String, Integer>> candidates =
+                        cachedList != null ? cachedList : discoverRainWiperConstants().entrySet();
+                java.util.List<java.util.Map.Entry<String, Integer>> discoveredReadable =
+                        cachedList == null ? new ArrayList<>() : null;
                 boolean anyReadable = false;
                 boolean anyActive = false;
-                for (java.util.Map.Entry<String, Integer> e : fields.entrySet()) {
+                for (java.util.Map.Entry<String, Integer> e : candidates) {
                     String qname = e.getKey();
-                    if (!isWiperOrRainRuntimeCandidate(qname)) {
+                    if (cachedList == null && !isWiperOrRainRuntimeCandidate(qname)) {
                         continue;
                     }
                     int id = e.getValue();
@@ -2298,11 +2265,19 @@ public final class CarMoves {
                     if ((rawInt != null && rawInt != 0xFF && rawInt != -1 && rawInt != Integer.MIN_VALUE)
                             || (rawFloat != null && !Float.isNaN(rawFloat))) {
                         anyReadable = true;
+                        if (discoveredReadable != null) {
+                            discoveredReadable.add(e);
+                        }
                         if (isWiperOrRainReadingActive(id, rawInt, rawFloat)) {
                             anyActive = true;
-                            break;
+                            if (cachedList != null) {
+                                break;
+                            }
                         }
                     }
+                }
+                if (discoveredReadable != null && !discoveredReadable.isEmpty()) {
+                    cachedReadableRainWiperIds = java.util.Collections.unmodifiableList(discoveredReadable);
                 }
                 if (anyReadable) {
                     result = anyActive;
@@ -2510,14 +2485,6 @@ public final class CarMoves {
         }
         Result res = c.set(funcId, zone, funcId + clamped);
         return res == Result.DONE;
-    }
-
-    /**
-     * Starts driver seat massage at the requested level (1..3) if currently off,
-     * never overriding an active massage session.
-     */
-    public static Job driverMassageOn(int level) {
-        return seatsMassageOn(true, false, level);
     }
 
     /**
@@ -2872,8 +2839,10 @@ public final class CarMoves {
         boolean fogAccepted = false, fogVerified = false;
         boolean hbAccepted = false, hbVerified = false;
 
+        boolean restored = true;
         try {
             for (int i = 0; i < pulses; i++) {
+                restored = false;
                 if (includePosition && (posId != null || dayId != null)) {
                     if (dayId != null) posAccepted |= writePulseQuiet(c, dayId, all, posPulse);
                     if (posId != null) posAccepted |= writePulseQuiet(c, posId, all, posPulse);
@@ -2941,24 +2910,27 @@ public final class CarMoves {
                     writePulseQuiet(c, highBeamId, all, 0);
                     writePulseQuiet(c, highBeamFlashId, all, 0);
                 }
+                restored = true;
                 if (i + 1 < pulses) {
                     c.sleeper.sleep(offMs);
                 }
             }
         } finally {
-            if (includePosition) {
-                if (dayId != null) writePulseQuiet(c, dayId, all, dayOrig);
-                if (posId != null) writePulseQuiet(c, posId, all, posOrig);
-            }
-            if (includeHazard) {
-                writePulseQuiet(c, hzrdId, all, 0);
-            }
-            if (includeRearFog) {
-                writePulseQuiet(c, fogId, all, 0);
-            }
-            if (includeHighBeam) {
-                writePulseQuiet(c, highBeamId, all, 0);
-                writePulseQuiet(c, highBeamFlashId, all, 0);
+            if (!restored) {
+                if (includePosition) {
+                    if (dayId != null) writePulseQuiet(c, dayId, all, dayOrig);
+                    if (posId != null) writePulseQuiet(c, posId, all, posOrig);
+                }
+                if (includeHazard) {
+                    writePulseQuiet(c, hzrdId, all, 0);
+                }
+                if (includeRearFog) {
+                    writePulseQuiet(c, fogId, all, 0);
+                }
+                if (includeHighBeam) {
+                    writePulseQuiet(c, highBeamId, all, 0);
+                    writePulseQuiet(c, highBeamFlashId, all, 0);
+                }
             }
         }
 

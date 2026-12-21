@@ -168,7 +168,7 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
 
         for (CarConfigStore.TrustedZone z : zones) {
             if (z == null || !SolarTimes.isValidCoordinate(z.lat, z.lon)) continue;
-            double dist = distanceMeters(useLat, useLon, z.lat, z.lon);
+            double dist = CarConfigStore.distanceMeters(useLat, useLon, z.lat, z.lon);
             if (dist <= z.radiusM) {
                 String label = z.name.isEmpty() ? "Trusted Area" : z.name;
                 return new Decision(Action.SKIP_TRUSTED_ZONE,
@@ -178,17 +178,6 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
         }
         return new Decision(Action.ARM_NOW,
                 String.format(Locale.US, "outside %d trusted zone(s) (%s GPS)", zones.size(), gpsSource));
-    }
-
-    private static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
-        double r = 6_371_008.8;
-        double dLat = Math.toRadians(lat2 - lat1);
-        double dLon = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(dLat / 2.0) * Math.sin(dLat / 2.0)
-                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
-                * Math.sin(dLon / 2.0) * Math.sin(dLon / 2.0);
-        double c = 2.0 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0.0, 1.0 - a)));
-        return r * c;
     }
 
     private static volatile OfflineAutoSentry instance;

@@ -148,11 +148,28 @@ public final class CarVoicePlayer {
 
     /**
      * Plays a per-tier deterrence sound effect (`none` | `chime` | `chirp` | `siren` | `custom`)
+     * optionally followed by a localized voice clip, loading any {@code custom} WAV slot on the
+     * background audio thread to avoid main-thread disk I/O.
+     */
+    public static void playDeterrenceFromSlot(Context context, Target target, String soundWire,
+                                              String voiceWire, String lang, String customSlot,
+                                              Callback callback) {
+        playDeterrenceInternal(context, target, soundWire, voiceWire, lang, null, customSlot, callback);
+    }
+
+    /**
+     * Plays a per-tier deterrence sound effect (`none` | `chime` | `chirp` | `siren` | `custom`)
      * optionally followed by a localized voice clip (`none` | `sentry` | `step_back` | `owner_watching`).
      */
     public static void playDeterrence(Context context, Target target, String soundWire,
                                       String voiceWire, String lang, byte[] customSoundWav,
                                       Callback callback) {
+        playDeterrenceInternal(context, target, soundWire, voiceWire, lang, customSoundWav, null, callback);
+    }
+
+    private static void playDeterrenceInternal(Context context, Target target, String soundWire,
+                                               String voiceWire, String lang, byte[] customSoundWav,
+                                               String customSlot, Callback callback) {
         Context app = context.getApplicationContext();
         Target resolvedTarget = target == null ? Target.EXTERIOR : target;
         String resolvedLang = "en".equalsIgnoreCase(lang) ? "en" : "es";
@@ -173,8 +190,12 @@ public final class CarVoicePlayer {
                         soundSamples = parseAndResampleWavTo48k(readRaw(app, R.raw.warn_siren));
                         break;
                     case "custom":
-                        if (customSoundWav != null && customSoundWav.length >= 44) {
-                            soundSamples = parseAndResampleWavTo48k(customSoundWav);
+                        byte[] wav = customSoundWav;
+                        if ((wav == null || wav.length < 44) && customSlot != null && !customSlot.isEmpty()) {
+                            wav = DeterAudioStore.loadSlot(app, customSlot);
+                        }
+                        if (wav != null && wav.length >= 44) {
+                            soundSamples = parseAndResampleWavTo48k(wav);
                         } else {
                             // Graceful fallback if custom slot wasn't uploaded yet
                             soundSamples = parseAndResampleWavTo48k(readRaw(app, R.raw.warn_chime));

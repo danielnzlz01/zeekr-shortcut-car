@@ -326,6 +326,7 @@ public final class UsbVideoExporter {
         MediaExtractor extractor = new MediaExtractor();
         MediaMuxer muxer = null;
         boolean muxerStarted = false;
+        boolean succeeded = false;
         try {
             extractor.setDataSource(source.getAbsolutePath());
             int trackCount = extractor.getTrackCount();
@@ -423,16 +424,13 @@ public final class UsbVideoExporter {
 
             long totalBytes = outFile.length();
             if (totalBytes <= 0L) {
-                //noinspection ResultOfMethodCallIgnored
-                outFile.delete();
                 return null;
             }
             int actualSec = (int) Math.max(1L, Math.round(lastPtsUs / 1_000_000.0));
+            succeeded = true;
             return new TrimmedClip(clipId, outFile, totalBytes, actualSec);
         } catch (Throwable t) {
             AppLog.w(TAG, "trimLosslessClip failed for " + source.getName() + ": " + t);
-            //noinspection ResultOfMethodCallIgnored
-            outFile.delete();
             return null;
         } finally {
             if (muxer != null) {
@@ -446,6 +444,10 @@ public final class UsbVideoExporter {
                     muxer.release();
                 } catch (Throwable ignored) {
                 }
+            }
+            if (!succeeded) {
+                //noinspection ResultOfMethodCallIgnored
+                outFile.delete();
             }
             try {
                 extractor.release();

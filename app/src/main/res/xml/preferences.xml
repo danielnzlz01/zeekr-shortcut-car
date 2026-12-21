@@ -379,10 +379,6 @@
                 android:summary="@string/auto_sunshade_summary_off" />
 
             <Preference
-                android:key="pref_auto_sunshade_phone"
-                android:title="@string/auto_sunshade_phone_title" />
-
-            <Preference
                 android:key="pref_auto_sunshade_location"
                 android:title="@string/auto_sunshade_location_title" />
 

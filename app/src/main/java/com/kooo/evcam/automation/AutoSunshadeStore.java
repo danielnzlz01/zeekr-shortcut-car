@@ -17,8 +17,6 @@ public final class AutoSunshadeStore {
 
     private static final String PREFS = "auto_sunshade";
     private static final String K_ENABLED = "enabled";
-    private static final String K_PHONE_MAC = "phone_mac";
-    private static final String K_PHONE_NAME = "phone_name";
     private static final String K_LAT = "lat";
     private static final String K_LON = "lon";
     private static final String K_SUNRISE_OFFSET = "sunrise_offset_min";
@@ -46,22 +44,6 @@ public final class AutoSunshadeStore {
 
     public void setEnabled(boolean value) {
         prefs.edit().putBoolean(K_ENABLED, value).apply();
-    }
-
-    /** Empty string means "any paired phone". */
-    public String phoneMac() {
-        return prefs.getString(K_PHONE_MAC, "").trim();
-    }
-
-    public String phoneName() {
-        return prefs.getString(K_PHONE_NAME, "").trim();
-    }
-
-    public void setPhone(String mac, String name) {
-        prefs.edit()
-                .putString(K_PHONE_MAC, mac == null ? "" : mac.trim())
-                .putString(K_PHONE_NAME, name == null ? "" : name.trim())
-                .apply();
     }
 
     public double lat() {

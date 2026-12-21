@@ -406,33 +406,70 @@ public final class DiagEnglishTranslator {
             {"的录像输出随相机关：录制器放掉（停放", " recording output closed with camera: recorder released (stopped"},
             {"录制器停放（编码器放掉），录像输出留在会话里，等下一次本来要动通道或关相机时一起摘",
                     "recorder stopped (encoder released), recording output kept in session until next reconfigure/close"},
+            {"停滞监控", "Stall monitor"},
+            {"停止录像", "stop recording"},
             {"停录：", "Stop recording: "},
+            {"停止", "stop"},
             {"照常关", "closing normally"},
             {"已关（", "closed ("},
             {"（熄屏：座舱放开）", " (screen-off: cabin released)"},
             {"关相机小结：", "Camera close summary: "},
             {"关相机：", "Close cameras: "},
-            {"这一次开 ", "this session open "},
+            {"这一次开", "this session open"},
             {"这一次录像：", "this recording: "},
             {"带走留着的输出：", "released retained outputs: "},
             {"没为摘输出重建过", "no rebuild needed for output removal"},
             {"重配 ", "reconfig "},
             {"加输出 ", "added outputs "},
-            {"摘死 ", "pruned dead "},
+            {"摘死", "pruned dead"},
             {"救援 ", "recoveries "},
             {"相机都关，没有要盯的，停下，", "all cameras closed, nothing to monitor, paused, "},
+            {"相机都关", "all cameras closed"},
+            {"没有要盯的", "nothing to monitor"},
+            {"停下", "paused"},
             {"之前先等它的录像输出（录制器在建，最多", "waiting for its recording output first (recorder starting, max"},
             {"之前等录像输出：", "waited for recording output: "},
             {"带着录像输出开", "opening with recording output"},
+            {"的录像输出随相机关：", " recording output closed with camera: "},
+            {"录制器放掉", "recorder released"},
+            {"交给管线留着，等离开会话再放", "handed to pipeline, released on session exit"},
+            {"等离开会话再放", "released on session exit"},
+            {"交给管线留着", "handed to pipeline"},
+            {"交给", "handed to "},
+            {"停着车", "parked"},
+            {"哨兵模式没开", "sentry mode off"},
+            {"模式没开", "mode off"},
+            {"亮屏后恢复录像", "will resume recording on screen-on"},
+            {"后恢复录像", " -> will resume recording"},
+            {"车机拿过它", "head-unit held it"},
+            {"盲区指示灯亮", "blind-spot lamp on"},
+            {"边框：黄", "border: yellow"},
+            {"边框：", "border: "},
+            {"边框", "border"},
+            {"，闪", ", flashing"},
+            {"闪", "flashing"},
+            {"加入", "joined"},
+            {"退出", "left"},
+            {"上次重置", "last reset"},
+            {"上一次重置", "last reset"},
+            {"小时", "h"},
+            {"分前", "m ago"},
+            {"打开", "open"},
+            {"，关 ", ", close "},
+            {"关 ", "close "},
             {"秒前变过；", "s ago; "},
             {"收好", "finalized"},
-            {"放开", "released"},
+            {"放开", " released"},
             {"停放", "stop"},
             {"停的", "stopped"},
+            {"停 ", "stop "},
             {"文件 ", "file "},
+            {"（留 ", " (kept "},
+            {"（留", " (kept "},
             {"留 ", "kept "},
+            {"死：", "dead: "},
             {"死 ", "dead "},
-            {"上一次重置", "last reset"},
+            {"死", "dead"},
             {"个（", " ("},
             {"点火 ", "ignition "},
             {"变过；", " ago; "},
@@ -457,7 +494,6 @@ public final class DiagEnglishTranslator {
             {"要录", "wants recording"},
             {"不在", "unavailable"},
             {"还在", "still active"},
-            {"（", " ("},
 
             // --- Common Residual Terms (ordered longest-first) ---
             {"（录 环视、后座舱）", " (rec surround, rear-cabin)"},
@@ -534,7 +570,7 @@ public final class DiagEnglishTranslator {
             {"该开：", "shouldOpen: "},
             {"实际：", "actual: "},
             {"开着 ", "open for "},
-            {"在出画面", "streaming"},
+            {"在出画面", " streaming"},
             {"被拿着：", "contended: "},
             {"来历：", "history: "},
             {"没有", "none"},
@@ -556,9 +592,28 @@ public final class DiagEnglishTranslator {
             {"、", ", "}
     };
 
-    static {
-        // Ensure strictly longest-first ordering so compound phrases always win.
+    private static final java.util.Map<Character, String[][]> PHRASES_BY_FIRST_CHAR = buildIndex();
+
+    private static java.util.Map<Character, String[][]> buildIndex() {
         Arrays.sort(PHRASES, (a, b) -> Integer.compare(b[0].length(), a[0].length()));
+        java.util.Map<Character, java.util.List<String[]>> grouped = new java.util.HashMap<>();
+        for (String[] pair : PHRASES) {
+            if (pair == null || pair.length < 2 || pair[0] == null || pair[0].isEmpty()) {
+                continue;
+            }
+            char first = pair[0].charAt(0);
+            java.util.List<String[]> list = grouped.get(first);
+            if (list == null) {
+                list = new java.util.ArrayList<>();
+                grouped.put(first, list);
+            }
+            list.add(pair);
+        }
+        java.util.Map<Character, String[][]> out = new java.util.HashMap<>(grouped.size() * 2);
+        for (java.util.Map.Entry<Character, java.util.List<String[]>> e : grouped.entrySet()) {
+            out.put(e.getKey(), e.getValue().toArray(new String[0][]));
+        }
+        return out;
     }
 
     private DiagEnglishTranslator() {
@@ -566,7 +621,31 @@ public final class DiagEnglishTranslator {
 
     /** Returns true if the input contains any CJK Unified Ideograph. */
     public static boolean containsCjk(String text) {
-        return text != null && !text.isEmpty() && CJK_PATTERN.matcher(text).find();
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        for (int i = 0, n = text.length(); i < n; i++) {
+            char c = text.charAt(i);
+            if (c >= '\u4e00' && c <= '\u9fff') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean needsTranslation(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        for (int i = 0, n = text.length(); i < n; i++) {
+            char c = text.charAt(i);
+            if ((c >= '\u4e00' && c <= '\u9fff')
+                    || (c >= '\u3000' && c <= '\u303f')
+                    || (c >= '\uff00' && c <= '\uffef')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -576,7 +655,7 @@ public final class DiagEnglishTranslator {
         if (input == null || input.isEmpty()) {
             return input == null ? "" : input;
         }
-        if (!containsCjk(input)) {
+        if (!needsTranslation(input)) {
             return input;
         }
         StringBuilder out = new StringBuilder(input.length() + 256);
@@ -586,7 +665,7 @@ public final class DiagEnglishTranslator {
             int nl = input.indexOf('\n', start);
             int end = nl < 0 ? len : nl;
             String line = input.substring(start, end);
-            if (containsCjk(line)) {
+            if (needsTranslation(line)) {
                 out.append(translateLine(line));
             } else {
                 out.append(line);
@@ -602,14 +681,36 @@ public final class DiagEnglishTranslator {
     }
 
     private static String translateLine(String line) {
-        String s = line;
-        for (String[] pair : PHRASES) {
-            if (s.contains(pair[0])) {
-                s = s.replace(pair[0], pair[1]);
+        int len = line.length();
+        StringBuilder sb = new StringBuilder(len + 32);
+        int i = 0;
+        while (i < len) {
+            char c = line.charAt(i);
+            String[][] candidates = PHRASES_BY_FIRST_CHAR.get(c);
+            String matchedReplacement = null;
+            int matchedLen = 0;
+            if (candidates != null) {
+                for (String[] pair : candidates) {
+                    String key = pair[0];
+                    int kLen = key.length();
+                    if (i + kLen <= len && line.regionMatches(i, key, 0, kLen)) {
+                        matchedReplacement = pair[1];
+                        matchedLen = kLen;
+                        break;
+                    }
+                }
+            }
+            if (matchedLen > 0) {
+                sb.append(matchedReplacement);
+                i += matchedLen;
+            } else {
+                sb.append(c);
+                i++;
             }
         }
         // Clean up minor double-spacing introduced by adjacent fullwidth replacements.
-        s = s.replace("  (", " (").replace("( ", "(").replace(" )", ")");
+        String s = sb.toString();
+        s = s.replace("  (", " (").replace("( ", "(").replace(" )", ")").replace("  ", " ");
         return s;
     }
 

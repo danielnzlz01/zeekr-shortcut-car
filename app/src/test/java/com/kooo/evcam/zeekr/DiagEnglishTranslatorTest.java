@@ -99,6 +99,29 @@ public class DiagEnglishTranslatorTest {
     }
 
     @Test
+    public void translatesLiveBundleResidualLinesToZeroCjk() {
+        String liveResidual = String.join("\n",
+                "    会话：配好 1 分 1 秒前；要的 预览（46 秒前）、录像（7 分 44 秒前）；留着 HUD 盲区画面（50 秒前）；死：没有；交给管线留着，等离开会话再放：HUD 盲区画面",
+                "    来历：上一次重置以来开过 7 台（上次重置：head-unit boot，12-20 15:18:10）；最近开的那一台是第 7 台；最后一次关完：没有记录",
+                "12-20 15:11:51.333  盲区画面（HUD）「右」边框：黄（盲区指示灯亮，往这一侧打着转向灯），闪",
+                "12-20 17:19:59.097  环视：车机重新初始化后第 5 次打开（上次重置：head-unit boot，12-20 15:18:10，2 小时 1 分前）",
+                "12-19 01:26:28.545  录像：CameraKeeper decided dark-stop（停着车，哨兵模式没开，环视放开）：stopping recording now；亮屏后恢复录像",
+                "12-19 01:26:28.962  停止录像：后座舱 文件 20261219_012528_cabinrear.mp4 收好；这一次录像：环视 加入 3 次，退出 3 次",
+                "12-19 01:26:29.031  录像：相机 2（环视）的录像输出随相机关：录制器放掉（停 0.1 秒）",
+                "12-19 01:26:29.175  关相机小结：环视 这一次开 30 分 6 秒：重配 0 次（加输出 0、摘死 0、救援 0），没为摘输出重建过",
+                "12-19 01:26:31.197  停滞监控：熄屏 30 秒，相机都关，没有要盯的，停下",
+                "12-19 09:32:36.461  通道：我们上一次关它 486 分 8 秒前，关 0.1 秒；车机拿过它 162 分 57 秒，40 分 10 秒前放开；环视在出画面"
+        );
+        String out = DiagEnglishTranslator.translate(liveResidual);
+        assertFalse("Expected zero CJK chars in live bundle lines, got:\n" + out,
+                DiagEnglishTranslator.containsCjk(out));
+        assertFalse("Expected no '上x重置' corruption, got:\n" + out, out.contains("上x重置"));
+        assertTrue(out.contains("last reset"));
+        assertTrue(out.contains("handed to pipeline, release on session exit"));
+        assertTrue(out.contains("head-unit held it"));
+    }
+
+    @Test
     public void leavesPureAsciiUnchanged() {
         String ascii = "app 4.25.5.52-alpha+dev.8dffeb2 recording=true cameraUsable=true";
         assertEquals(ascii, DiagEnglishTranslator.translate(ascii));

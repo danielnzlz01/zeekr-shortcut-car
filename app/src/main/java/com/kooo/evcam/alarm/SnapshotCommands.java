@@ -65,7 +65,7 @@ import java.util.concurrent.Executors;
  * <ul>
  *   <li>只在车机醒着且允许工作时保持流连接：车主在车上（{@code !ScreenState.dark()}），或哨兵模式熄屏持续录制正在录。</li>
  *   <li>其余停车休眠时段立即断开流连接，不占用后台网络与唤醒资源。</li>
- *   <li>超过 60 秒的陈旧命令直接丢弃；限流：最短间隔 15 秒、每小时最多 40 次、High 画质每小时最多 10 次。</li>
+ *   <li>超过 120 秒的陈旧命令直接丢弃；限流：最短间隔 15 秒、每小时最多 40 次、High 画质每小时最多 10 次。</li>
  *   <li>最近一次抓拍缓存保留 15 分钟供 {@code enhance} 复发同一时刻的高清或单路视角；{@code event} 可按时间戳从 U 盘找回历史哨兵原图。</li>
  *   <li>话题名与服务器绝不写入日志或黑匣子。</li>
  * </ul>
@@ -203,7 +203,6 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         USB_VIDEO_CHUNK("usb_video_chunk"),
         SYNC_LOGS("sync_logs"),
         HUD_CFG("hud_cfg"),
-        HVAC_PROBE("hvac_probe"),
         DIAG_JSON("diag_json"),
         DIAG_STATE("diag_state"),
         PARK_PHOTO("park_photo");
@@ -240,7 +239,6 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "usb_video_chunk": return USB_VIDEO_CHUNK;
                 case "sync_logs": return SYNC_LOGS;
                 case "hud_cfg": return HUD_CFG;
-                case "hvac_probe": return HVAC_PROBE;
                 case "diag_json": return DIAG_JSON;
                 case "diag_state": return DIAG_STATE;
                 case "park_photo": return PARK_PHOTO;
@@ -844,10 +842,6 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return NtfyRequest.TAGS_STATUS + ",req_" + reqId;
     }
 
-    public static String hvacProbeTags(String reqId, boolean ok) {
-        return "car,hvac_probe,ack,req_" + reqId + (ok ? ",ok" : ",error");
-    }
-
     public static String diagJsonTags(String reqId, boolean ok) {
         return "car,diag_json,ack,req_" + reqId + (ok ? ",ok" : ",error");
     }
@@ -1268,6 +1262,11 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService ntfyWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "SnapshotNtfyWorker");
+        t.setDaemon(true);
+        return t;
+    });
     private final ExecutorService diagWorker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "SnapshotDiagWorker");
         t.setDaemon(true);
@@ -1275,6 +1274,34 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     });
     private final RateLimiter rateLimiter = new RateLimiter();
     private final LastCaptureCache captureCache = new LastCaptureCache();
+
+    private static final class ParkPhotoSnapshot {
+        final byte[] jpeg;
+        final long capturedElapsedMs;
+        final long capturedEpochSec;
+        final double lat;
+        final double lon;
+
+        ParkPhotoSnapshot(byte[] jpeg, long capturedElapsedMs, long capturedEpochSec, double lat, double lon) {
+            this.jpeg = jpeg;
+            this.capturedElapsedMs = capturedElapsedMs;
+            this.capturedEpochSec = capturedEpochSec;
+            this.lat = lat;
+            this.lon = lon;
+        }
+    }
+
+    private static final class UsbPhotoCacheEntry {
+        final String key;
+        final byte[] jpeg;
+        final long cachedElapsedMs;
+
+        UsbPhotoCacheEntry(String key, byte[] jpeg, long cachedElapsedMs) {
+            this.key = key == null ? "" : key;
+            this.jpeg = jpeg;
+            this.cachedElapsedMs = cachedElapsedMs;
+        }
+    }
 
     private Context app;
     private boolean hooksInstalled;
@@ -1295,17 +1322,53 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     private boolean wasDrivingObserved = false;
     private boolean wasDrivingForParkPhoto = false;
     private long lastAutoParkPhotoAttemptMs = 0L;
-    private volatile byte[] lastParkPhotoJpeg;
-    private volatile long lastParkPhotoCapturedElapsedMs = 0L;
-    private volatile long lastParkPhotoCapturedEpochSec = 0L;
-    private volatile double lastParkPhotoLat = Double.NaN;
-    private volatile double lastParkPhotoLon = Double.NaN;
+    private volatile ParkPhotoSnapshot lastParkPhoto;
     private volatile long lastDeliveredBtParkPhotoElapsedMs = 0L;
     private volatile long lastPushedParkPhotoElapsedMs = 0L;
 
-    private volatile String lastUsbPhotoCacheKey = "";
-    private volatile byte[] lastUsbPhotoCacheJpeg;
-    private volatile long lastUsbPhotoCacheElapsedMs = 0L;
+    private volatile UsbPhotoCacheEntry lastUsbPhotoCache;
+
+    private final Runnable clearParkPhotoCacheTask = () -> {
+        ParkPhotoSnapshot snap = lastParkPhoto;
+        if (snap != null && !isParkPhotoFresh(snap.jpeg, snap.capturedElapsedMs, SystemClock.elapsedRealtime())) {
+            lastParkPhoto = null;
+        }
+    };
+    private final Runnable clearUsbPhotoCacheTask = () -> {
+        UsbPhotoCacheEntry entry = lastUsbPhotoCache;
+        if (entry != null && !isUsbPhotoCacheFresh(
+                entry.key, entry.jpeg, entry.cachedElapsedMs, entry.key, SystemClock.elapsedRealtime())) {
+            lastUsbPhotoCache = null;
+        }
+    };
+    private final Runnable clearStagedDiagCacheTask = () -> {
+        StagedDiagSnapshot snap = this.stagedDiag;
+        if (snap != null && (SystemClock.elapsedRealtime() - snap.stagedAtElapsedMs) > STAGED_DIAG_TTL_MS) {
+            this.stagedDiag = null;
+        }
+    };
+
+    private void scheduleParkPhotoCacheEviction() {
+        main.removeCallbacks(clearParkPhotoCacheTask);
+        main.postDelayed(clearParkPhotoCacheTask, PARK_PHOTO_TTL_MS + 1_000L);
+    }
+
+    private void scheduleUsbPhotoCacheEviction() {
+        main.removeCallbacks(clearUsbPhotoCacheTask);
+        main.postDelayed(clearUsbPhotoCacheTask, USB_PHOTO_CACHE_TTL_MS + 1_000L);
+    }
+
+    private void scheduleStagedDiagEviction() {
+        main.removeCallbacks(clearStagedDiagCacheTask);
+        main.postDelayed(clearStagedDiagCacheTask, STAGED_DIAG_TTL_MS + 1_000L);
+    }
+
+    private void evictTransientCachesOnSleep() {
+        main.removeCallbacks(clearUsbPhotoCacheTask);
+        main.removeCallbacks(clearStagedDiagCacheTask);
+        lastUsbPhotoCache = null;
+        stagedDiag = null;
+    }
 
     static final long PARK_PHOTO_SETTLE_MS = 1_500L;
     static final long PARK_PHOTO_TTL_MS = 15L * 60_000L;
@@ -1640,11 +1703,32 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         main.post(this::forceReconnectForNetworkChange);
     }
 
-    private volatile String stagedDiagFileName = "";
-    private volatile byte[] stagedDiagBytes;
-    private volatile byte[] stagedDiagGzipBytes;
-    private volatile long stagedDiagAtElapsedMs = 0L;
-    private volatile boolean stagedDiagManual = false;
+    private static final class StagedDiagSnapshot {
+        final String fileName;
+        final byte[] rawBytes;
+        final byte[] gzipBytes;
+        final long stagedAtElapsedMs;
+        final boolean manual;
+
+        StagedDiagSnapshot(String fileName, byte[] rawBytes, byte[] gzipBytes,
+                           long stagedAtElapsedMs, boolean manual) {
+            this.fileName = fileName == null ? "" : fileName;
+            this.rawBytes = rawBytes;
+            this.gzipBytes = gzipBytes;
+            this.stagedAtElapsedMs = stagedAtElapsedMs;
+            this.manual = manual;
+        }
+
+        StagedDiagSnapshot withGzip(byte[] gz) {
+            return new StagedDiagSnapshot(fileName, rawBytes, gz, stagedAtElapsedMs, manual);
+        }
+
+        StagedDiagSnapshot withoutManualFlag() {
+            return new StagedDiagSnapshot(fileName, rawBytes, gzipBytes, stagedAtElapsedMs, false);
+        }
+    }
+
+    private volatile StagedDiagSnapshot stagedDiag;
     private static final long STAGED_DIAG_TTL_MS = 3 * 60_000L;
     private static final long STAGED_DIAG_MANUAL_TTL_MS = 30_000L;
 
@@ -1674,11 +1758,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
         Context appCtx = context.getApplicationContext();
         SnapshotCommands inst = instance();
-        inst.stagedDiagFileName = fileName == null ? "" : fileName;
-        inst.stagedDiagBytes = utf8Bytes;
-        inst.stagedDiagGzipBytes = null;
-        inst.stagedDiagAtElapsedMs = SystemClock.elapsedRealtime();
-        inst.stagedDiagManual = true;
+        inst.stagedDiag = new StagedDiagSnapshot(fileName, utf8Bytes, null, SystemClock.elapsedRealtime(), true);
+        inst.scheduleStagedDiagEviction();
         CarBtBridgeServer.start(appCtx);
     }
 
@@ -1775,25 +1856,48 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return ignitionCode == Signal.IGNITION_ON && Boolean.FALSE.equals(screenPowerEventDark);
     }
 
+    private volatile AppConfig cachedCfg;
+
+    private AppConfig cachedAppConfig(Context ctx) {
+        AppConfig c = cachedCfg;
+        if (c == null && ctx != null) {
+            c = new AppConfig(ctx.getApplicationContext());
+            cachedCfg = c;
+        }
+        return c;
+    }
+
     private boolean canListenNow() {
         if (app == null) {
             return false;
         }
+        boolean ready = AlertStore.of(app).ready();
+        boolean exited = UserExit.isExited(app);
+        if (!ready || exited) {
+            return false;
+        }
+        boolean parked = Parked.is();
+        boolean screenDark = ScreenState.dark();
+        boolean androidOff = ScreenState.androidOff();
+        boolean driving = isDrivingNow();
         Readings r = Telemetry.get().readings();
         Integer sentryCode = r != null
                 ? com.kooo.evcam.telemetry.Sentry.forDecisions(r.code(Signal.SENTRY_MODE))
                 : null;
         boolean ignitionAwake = r != null && Telemetry.get().carLinkConnected()
                 && isIgnitionAwake(r.code(Signal.IGNITION), r.bool(Signal.SCREEN_POWER_EVENT));
+        boolean recInDark = (parked || screenDark)
+                && !(!androidOff && (driving || ignitionAwake))
+                && recordingInDark(app);
         return shouldListen(
-                AlertStore.of(app).ready(),
-                UserExit.isExited(app),
-                Parked.is(),
-                ScreenState.dark(),
-                ScreenState.androidOff(),
-                recordingInDark(app),
+                ready,
+                exited,
+                parked,
+                screenDark,
+                androidOff,
+                recInDark,
                 sentryCode,
-                isDrivingNow(),
+                driving,
                 ignitionAwake
         );
     }
@@ -1855,9 +1959,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return awakeInCar || driving || recordingInDark || sentryAwake;
     }
 
-    private static boolean recordingInDark(Context app) {
+    private boolean recordingInDark(Context app) {
         try {
-            return new AppConfig(app).isScreenOffKeepRecording() && CameraKeeper.get(app).isRecording();
+            AppConfig cfg = cachedAppConfig(app);
+            return cfg != null && cfg.isScreenOffKeepRecording() && CameraKeeper.get(app).isRecording();
         } catch (RuntimeException e) {
             return false;
         }
@@ -1928,10 +2033,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private volatile long streamStartedAtMs = 0L;
+    private boolean streamWatchdogScheduled = false;
 
     private final Runnable streamWatchdogRunnable = new Runnable() {
         @Override
         public void run() {
+            streamWatchdogScheduled = false;
             if (!canListenNow()) {
                 return;
             }
@@ -1947,10 +2054,16 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 refresh();
                 return;
             }
-            main.removeCallbacks(this);
-            main.postDelayed(this, STREAM_WATCHDOG_INTERVAL_MS);
+            scheduleStreamWatchdogIfNeeded();
         }
     };
+
+    private void scheduleStreamWatchdogIfNeeded() {
+        if (!streamWatchdogScheduled) {
+            streamWatchdogScheduled = true;
+            main.postDelayed(streamWatchdogRunnable, STREAM_WATCHDOG_INTERVAL_MS);
+        }
+    }
 
     private void refresh() {
         if (!canListenNow()) {
@@ -1967,8 +2080,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
         CarBtBridgeServer.start(app);
         if (streamThread != null && streamThread.isAlive()) {
-            main.removeCallbacks(streamWatchdogRunnable);
-            main.postDelayed(streamWatchdogRunnable, STREAM_WATCHDOG_INTERVAL_MS);
+            scheduleStreamWatchdogIfNeeded();
             return;
         }
         long gen = ++streamGeneration;
@@ -1980,12 +2092,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         streamThread = t;
         t.start();
         main.removeCallbacks(streamWatchdogRunnable);
-        main.postDelayed(streamWatchdogRunnable, STREAM_WATCHDOG_INTERVAL_MS);
+        streamWatchdogScheduled = false;
+        scheduleStreamWatchdogIfNeeded();
         BlackBox.note("Remote bridge: started listening on ntfy command stream");
     }
 
     private void stopStream() {
         main.removeCallbacks(streamWatchdogRunnable);
+        streamWatchdogScheduled = false;
         streamGeneration++;
         lastStreamActivityMs = 0L;
         streamStartedAtMs = 0L;
@@ -2267,17 +2381,6 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             sendDiagStateReply(spec.reqId, sink);
             return;
         }
-        if (spec.kind == CommandKind.HVAC_PROBE) {
-            if (!rateLimiter.rememberIfNew(spec.reqId)) {
-                if (sink != null) {
-                    sink.onReply(false, spec.reqId, hvacProbeTags(spec.reqId, false),
-                            "Duplicate request", "Command already processed", 0L, null);
-                }
-                return;
-            }
-            sendHvacProbeReply(spec.reqId, sink);
-            return;
-        }
         if (spec.kind == CommandKind.STATUS) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
                 if (sink != null) {
@@ -2429,7 +2532,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         if (spec.kind == CommandKind.PARK_PHOTO) {
             if (!rateLimiter.rememberIfNew(spec.reqId)) {
                 if (sink != null) {
-                    sink.onReply(false, spec.reqId, "car,park_photo,err,req_" + spec.reqId,
+                    sink.onReply(false, spec.reqId, "car,park_photo,error,req_" + spec.reqId,
                             "Duplicate request", "Command already processed", 0L, null);
                 }
                 return;
@@ -2734,40 +2837,40 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private void sendSunshadeAck(CommandSpec spec, CarMoves.Result res, String detail, ReplySink sink) {
-        worker.execute(() -> {
-            boolean ok = res == CarMoves.Result.DONE;
-            String title = "Sunshade " + spec.sunshadeAction + (ok ? " OK" : " failed");
-            String body = res + (detail == null || detail.isEmpty() ? "" : " · " + detail);
-            if (sink != null) {
-                sink.onReply(ok, spec.reqId, sunshadeReplyTags(spec, ok), title, body, 0L, null);
-                return;
-            }
+        boolean ok = res == CarMoves.Result.DONE;
+        String title = "Sunshade " + spec.sunshadeAction + (ok ? " OK" : " failed");
+        String body = res + (detail == null || detail.isEmpty() ? "" : " · " + detail);
+        if (sink != null) {
+            sink.onReply(ok, spec.reqId, sunshadeReplyTags(spec, ok), title, body, 0L, null);
+            return;
+        }
+        ntfyWorker.execute(() -> {
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, sunshadeReplyTags(spec, ok), NtfyRequest.PRIORITY_LOW);
         });
     }
 
     private void sendSunshadeSkippedManualAck(CommandSpec spec, ReplySink sink) {
-        worker.execute(() -> {
-            String tags = sunshadeReplyTags(spec, true) + ",skipped_manual";
-            String title = "Sunshade skipped (manual override)";
-            String body = "Manual override active for this drive";
-            if (sink != null) {
-                sink.onReply(true, spec.reqId, tags, title, body, 0L, null);
-                return;
-            }
+        String tags = sunshadeReplyTags(spec, true) + ",skipped_manual";
+        String title = "Sunshade skipped (manual override)";
+        String body = "Manual override active for this drive";
+        if (sink != null) {
+            sink.onReply(true, spec.reqId, tags, title, body, 0L, null);
+            return;
+        }
+        ntfyWorker.execute(() -> {
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, tags, NtfyRequest.PRIORITY_LOW);
         });
     }
 
     private void sendCfgAck(String reqId, long cfgVersion, boolean ok, String detail, ReplySink sink) {
-        worker.execute(() -> {
-            String body = detail == null ? "ok" : detail;
-            if (sink != null) {
-                sink.onReply(ok, reqId, cfgAckTags(reqId, cfgVersion, ok), "Car config synced", body, cfgVersion, null);
-                return;
-            }
+        String body = detail == null ? "ok" : detail;
+        if (sink != null) {
+            sink.onReply(ok, reqId, cfgAckTags(reqId, cfgVersion, ok), "Car config synced", body, cfgVersion, null);
+            return;
+        }
+        ntfyWorker.execute(() -> {
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText("Car config synced", body, cfgAckTags(reqId, cfgVersion, ok), NtfyRequest.PRIORITY_LOW);
         });
@@ -2824,8 +2927,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 sink.onReply(true, reqId, statusReplyTags(reqId), "Live car status", json, cfgStore.cfgVersion(), null);
                 return;
             }
-            AlertChannel channel = AlertStore.of(app).channel();
-            channel.sendText("Live car status", json, statusReplyTags(reqId), NtfyRequest.PRIORITY_LOW);
+            ntfyWorker.execute(() -> {
+                AlertChannel channel = AlertStore.of(app).channel();
+                channel.sendText("Live car status", json, statusReplyTags(reqId), NtfyRequest.PRIORITY_LOW);
+            });
         });
     }
 
@@ -2836,8 +2941,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 sink.onReply(true, reqId, diagStateTags(reqId, true), "Car diag state", json, 0L, null);
                 return;
             }
-            AlertChannel channel = AlertStore.of(app).channel();
-            channel.sendText("Car diag state", json, diagStateTags(reqId, true), NtfyRequest.PRIORITY_MIN);
+            ntfyWorker.execute(() -> {
+                AlertChannel channel = AlertStore.of(app).channel();
+                channel.sendText("Car diag state", json, diagStateTags(reqId, true), NtfyRequest.PRIORITY_MIN);
+            });
         });
     }
 
@@ -2919,18 +3026,6 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         return root.toString();
     }
 
-    private void sendHvacProbeReply(String reqId, ReplySink sink) {
-        worker.execute(() -> {
-            String probe = CarMoves.hvacLiveProbeText(Telemetry.get().carAccess());
-            if (sink != null) {
-                sink.onReply(true, reqId, hvacProbeTags(reqId, true), "Car HVAC probe", probe, 0L, null);
-                return;
-            }
-            AlertChannel channel = AlertStore.of(app).channel();
-            channel.sendText("Car HVAC probe", probe, hvacProbeTags(reqId, true), NtfyRequest.PRIORITY_MIN);
-        });
-    }
-
     private void sendDiagJsonReply(CommandSpec spec, ReplySink sink) {
         final Context ctx = app;
         if (sink == null) {
@@ -2964,46 +3059,50 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
         diagWorker.execute(() -> {
             try {
-                byte[] rawBytes = null;
-                byte[] cachedGz = null;
-                String fileName = "";
                 long nowElapsed = SystemClock.elapsedRealtime();
-                byte[] staged = stagedDiagBytes;
-                long ageMs = stagedDiagAtElapsedMs > 0L ? (nowElapsed - stagedDiagAtElapsedMs) : -1L;
-                if (shouldReuseStagedDiag(
-                        staged != null && staged.length > 0, ageMs, offset, stagedDiagManual, reuseRequested)) {
-                    rawBytes = staged;
-                    cachedGz = stagedDiagGzipBytes;
-                    fileName = stagedDiagFileName;
-                    if (offset <= 0) {
-                        stagedDiagManual = false;
+                StagedDiagSnapshot snap = stagedDiag;
+                StagedDiagSnapshot active = null;
+                if (snap != null) {
+                    long ageMs = snap.stagedAtElapsedMs > 0L ? (nowElapsed - snap.stagedAtElapsedMs) : -1L;
+                    if (shouldReuseStagedDiag(
+                            snap.rawBytes != null && snap.rawBytes.length > 0,
+                            ageMs, offset, snap.manual, reuseRequested)) {
+                        active = snap;
+                        if (offset <= 0 && snap.manual) {
+                            StagedDiagSnapshot consumed = snap.withoutManualFlag();
+                            if (stagedDiag == snap) {
+                                stagedDiag = consumed;
+                            }
+                            active = consumed;
+                        }
                     }
                 }
-                if (rawBytes == null) {
+                if (active == null) {
                     String textReport = com.kooo.evcam.zeekr.DiagnosticsCollector.collect(ctx);
                     String json = com.kooo.evcam.zeekr.DiagnosticsJson.build(ctx, textReport);
-                    rawBytes = json.getBytes(StandardCharsets.UTF_8);
-                    fileName = "zeekr_diagnostics_"
+                    byte[] rawBytes = json.getBytes(StandardCharsets.UTF_8);
+                    String fileName = "zeekr_diagnostics_"
                             + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
                             + ".json";
-                    stagedDiagFileName = fileName;
-                    stagedDiagBytes = rawBytes;
-                    stagedDiagGzipBytes = null;
-                    stagedDiagAtElapsedMs = SystemClock.elapsedRealtime();
-                    stagedDiagManual = false;
+                    active = new StagedDiagSnapshot(fileName, rawBytes, null, SystemClock.elapsedRealtime(), false);
+                    stagedDiag = active;
+                    scheduleStagedDiagEviction();
                 }
-                if (fileName == null || fileName.isEmpty()) {
-                    fileName = "zeekr_diagnostics_"
-                            + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
-                            + ".json";
-                }
+                String fileName = (active.fileName == null || active.fileName.isEmpty())
+                        ? ("zeekr_diagnostics_"
+                                + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
+                                + ".json")
+                        : active.fileName;
+                byte[] rawBytes = active.rawBytes;
                 byte[] fullWireBytes = rawBytes;
                 boolean gzipped = false;
                 if (wantGzip && rawBytes.length > 1024) {
-                    byte[] gz = cachedGz;
+                    byte[] gz = active.gzipBytes;
                     if (gz == null || gz.length == 0) {
                         gz = CarBtBridgeServer.gzipBytes(rawBytes);
-                        stagedDiagGzipBytes = gz;
+                        if (stagedDiag == active) {
+                            stagedDiag = active.withGzip(gz);
+                        }
                     }
                     if (gz.length > 0 && gz.length < rawBytes.length) {
                         fullWireBytes = gz;
@@ -3160,32 +3259,32 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private void sendSecureAck(String reqId, CarMoves.Result res, String detail, ReplySink sink) {
-        worker.execute(() -> {
-            boolean ok = res == CarMoves.Result.DONE;
-            String title = ok ? "Car closed & locked" : "Close & secure incomplete";
-            String body = detail == null || detail.trim().isEmpty()
-                    ? String.valueOf(res)
-                    : res + ": " + detail.trim();
-            if (sink != null) {
-                sink.onReply(ok, reqId, secureAckTags(reqId, ok), title, body, 0L, null);
-                return;
-            }
+        boolean ok = res == CarMoves.Result.DONE;
+        String title = ok ? "Car closed & locked" : "Close & secure incomplete";
+        String body = detail == null || detail.trim().isEmpty()
+                ? String.valueOf(res)
+                : res + ": " + detail.trim();
+        if (sink != null) {
+            sink.onReply(ok, reqId, secureAckTags(reqId, ok), title, body, 0L, null);
+            return;
+        }
+        ntfyWorker.execute(() -> {
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, secureAckTags(reqId, ok), NtfyRequest.PRIORITY_DEFAULT);
         });
     }
 
     private void sendFindAck(String reqId, CarMoves.Result res, String detail, ReplySink sink) {
-        worker.execute(() -> {
-            boolean ok = res == CarMoves.Result.DONE;
-            String title = ok ? "Lights flashed" : "Light flash unavailable";
-            String body = detail == null || detail.trim().isEmpty()
-                    ? String.valueOf(res)
-                    : res + ": " + detail.trim();
-            if (sink != null) {
-                sink.onReply(ok, reqId, findAckTags(reqId, ok), title, body, 0L, null);
-                return;
-            }
+        boolean ok = res == CarMoves.Result.DONE;
+        String title = ok ? "Lights flashed" : "Light flash unavailable";
+        String body = detail == null || detail.trim().isEmpty()
+                ? String.valueOf(res)
+                : res + ": " + detail.trim();
+        if (sink != null) {
+            sink.onReply(ok, reqId, findAckTags(reqId, ok), title, body, 0L, null);
+            return;
+        }
+        ntfyWorker.execute(() -> {
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, findAckTags(reqId, ok), NtfyRequest.PRIORITY_LOW);
         });
@@ -3239,7 +3338,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         final boolean finalLights = lights;
         final com.kooo.evcam.sound.CarVoicePlayer.Target target =
                 com.kooo.evcam.sound.CarVoicePlayer.Target.fromWire(targetWire);
-        worker.execute(() -> {
+        ExecutorService exec = (directBinary != null && directBinary.length >= 44) ? worker : ntfyWorker;
+        exec.execute(() -> {
             byte[] wav = (directBinary != null && directBinary.length >= 44)
                     ? directBinary
                     : downloadBoundedAudioWav(spec.attachmentUrl, 512 * 1024);
@@ -3275,7 +3375,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             sendWarnAck(spec.reqId, false, "Invalid deterrence audio slot", sink);
             return;
         }
-        worker.execute(() -> {
+        ExecutorService exec = (finalClear || (directBinary != null && directBinary.length >= 44)) ? worker : ntfyWorker;
+        exec.execute(() -> {
             if (finalClear) {
                 com.kooo.evcam.sound.DeterAudioStore.deleteSlot(app, slot);
                 CarConfigStore.of(app).setCustomAudioLabel(slot, "");
@@ -3382,13 +3483,13 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private void sendWarnAck(String reqId, boolean ok, String detail, ReplySink sink) {
-        worker.execute(() -> {
-            String title = ok ? "Exterior warning played" : "Warning playback failed";
-            String body = detail == null ? "" : detail;
-            if (sink != null) {
-                sink.onReply(ok, reqId, warnAckTags(reqId, ok), title, body, 0L, null);
-                return;
-            }
+        String title = ok ? "Exterior warning played" : "Warning playback failed";
+        String body = detail == null ? "" : detail;
+        if (sink != null) {
+            sink.onReply(ok, reqId, warnAckTags(reqId, ok), title, body, 0L, null);
+            return;
+        }
+        ntfyWorker.execute(() -> {
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, warnAckTags(reqId, ok), NtfyRequest.PRIORITY_LOW);
         });
@@ -3411,17 +3512,17 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     }
 
     private void sendActionAck(String reqId, String action, CarMoves.Result res, String detail, ReplySink sink) {
-        worker.execute(() -> {
-            boolean ok = res == CarMoves.Result.DONE;
-            String title = ok ? ("Car action done: " + action) : ("Car action failed: " + action);
-            String body = detail == null || detail.trim().isEmpty()
-                    ? String.valueOf(res)
-                    : res + ": " + detail.trim();
-            String tags = actionAckTags(reqId, action, ok);
-            if (sink != null) {
-                sink.onReply(ok, reqId, tags, title, body, 0L, null);
-                return;
-            }
+        boolean ok = res == CarMoves.Result.DONE;
+        String title = ok ? ("Car action done: " + action) : ("Car action failed: " + action);
+        String body = detail == null || detail.trim().isEmpty()
+                ? String.valueOf(res)
+                : res + ": " + detail.trim();
+        String tags = actionAckTags(reqId, action, ok);
+        if (sink != null) {
+            sink.onReply(ok, reqId, tags, title, body, 0L, null);
+            return;
+        }
+        ntfyWorker.execute(() -> {
             AlertChannel channel = AlertStore.of(app).channel();
             channel.sendText(title, body, tags, NtfyRequest.PRIORITY_LOW);
         });
@@ -3445,8 +3546,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 sink.onReply(true, spec.reqId, tags, "USB photo list", json, 0L, null);
                 return;
             }
-            AlertChannel channel = AlertStore.of(app).channel();
-            channel.sendText("USB photo list", json, tags, NtfyRequest.PRIORITY_LOW);
+            ntfyWorker.execute(() -> {
+                AlertChannel channel = AlertStore.of(app).channel();
+                channel.sendText("USB photo list", json, tags, NtfyRequest.PRIORITY_LOW);
+            });
         });
     }
 
@@ -3465,12 +3568,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 if (sink != null) {
                     sink.onReply(false, spec.reqId, tags, "USB photo not found", "File not found on car USB", 0L, null);
                 } else {
-                    AlertStore.of(app).channel().sendText(
-                            "USB photo not found", "File not found on car USB", tags, NtfyRequest.PRIORITY_LOW);
+                    ntfyWorker.execute(() -> AlertStore.of(app).channel().sendText(
+                            "USB photo not found", "File not found on car USB", tags, NtfyRequest.PRIORITY_LOW));
                 }
                 return;
             }
-            AppConfig cfg = new AppConfig(app);
+            AppConfig cfg = cachedAppConfig(app);
             String cacheKey = safeName + "|" + spec.view.wire + "|" + spec.quality.wire
                     + "|" + target.lastModified() + "|" + target.length()
                     + "|" + cfg.isFisheyeCorrection() + "|" + cfg.getFisheyeFov()
@@ -3478,9 +3581,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             long nowElapsed = SystemClock.elapsedRealtime();
             byte[] jpeg;
             boolean fromCache = false;
-            if (isUsbPhotoCacheFresh(lastUsbPhotoCacheKey, lastUsbPhotoCacheJpeg, lastUsbPhotoCacheElapsedMs,
+            UsbPhotoCacheEntry cached = lastUsbPhotoCache;
+            if (cached != null && isUsbPhotoCacheFresh(cached.key, cached.jpeg, cached.cachedElapsedMs,
                     cacheKey, nowElapsed)) {
-                jpeg = lastUsbPhotoCacheJpeg;
+                jpeg = cached.jpeg;
                 fromCache = true;
             } else {
                 jpeg = encodeSnapshot(
@@ -3493,9 +3597,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         cfg.isTimestampWatermarkEnabled()
                 );
                 if (jpeg != null && jpeg.length > 0) {
-                    lastUsbPhotoCacheKey = cacheKey;
-                    lastUsbPhotoCacheJpeg = jpeg;
-                    lastUsbPhotoCacheElapsedMs = SystemClock.elapsedRealtime();
+                    lastUsbPhotoCache = new UsbPhotoCacheEntry(cacheKey, jpeg, SystemClock.elapsedRealtime());
+                    scheduleUsbPhotoCacheEviction();
                 }
             }
             if (jpeg == null) {
@@ -3503,8 +3606,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 if (sink != null) {
                     sink.onReply(false, spec.reqId, tags, "USB photo encode failed", "Could not encode USB photo", 0L, null);
                 } else {
-                    AlertStore.of(app).channel().sendText(
-                            "USB photo encode failed", "Could not encode USB photo", tags, NtfyRequest.PRIORITY_LOW);
+                    ntfyWorker.execute(() -> AlertStore.of(app).channel().sendText(
+                            "USB photo encode failed", "Could not encode USB photo", tags, NtfyRequest.PRIORITY_LOW));
                 }
                 return;
             }
@@ -3518,10 +3621,14 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         + PictureBudget.size(jpeg.length) + (fromCache ? " (cached)" : ""));
                 return;
             }
-            AlertChannel.Result res = sendUsbPhotoOverChannel(
-                    AlertStore.of(app).channel(), title, caption, jpeg, tags, safeName);
-            BlackBox.note("USB photo browse: " + safeName + " -> ntfy=" + res.ok
-                    + (fromCache ? " (cached)" : ""));
+            final byte[] finalJpeg = jpeg;
+            final boolean finalFromCache = fromCache;
+            ntfyWorker.execute(() -> {
+                AlertChannel.Result res = sendUsbPhotoOverChannel(
+                        AlertStore.of(app).channel(), title, caption, finalJpeg, tags, safeName);
+                BlackBox.note("USB photo browse: " + safeName + " -> ntfy=" + res.ok
+                        + (finalFromCache ? " (cached)" : ""));
+            });
         });
     }
 
@@ -3745,7 +3852,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             return;
         }
         lastParkSnapPushAtMs = SystemClock.elapsedRealtime();
-        worker.execute(() -> {
+        ntfyWorker.execute(() -> {
             try {
                 AlertChannel channel = AlertStore.of(ctx).channel();
                 CarConfigStore cfgStore = CarConfigStore.of(ctx);
@@ -3805,11 +3912,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     lastPushedChargeId = curChargeId;
                 }
                 boolean parkPhotoSent = false;
-                byte[] parkJpeg = lastParkPhotoJpeg;
-                long parkCapturedElapsed = lastParkPhotoCapturedElapsedMs;
-                long parkCapturedSec = lastParkPhotoCapturedEpochSec;
-                double parkLat = lastParkPhotoLat;
-                double parkLon = lastParkPhotoLon;
+                ParkPhotoSnapshot snap = lastParkPhoto;
+                byte[] parkJpeg = snap != null ? snap.jpeg : null;
+                long parkCapturedElapsed = snap != null ? snap.capturedElapsedMs : 0L;
+                long parkCapturedSec = snap != null ? snap.capturedEpochSec : 0L;
+                double parkLat = snap != null ? snap.lat : Double.NaN;
+                double parkLon = snap != null ? snap.lon : Double.NaN;
                 double zoneLat = parkLat;
                 double zoneLon = parkLon;
                 if (!com.kooo.evcam.automation.SolarTimes.isValidCoordinate(zoneLat, zoneLon)) {
@@ -3890,13 +3998,15 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 && spec.rawPayload.get("force").isJsonPrimitive()
                 && spec.rawPayload.get("force").getAsBoolean();
         long nowElapsed = SystemClock.elapsedRealtime();
-        byte[] cached = lastParkPhotoJpeg;
-        long capturedElapsed = lastParkPhotoCapturedElapsedMs;
-        if (!force && isParkPhotoFresh(cached, capturedElapsed, nowElapsed)) {
-            long tsSec = lastParkPhotoCapturedEpochSec;
-            double lat = lastParkPhotoLat;
-            double lon = lastParkPhotoLon;
-            worker.execute(() -> deliverParkPhotoReplySync(spec, cached, capturedElapsed, tsSec, lat, lon, true, sink));
+        ParkPhotoSnapshot snap = lastParkPhoto;
+        if (!force && snap != null && isParkPhotoFresh(snap.jpeg, snap.capturedElapsedMs, nowElapsed)) {
+            if (sink != null) {
+                deliverParkPhotoReplySync(spec, snap.jpeg, snap.capturedElapsedMs,
+                        snap.capturedEpochSec, snap.lat, snap.lon, true, sink);
+            } else {
+                ntfyWorker.execute(() -> deliverParkPhotoReplySync(spec, snap.jpeg, snap.capturedElapsedMs,
+                        snap.capturedEpochSec, snap.lat, snap.lon, true, null));
+            }
             return;
         }
         new ParkSpotPhotoJob(spec, sink, false).start();
@@ -3963,6 +4073,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         private final boolean autoSilent;
         private final Runnable timeout;
         private File surround;
+        private final java.util.List<File> savedFiles = new java.util.ArrayList<>();
         private boolean done;
 
         ParkSpotPhotoJob(CommandSpec spec, ReplySink sink, boolean autoSilent) {
@@ -4001,6 +4112,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         @Override
         public void onPhotoFiles(Map<String, File> files) {
             surround = files.get(CameraSlots.KEY_SURROUND);
+            savedFiles.clear();
+            for (File f : files.values()) {
+                if (f != null) {
+                    savedFiles.add(f);
+                }
+            }
         }
 
         @Override
@@ -4023,7 +4140,11 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             done = true;
             main.removeCallbacks(timeout);
             final File file = surround;
+            final java.util.List<File> allFiles = new java.util.ArrayList<>(savedFiles);
             if (file == null || !file.exists()) {
+                if (autoSilent && !allFiles.isEmpty()) {
+                    worker.execute(() -> deleteAllQuietly(allFiles));
+                }
                 if (!autoSilent && spec != null) {
                     sendParkPhotoError(spec, currentPhotoUnavailableReason(), sink);
                 }
@@ -4031,7 +4152,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             worker.execute(() -> {
                 try {
-                    AppConfig cfg = new AppConfig(app);
+                    AppConfig cfg = cachedAppConfig(app);
                     byte[] jpeg = encodeSnapshotWithBudget(
                             file,
                             ViewMode.ALL,
@@ -4043,17 +4164,13 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                             cfg.getFisheyeProjection(),
                             cfg.isTimestampWatermarkEnabled()
                     );
-                    // Clean up the raw DCIM file when this was a silent auto park-photo so USB gallery stays tidy.
+                    // Clean up ALL raw DCIM files (surround + rear_cabin) on silent auto park-photo so USB gallery stays tidy.
                     if (autoSilent) {
-                        try {
-                            //noinspection ResultOfMethodCallIgnored
-                            file.delete();
-                        } catch (RuntimeException ignored) {
-                        }
+                        deleteAllQuietly(allFiles);
                     }
                     if (jpeg == null || jpeg.length == 0) {
                         if (!autoSilent && spec != null) {
-                            sendParkPhotoErrorSync(spec, "Could not encode 4-camera park photo", sink);
+                            sendParkPhotoError(spec, "Could not encode 4-camera park photo", sink);
                         }
                         return;
                     }
@@ -4067,11 +4184,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                         lat = st.latitude;
                         lon = st.longitude;
                     }
-                    lastParkPhotoJpeg = jpeg;
-                    lastParkPhotoCapturedElapsedMs = nowElapsed;
-                    lastParkPhotoCapturedEpochSec = nowEpochSec;
-                    lastParkPhotoLat = lat;
-                    lastParkPhotoLon = lon;
+                    lastParkPhoto = new ParkPhotoSnapshot(jpeg, nowElapsed, nowEpochSec, lat, lon);
+                    scheduleParkPhotoCacheEviction();
                     if (autoSilent) {
                         boolean hudSent = false;
                         try {
@@ -4084,23 +4198,46 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                                 + PictureBudget.size(jpeg.length)
                                 + ", hudPush=" + hudSent + ", btEvent=" + btEventSent + ")");
                     } else if (spec != null) {
-                        deliverParkPhotoReplySync(spec, jpeg, nowElapsed, nowEpochSec, lat, lon, false, sink);
+                        if (sink != null) {
+                            deliverParkPhotoReplySync(spec, jpeg, nowElapsed, nowEpochSec, lat, lon, false, sink);
+                        } else {
+                            final double finalLat = lat;
+                            final double finalLon = lon;
+                            ntfyWorker.execute(() -> deliverParkPhotoReplySync(
+                                    spec, jpeg, nowElapsed, nowEpochSec, finalLat, finalLon, false, null));
+                        }
                     }
                 } catch (Throwable t) {
                     if (!autoSilent && spec != null) {
-                        sendParkPhotoErrorSync(spec, "Park photo failed: " + t.getMessage(), sink);
+                        sendParkPhotoError(spec, "Park photo failed: " + t.getMessage(), sink);
                     }
                 }
             });
         }
     }
 
+    private static void deleteAllQuietly(java.util.List<File> files) {
+        for (File f : files) {
+            if (f != null) {
+                try {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+    }
+
     private void sendParkPhotoError(CommandSpec spec, String message, ReplySink sink) {
-        worker.execute(() -> sendParkPhotoErrorSync(spec, message, sink));
+        if (sink != null) {
+            sendParkPhotoErrorSync(spec, message, sink);
+            return;
+        }
+        ntfyWorker.execute(() -> sendParkPhotoErrorSync(spec, message, null));
     }
 
     private void sendParkPhotoErrorSync(CommandSpec spec, String message, ReplySink sink) {
-        String tags = "car,park_photo,err,req_" + spec.reqId;
+        String tags = "car,park_photo,error,req_" + spec.reqId;
         if (sink != null) {
             sink.onReply(false, spec.reqId, tags, "Park photo unavailable", message, 0L, null);
             return;
@@ -4121,11 +4258,13 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     @Override
     public void onScreenOff() {
-        boolean needQuickParkPhoto = wasDrivingForParkPhoto
-                || !isParkPhotoFresh(lastParkPhotoJpeg, lastParkPhotoCapturedElapsedMs, SystemClock.elapsedRealtime());
+        // Only capture an automatic quick park photo on screen-off if the car was actually driven
+        // since the last capture (avoids spurious camera wakes when opening a door in a garage).
+        boolean needQuickParkPhoto = wasDrivingForParkPhoto;
         wasDrivingObserved = false;
         wasDrivingForParkPhoto = false;
         main.removeCallbacks(autoParkPhotoRunnable);
+        evictTransientCachesOnSleep();
         if (needQuickParkPhoto) {
             captureAutoParkPhotoOnMain(true);
         }
@@ -4139,6 +4278,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         if (driving) {
             wasDrivingObserved = true;
             wasDrivingForParkPhoto = true;
+            if (lastParkPhoto != null) {
+                lastParkPhoto = null;
+                main.removeCallbacks(clearParkPhotoCacheTask);
+            }
             main.removeCallbacks(parkSnapRunnable);
             main.removeCallbacks(autoParkPhotoRunnable);
             if (lastScreenOnAtMs == 0L) {

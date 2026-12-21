@@ -1603,9 +1603,6 @@
     <string name="auto_sunshade_summary_off">Luar talian: buka sekali selepas matahari terbenam bila BT telefon disambung, tutup sekali selepas matahari terbit</string>
     <string name="auto_sunshade_summary_on">Terbit %1$s · Terbenam %2$s</string>
     <string name="auto_sunshade_summary_on_status">Terbit %1$s · Terbenam %2$s · %3$s</string>
-    <string name="auto_sunshade_phone_title">Telefon sasaran (Bluetooth)</string>
-    <string name="auto_sunshade_phone_any">Mana-mana telefon berpasangan</string>
-    <string name="auto_sunshade_phone_item_connected">%1$s (Disambung · %2$s)</string>
     <string name="auto_sunshade_location_title">Koordinat matahari terbit / terbenam</string>
     <string name="auto_sunshade_location_none">Menunggu GPS kereta (ketik untuk tetapkan)</string>
     <string name="auto_sunshade_location_hint">Menggunakan GPS kereta secara automatik; masukkan "lat, lon" jika GPS tiada</string>

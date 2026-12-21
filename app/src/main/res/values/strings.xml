@@ -1637,9 +1637,6 @@
     <string name="auto_sunshade_summary_off">离线运行：日落后行车自动打开一次（不限手机），日出后关闭一次</string>
     <string name="auto_sunshade_summary_on">日出 %1$s · 日落 %2$s</string>
     <string name="auto_sunshade_summary_on_status">日出 %1$s · 日落 %2$s · %3$s</string>
-    <string name="auto_sunshade_phone_title">目标手机蓝牙</string>
-    <string name="auto_sunshade_phone_any">任意已配对手机</string>
-    <string name="auto_sunshade_phone_item_connected">%1$s（已连接 · %2$s）</string>
     <string name="auto_sunshade_location_title">日出日落坐标</string>
     <string name="auto_sunshade_location_none">等待车机 GPS（点击可手动输入）</string>
     <string name="auto_sunshade_location_hint">默认自动取车机 GPS；无定位时可手动填「纬度, 经度」</string>

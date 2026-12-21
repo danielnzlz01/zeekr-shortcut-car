@@ -43,6 +43,9 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
     private static final String KEY_NEXT_TRIP_ID = "next_trip_id";
     private static final String KEY_NEXT_CHARGE_ID = "next_charge_id";
     private static final String KEY_ZONE_MIGRATED_V1 = "trips_zone_migrated_v1";
+    private static final String KEY_LATEST_TRIP_ID = "latest_trip_id";
+    private static final String KEY_LATEST_CHARGE_ID = "latest_charge_id";
+    private static final String TELEMETRY_USER = "trip_charge_recorder";
 
     static final int MAX_RECORDS = 100;
     static final long TRIP_PARK_SETTLE_SEC = 20L;
@@ -1099,6 +1102,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
     private TripChargeRecorder() {
     }
 
+    private boolean telemetryAcquired;
+
     public static void install(Context context) {
         Context appCtx = context.getApplicationContext();
         INSTANCE.main.post(() -> {
@@ -1113,8 +1118,21 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                 );
                 Telemetry.get().addListener(INSTANCE);
                 ScreenState.addListener(INSTANCE);
+                INSTANCE.syncTelemetryLease();
             }
         });
+    }
+
+    private void syncTelemetryLease() {
+        if (app == null) return;
+        boolean want = !ScreenState.dark() && !UserExit.isExited(app);
+        if (want == telemetryAcquired) return;
+        telemetryAcquired = want;
+        if (want) {
+            Telemetry.get().acquire(app, TELEMETRY_USER);
+        } else {
+            Telemetry.get().release(TELEMETRY_USER);
+        }
     }
 
     @Override
@@ -1185,11 +1203,13 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
 
     @Override
     public void onScreenOn() {
+        main.post(this::syncTelemetryLease);
     }
 
     @Override
     public void onScreenOff() {
         main.post(() -> {
+            syncTelemetryLease();
             if (app == null || engine == null) return;
             cachedHvacOn = null;
             cachedHvacSetTempC = null;
@@ -1294,9 +1314,11 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         while (list.size() > MAX_RECORDS) {
             list.remove(0);
         }
+        long latestId = Math.max(p.getLong(KEY_LATEST_TRIP_ID, 0L), rec.id);
         p.edit()
                 .putString(KEY_TRIPS_JSON, serializeTripsJson(list))
                 .putLong(KEY_NEXT_TRIP_ID, nextId)
+                .putLong(KEY_LATEST_TRIP_ID, latestId)
                 .apply();
     }
 
@@ -1307,33 +1329,43 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         while (list.size() > MAX_RECORDS) {
             list.remove(0);
         }
+        long latestId = Math.max(p.getLong(KEY_LATEST_CHARGE_ID, 0L), rec.id);
         p.edit()
                 .putString(KEY_CHARGES_JSON, serializeChargesJson(list))
                 .putLong(KEY_NEXT_CHARGE_ID, nextId)
+                .putLong(KEY_LATEST_CHARGE_ID, latestId)
                 .apply();
     }
 
-    /** Returns the highest persisted trip ID (or 0 if none). */
+    /** Returns the highest persisted trip ID (or 0 if none) in O(1) without parsing full history JSON. */
     public static synchronized long latestTripId(Context context) {
         if (context == null) return 0L;
         SharedPreferences p = prefsOf(context);
+        if (p.contains(KEY_LATEST_TRIP_ID)) {
+            return p.getLong(KEY_LATEST_TRIP_ID, 0L);
+        }
         List<TripRecord> trips = parseTripsJson(p.getString(KEY_TRIPS_JSON, ""));
         long max = 0L;
         for (TripRecord t : trips) {
             if (t != null && t.id > max) max = t.id;
         }
+        p.edit().putLong(KEY_LATEST_TRIP_ID, max).apply();
         return max;
     }
 
-    /** Returns the highest persisted charging session ID (or 0 if none). */
+    /** Returns the highest persisted charging session ID (or 0 if none) in O(1) without parsing full history JSON. */
     public static synchronized long latestChargeId(Context context) {
         if (context == null) return 0L;
         SharedPreferences p = prefsOf(context);
+        if (p.contains(KEY_LATEST_CHARGE_ID)) {
+            return p.getLong(KEY_LATEST_CHARGE_ID, 0L);
+        }
         List<ChargeRecord> charges = parseChargesJson(p.getString(KEY_CHARGES_JSON, ""));
         long max = 0L;
         for (ChargeRecord c : charges) {
             if (c != null && c.id > max) max = c.id;
         }
+        p.edit().putLong(KEY_LATEST_CHARGE_ID, max).apply();
         return max;
     }
 

@@ -93,7 +93,10 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
 
     private Context app;
     private boolean installed;
+    private boolean checkPending;
     private boolean appliedComfortThisTrip;
+    private boolean comfortInFlight;
+    private int comfortFailCount;
     private long lastComfortAttemptElapsedMs;
     private boolean appliedSeatComfortThisTrip;
     private boolean appliedMassageThisTrip;
@@ -275,6 +278,7 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             resetTripFlags();
             handoffInFlight = false;
             handoffFailCount = 0;
+            checkPending = false;
             main.removeCallbacks(checkTask);
             main.removeCallbacks(massageCheckTask);
         });
@@ -288,10 +292,16 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
                 main.removeCallbacks(massageCheckTask);
                 return;
             }
-            if (!ScreenState.dark()) {
+            if (!ScreenState.dark() && app != null) {
                 updateDriveStartAnchor(readings);
-                if (!appliedComfortThisTrip || !appliedSeatComfortThisTrip) {
-                    scheduleCheck(1_200L);
+                CarConfigStore store = CarConfigStore.of(app);
+                boolean needComfort = store.defaultComfortOnConnect() && !appliedComfortThisTrip && !comfortInFlight;
+                boolean needSeat = (store.autoSeatVentEnabled() || store.autoSeatHeatEnabled()
+                        || store.autoSteerHeatEnabled()) && !appliedSeatComfortThisTrip;
+                boolean needHandoff = !handoffInFlight
+                        && store.hasActiveClimateHandoff(System.currentTimeMillis() / 1000L);
+                if (needComfort || needSeat || needHandoff) {
+                    scheduleCheckIfIdle(1_200L);
                 }
             }
         });
@@ -299,6 +309,8 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
 
     private void resetTripFlags() {
         appliedComfortThisTrip = false;
+        comfortInFlight = false;
+        comfortFailCount = 0;
         appliedSeatComfortThisTrip = false;
         appliedMassageThisTrip = false;
         driveStartedElapsedMs = 0L;
@@ -319,6 +331,15 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
 
     private void scheduleCheck(long delayMs) {
         main.removeCallbacks(checkTask);
+        checkPending = true;
+        main.postDelayed(checkTask, delayMs);
+    }
+
+    private void scheduleCheckIfIdle(long delayMs) {
+        if (checkPending) {
+            return;
+        }
+        checkPending = true;
         main.postDelayed(checkTask, delayMs);
     }
 
@@ -384,6 +405,7 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
     }
 
     private void evaluateNow() {
+        checkPending = false;
         if (app == null || UserExit.isExited(app)) {
             return;
         }
@@ -408,17 +430,25 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
                 valet
         );
 
-        if (plan.applyComfort) {
+        if (plan.applyComfort && !comfortInFlight) {
             long nowElapsed = SystemClock.elapsedRealtime();
             if (lastComfortAttemptElapsedMs == 0L || (nowElapsed - lastComfortAttemptElapsedMs) >= MIN_RETRY_GAP_MS) {
                 lastComfortAttemptElapsedMs = nowElapsed;
-                appliedComfortThisTrip = true;
+                comfortInFlight = true;
                 BlackBox.note("ReadyToDrive: switching Drive Mode to Comfort");
-                CarMoves.runRemote(app, "rtd_comfort", CarMoves.driveModeComfort(), (res, detail) -> {
-                    if (res != CarMoves.Result.DONE) {
-                        BlackBox.note("ReadyToDrive Comfort result=" + res + " (" + detail + ")");
-                    }
-                });
+                CarMoves.runRemote(app, "rtd_comfort", CarMoves.driveModeComfort(), (res, detail) ->
+                        main.post(() -> {
+                            comfortInFlight = false;
+                            if (res == CarMoves.Result.DONE || ++comfortFailCount >= 2) {
+                                appliedComfortThisTrip = true;
+                            }
+                            if (res != CarMoves.Result.DONE) {
+                                BlackBox.note("ReadyToDrive Comfort result=" + res + " (" + detail + ")");
+                                if (!appliedComfortThisTrip) {
+                                    scheduleCheck(MIN_RETRY_GAP_MS);
+                                }
+                            }
+                        }));
             }
         }
 

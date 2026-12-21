@@ -158,9 +158,13 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
 
         public void reset() {
             overSpeedSinceMs = 0L;
+            lastSpeedAlertMs = -SPEED_ALERT_COOLDOWN_MS;
             extraSeatSinceMs = 0L;
+            lastSeatAlertMs = -SEAT_ALERT_COOLDOWN_MS;
             prevTrunkOpen = false;
             prevFrunkOpen = false;
+            lastTrunkAlertMs = -TRUNK_ALERT_COOLDOWN_MS;
+            lastComfortEnforceMs = -COMFORT_RETRY_COOLDOWN_MS;
             idleSinceMs = 0L;
             securedThisStop = false;
             anchorLat = Double.NaN;
@@ -171,16 +175,9 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
         }
     }
 
-    /** Pure WGS-84 Haversine distance in meters (no Android Location dependency so JVM tests match device). */
+    /** Pure WGS-84 Haversine distance in meters (delegates to {@link CarConfigStore#distanceMeters}). */
     public static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
-        double r = 6_371_008.8;
-        double dLat = Math.toRadians(lat2 - lat1);
-        double dLon = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(dLat / 2.0) * Math.sin(dLat / 2.0)
-                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
-                * Math.sin(dLon / 2.0) * Math.sin(dLon / 2.0);
-        double c = 2.0 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0.0, 1.0 - a)));
-        return r * c;
+        return CarConfigStore.distanceMeters(lat1, lon1, lat2, lon2);
     }
 
     /** Backward-compatible 5-arg decision step (geofence disabled). */
@@ -296,6 +293,7 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
         return out;
     }
 
+    private static final String TELEMETRY_USER = "valet_guard";
     private static final ValetGuard INSTANCE = new ValetGuard();
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -341,8 +339,16 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
         boolean want = cfg.valetActive(nowSec) && !UserExit.isExited(app);
         if (want == watching) {
             if (want) {
-                if (cfg.hasValetAnchor() && !state.hasAnchor()) {
-                    state.setAnchor(cfg.valetAnchorLat(), cfg.valetAnchorLon());
+                if (cfg.hasValetAnchor()) {
+                    double newLat = cfg.valetAnchorLat();
+                    double newLon = cfg.valetAnchorLon();
+                    if (!state.hasAnchor()
+                            || Double.compare(state.anchorLat, newLat) != 0
+                            || Double.compare(state.anchorLon, newLon) != 0) {
+                        state.setAnchor(newLat, newLon);
+                        state.geoBreachSinceMs = 0L;
+                        state.lastGeoAlertDistM = 0;
+                    }
                 }
                 flushPendingAlerts();
             }
@@ -355,6 +361,7 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
             if (cfg.hasValetAnchor()) {
                 state.setAnchor(cfg.valetAnchorLat(), cfg.valetAnchorLon());
             }
+            Telemetry.get().acquire(app, TELEMETRY_USER);
             Telemetry.get().addListener(this);
             main.postDelayed(tickTask, TICK_MS);
             BlackBox.noteImportant("ValetGuard: armed (maxSpeed=" + cfg.valetMaxSpeedKmh()
@@ -365,6 +372,7 @@ public final class ValetGuard implements Telemetry.Listener, ScreenState.Listene
             flushPendingAlerts();
         } else {
             Telemetry.get().removeListener(this);
+            Telemetry.get().release(TELEMETRY_USER);
             state.reset();
             BlackBox.note("ValetGuard: disarmed");
             flushPendingAlerts();

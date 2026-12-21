@@ -144,16 +144,6 @@ public class AutoSunshadeTest {
     }
 
     @Test
-    public void matchesTargetPhoneByMacOrAny() {
-        assertTrue(AutoSunshade.matchesTargetPhone("AA:BB:CC:DD:EE:FF",
-                new HashSet<>(Arrays.asList("aa:bb:cc:dd:ee:ff")), false));
-        assertFalse(AutoSunshade.matchesTargetPhone("AA:BB:CC:DD:EE:FF",
-                new HashSet<>(Arrays.asList("11:22:33:44:55:66")), true));
-        assertTrue(AutoSunshade.matchesTargetPhone("", Collections.emptySet(), true));
-        assertFalse(AutoSunshade.matchesTargetPhone("", Collections.emptySet(), false));
-    }
-
-    @Test
     public void parsesSunshadeCfgOffsetsWithClamp() {
         long now = 1_796_150_000L;
         String line = "{\"cmd\":\"sunshade_cfg\",\"reqId\":\"cfg123\",\"riseOffsetMin\":-90,\"setOffsetMin\":150,\"ts\":" + (now - 3600) + "}";

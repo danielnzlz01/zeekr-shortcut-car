@@ -498,7 +498,8 @@ public final class HudNavServer implements ScreenState.Listener {
                         break;
                     }
                     case HudNavProtocol.TYPE_CONFIG: {
-                        HudNavConfig cfg = HudNavConfig.fromJson(pkt.payloadUtf8());
+                        HudNavConfig baseCfg = HudNavConfig.load(appCtx);
+                        HudNavConfig cfg = HudNavConfig.fromJson(pkt.payloadUtf8(), baseCfg);
                         scheduleConfigSave(cfg);
                         window.updateConfig(cfg);
                         break;

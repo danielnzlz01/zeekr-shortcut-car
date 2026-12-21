@@ -172,14 +172,13 @@ public final class SentryDeterrence {
             );
         }
         if (hasAudio) {
-            byte[] customWav = "custom".equals(profile.sound) ? DeterAudioStore.loadSlot(app, slot) : null;
-            CarVoicePlayer.playDeterrence(
+            CarVoicePlayer.playDeterrenceFromSlot(
                     app,
                     CarVoicePlayer.Target.EXTERIOR,
                     profile.sound,
                     profile.voice,
                     lang,
-                    customWav,
+                    slot,
                     (ok, detail) -> {
                         audioOk.set(ok);
                         audioDetail.set(detail == null ? "" : detail);

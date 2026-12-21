@@ -7,8 +7,6 @@
 
 package com.kooo.evcam.settings;
 
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,23 +28,19 @@ import com.kooo.evcam.button.CarMoves;
 import com.kooo.evcam.ui.CamDialogs;
 
 import java.text.SimpleDateFormat;
-import java.util.ArrayList;
 import java.util.Date;
-import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.TimeZone;
 
 /**
- * Settings -> Automation -> "Auto Sunshade (BT + Sunset)" & "OpenZeekr Synced Settings" rows:
- * OpenZeekr on the phone is the single source of truth for Auto Sunshade toggle/offsets,
+ * Settings -> Automation -> "Auto Sunshade (Sunset)" & "OpenZeekr Synced Settings" rows:
+ * OpenZeekr on the phone is the single source of truth for Auto Sunshade toggle/angles,
  * Smart Ready-to-Drive, Sentry Deterrence, and Offline Valet Guard; these rows show live
- * read-only confirmation on the head unit alongside local BT phone picker and hardware tests.
+ * read-only confirmation on the head unit alongside local GPS and hardware tests.
  */
 final class AutoSunshadeRows {
 
     static final String KEY_ENABLED = "pref_auto_sunshade_enabled";
-    static final String KEY_PHONE = "pref_auto_sunshade_phone";
     static final String KEY_LOCATION = "pref_auto_sunshade_location";
     static final String KEY_SUNRISE_OFFSET = "pref_auto_sunshade_sunrise_offset";
     static final String KEY_SUNSET_OFFSET = "pref_auto_sunshade_sunset_offset";
@@ -77,14 +71,6 @@ final class AutoSunshadeRows {
         };
 
         enabledRow.setOnPreferenceClickListener(managedHint);
-
-        Preference phone = fragment.findPreference(KEY_PHONE);
-        if (phone != null) {
-            phone.setOnPreferenceClickListener(pref -> {
-                showPhonePicker(context);
-                return true;
-            });
-        }
 
         Preference location = fragment.findPreference(KEY_LOCATION);
         if (location != null) {
@@ -169,12 +155,6 @@ final class AutoSunshadeRows {
             }
         }
 
-        Preference phone = fragment.findPreference(KEY_PHONE);
-        if (phone != null) {
-            // Driver-agnostic: Auto Sunshade no longer requires a specific Bluetooth phone.
-            phone.setVisible(false);
-        }
-
         Preference location = fragment.findPreference(KEY_LOCATION);
         if (location != null) {
             location.setVisible(true);
@@ -252,78 +232,6 @@ final class AutoSunshadeRows {
                     cabin,
                     geoText));
         }
-    }
-
-    private static String formatOffset(int min) {
-        if (min > 0) {
-            return "+" + min + " min";
-        }
-        return min + " min";
-    }
-
-    private void showPhonePicker(Context context) {
-        AutoSunshadeStore store = AutoSunshadeStore.of(context);
-        List<String> labels = new ArrayList<>();
-        List<String> macs = new ArrayList<>();
-        List<String> names = new ArrayList<>();
-
-        labels.add(context.getString(R.string.auto_sunshade_phone_any));
-        macs.add("");
-        names.add("");
-
-        if (AutoSunshade.hasBluetoothConnect(context)) {
-            BluetoothAdapter adapter = AutoSunshade.bluetoothAdapter(context);
-            if (adapter != null) {
-                Set<String> connected = AutoSunshade.connectedClassicMacs(adapter);
-                try {
-                    Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-                    if (bonded != null) {
-                        for (BluetoothDevice d : bonded) {
-                            if (d.getType() == BluetoothDevice.DEVICE_TYPE_LE) {
-                                continue;
-                            }
-                            String mac = d.getAddress();
-                            if (mac == null || mac.isEmpty()) {
-                                continue;
-                            }
-                            String name = d.getName();
-                            if (name == null || name.trim().isEmpty()) {
-                                name = mac;
-                            }
-                            boolean isConn = connected != null && connected.contains(mac);
-                            String label = isConn
-                                    ? context.getString(R.string.auto_sunshade_phone_item_connected, name, mac)
-                                    : (name + " (" + mac + ")");
-                            labels.add(label);
-                            macs.add(mac);
-                            names.add(name);
-                        }
-                    }
-                } catch (SecurityException ignored) {
-                    // Permission not granted
-                }
-            }
-        }
-
-        String currentMac = store.phoneMac();
-        int checked = 0;
-        for (int i = 1; i < macs.size(); i++) {
-            if (macs.get(i).equalsIgnoreCase(currentMac)) {
-                checked = i;
-                break;
-            }
-        }
-
-        CharSequence[] items = labels.toArray(new CharSequence[0]);
-        CamDialogs.show(new MaterialAlertDialogBuilder(context, R.style.Theme_Cam_MaterialAlertDialog)
-                .setTitle(R.string.auto_sunshade_phone_title)
-                .setSingleChoiceItems(items, checked, (dialog, which) -> {
-                    store.setPhone(macs.get(which), names.get(which));
-                    AutoSunshade.settingsChanged(context);
-                    refresh();
-                    dialog.dismiss();
-                })
-                .setNegativeButton(R.string.action_cancel, null));
     }
 
     private void showCoordsDialog(Context context) {

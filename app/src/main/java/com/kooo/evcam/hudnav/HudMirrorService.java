@@ -179,6 +179,11 @@ public class HudMirrorService extends Service {
         mirrorHeight = dims[1];
         mirrorDensityDpi = dm.densityDpi > 0 ? dm.densityDpi : DisplayMetrics.DENSITY_DEFAULT;
 
+        if (current != null && current != this) {
+            current.end("replaced");
+        } else if (projection != null || hudWindow != null || virtualDisplay != null) {
+            releaseActiveResources();
+        }
         MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
         try {
             projection = manager != null ? manager.getMediaProjection(code, data) : null;
@@ -194,9 +199,6 @@ public class HudMirrorService extends Service {
             return START_NOT_STICKY;
         }
 
-        if (current != null && current != this) {
-            current.end("replaced");
-        }
         current = this;
         ending = false;
         projection.registerCallback(projectionCallback, main);
@@ -276,12 +278,7 @@ public class HudMirrorService extends Service {
         }
     }
 
-    private void end(String reason) {
-        if (ending) return;
-        ending = true;
-        if (current == this) {
-            current = null;
-        }
+    private void releaseActiveResources() {
         ScreenState.removeListener(screenListener);
         releaseVirtualDisplay();
         HudNavWindow w = hudWindow;
@@ -302,6 +299,15 @@ public class HudMirrorService extends Service {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private void end(String reason) {
+        if (ending) return;
+        ending = true;
+        if (current == this) {
+            current = null;
+        }
+        releaseActiveResources();
         BlackBox.note("HUD 投屏（试验性）：已停止（" + reason + "）");
         HudMirror.notifyState(false);
         stopForeground(STOP_FOREGROUND_REMOVE);
