@@ -11,6 +11,11 @@ commit message, not here.
 
 Nothing yet.
 
+## [4.25.5.54-alpha] - 2026-12-22
+
+- Engineering Audit & Reliability Hardening (`HudMirror` / `HudNavConfig` / `CarBtBridgeServer` / `SnapshotCommands` / `ReadyToDrive` / `ValetGuard` / `TripChargeRecorder` / `AutoSunshade` / `CarMoves`): fixed HUD Mirror surface/projection release and config merge edge cases; hardened Bluetooth bridge framing, watchdog, and event-loop lifecycle; moved `ntfy` publishing onto a dedicated worker with direct BT ACK and USB file-descriptor cleanup; eliminated 12V-wakeup polling in trip recording; throttled Auto-Sunshade GPS writes and removed legacy BT phone picker; cached rain-sensor state and retired the deprecated `hvac_probe` command.
+- Zero-CJK English Diagnostics Export (`DiagEnglishTranslator` / `AutoSunshade` / `SnapshotCommands` / `HudMirrorConsentActivity`): upgraded diagnostics export translation to an O(N) lookup table, fixed greedy prefix matching (`录像：相机 `), switched remaining fork BlackBox messages to English, and covered all historical BlackBox phrases (including `没在录`) for clean English-only diagnostics bundles.
+
 ## [4.25.5.53-alpha] - 2026-12-20
 
 - Paced 4 KB Bluetooth RFCOMM Bridge & Dedicated Push Event Channel (`CarBtBridgeServer` / `SnapshotCommands`): added in-socket paced 4 KB + 1-byte ACK streaming (`writeFramePaced`, 4 s ACK watchdog, backwards-compatible `pacedChunkBytes` negotiation, and elapsed-ms BlackBox logging) plus a dedicated Classic BT push event channel (`EVENT_STREAM_UUID`) so large BT transfers (`usb_photo` in ~3 s, `park_photo` in ~6.9 s, gzipped `diag_json` in ~1 s) never stall SA8295/AppLab RFCOMM buffers; added a 60 s encoded RAM cache for USB photo browse retries and `reuseStaged` fast-retry support for `diag_json`.

@@ -417,6 +417,7 @@ public final class DiagEnglishTranslator {
             {"没有别的路在录", "no other streams recording"},
             {"没有在录的录制器", "no active recorders"},
             {"没在录，车机要睡", "not recording, head unit entering sleep"},
+            {"没在录", "not recording"},
             {"车机要睡", "head unit entering sleep"},
             {"前睡醒，等它把相机重新初始化完，醒来满", " ago woke up, waiting for camera re-init, awake for"},
             {"，等它把相机重新初始化完", ", waiting for camera re-init"},
