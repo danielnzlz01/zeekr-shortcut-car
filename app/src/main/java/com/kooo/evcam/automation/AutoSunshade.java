@@ -927,7 +927,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 if (!coveredZone.equals(lastDeferredCoveredZone)) {
                     lastDeferredCoveredZone = coveredZone;
                     store.setLastStatus("Waiting to exit " + coveredZone);
-                    BlackBox.note("自动遮阳帘：仍在有顶棚信任区域 " + coveredZone + " 内，驶出后再自动关闭");
+                    BlackBox.note("Auto-Sunshade: still inside covered Trusted Area " + coveredZone + ", will auto-close after leaving zone");
                 }
                 return;
             }
@@ -946,7 +946,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 store.markDayClosed(decision.cycleKey);
                 store.setLastStatus("Already closed " + nowClock);
             }
-            BlackBox.note("自动遮阳帘：已在目标位置（" + (open ? "全开" : "全关") + "），跳过动作 (" + decision.cycleKey + ")");
+            BlackBox.note("Auto-Sunshade: already at target position (" + (open ? "fully open" : "fully closed") + "), skipping (" + decision.cycleKey + ")");
             return;
         }
 

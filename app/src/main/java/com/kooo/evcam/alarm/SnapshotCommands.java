@@ -2257,7 +2257,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             long appliedVer = CarConfigStore.of(app).applyRemoteConfig(
                     app, spec.rawPayload, System.currentTimeMillis());
-            BlackBox.note("车机配置：已同步手机配置 v=" + appliedVer + (sink != null ? " (BT)" : ""));
+            BlackBox.note("Car config: synced phone profile v=" + appliedVer + (sink != null ? " (BT)" : ""));
             com.kooo.evcam.automation.ReadyToDrive.configUpdated(app);
             com.kooo.evcam.automation.AirRecircKeeper.configUpdated(app);
             com.kooo.evcam.automation.ValetGuard.configUpdated(app);

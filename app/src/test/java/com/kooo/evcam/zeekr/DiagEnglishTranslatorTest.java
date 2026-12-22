@@ -122,6 +122,38 @@ public class DiagEnglishTranslatorTest {
     }
 
     @Test
+    public void translatesLiveBundleDec22ResidualLinesToZeroCjk() {
+        String rawDec22 = String.join("\n",
+                "别人引起的变化：上一次 2 分 8 秒前（安静满 3 秒才开、改输出、救）",
+                "  来历：上一次重置以来开过 2 台（上次重置：车机睡醒（照它醒来会重新初始化相机算），12-21 19:47:52）；最近开的那一台是第 2 台；最后一次关完 10 小时 24 分前、关了 0.1 秒（screen-off）",
+                "12-20 19:07:02.941 录像：熄屏放开了在录的几路（通道定的），录像随后停（相机管家）；各路：环视 熄屏：环视放开",
+                "12-20 19:07:02.941 录像：相机管家定了熄屏停（停着车，哨兵模式没开，环视放开）：现在停录；亮屏后接着录, screenOff +30002ms",
+                "12-20 19:07:04.400 录像：相机 2（环视）退出录像（熄屏：环视放开，用 1.5 秒）：文件 20261220_190650_surround.mp4 收好；录制器停放（同一个录像输出），别的路照录：这段时间里没有别的路在录",
+                "12-20 19:07:04.401 停录：没有在录的录制器；这一次录像：环视 加入 1 次，退出 1 次",
+                "12-20 19:07:04.495 录像：相机 2（环视）的录像输出随相机关了：录制器放掉（停 0.1 秒）",
+                "12-20 19:12:11.680 停车：前台服务停掉（没在录，车机要睡）",
+                "12-21 00:24:23.827 通道：车机 1.8 秒前睡醒，等它把相机重新初始化完，醒来满 8 秒再重开 环视",
+                "12-21 00:24:32.425 通道：没人要 环视 ：亮屏，前台服务在，保持 30 秒（画面接着送进 HUD 盲区画面）",
+                "12-21 00:24:35.768 通道：环视 保持取消（RECORDING 又要了）",
+                "12-21 09:52:19.205 自动遮阳帘：仍在有顶棚信任区域 Casa Suiza 内，驶出后再自动关闭",
+                "12-21 19:47:56.019 自动遮阳帘：已在目标位置（全开），跳过动作 (2026-12-21)",
+                "12-21 19:50:31.279 车机配置：已同步手机配置 v=1797904231 (BT)",
+                "12-21 19:50:57.178 HUD 投屏（试验性）：未授予屏幕录制权限",
+                "12-21 20:10:56.805 录像 (Camera 2): 这一段起按熄屏后的帧率录：3 fps, 1.2 Mbps",
+                "12-21 20:16:36.731 录像 (Camera 2): 这一段起恢复视频流配置的帧率：20 fps, 8.3 Mbps",
+                "2026-12-21 00:24:23.661 W/CameraAvailability: 注册回放：一声都没有（多半没连上相机服务），不据此记「不在」",
+                "2026-12-21 19:49:09.623 E/UpdateFlow: 下载失败"
+        );
+        String out = DiagEnglishTranslator.translate(rawDec22);
+        assertFalse("Expected zero CJK chars in Dec 22 live bundle lines, got:\n" + out,
+                DiagEnglishTranslator.containsCjk(out));
+        assertTrue(out.contains("CameraKeeper decided dark-stop"));
+        assertTrue(out.contains("recording output closed with camera: recorder released"));
+        assertTrue(out.contains("Car config: synced phone profile"));
+        assertTrue(out.contains("download failed"));
+    }
+
+    @Test
     public void leavesPureAsciiUnchanged() {
         String ascii = "app 4.25.5.52-alpha+dev.8dffeb2 recording=true cameraUsable=true";
         assertEquals(ascii, DiagEnglishTranslator.translate(ascii));

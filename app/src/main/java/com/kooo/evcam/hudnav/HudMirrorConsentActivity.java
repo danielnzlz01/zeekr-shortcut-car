@@ -47,7 +47,7 @@ public class HudMirrorConsentActivity extends ComponentActivity {
                 if (result.getResultCode() == RESULT_OK && result.getData() != null) {
                     HudMirrorService.start(this, result.getResultCode(), result.getData());
                 } else {
-                    BlackBox.note("HUD 投屏（试验性）：未授予屏幕录制权限");
+                    BlackBox.note("HUD Mirror (exp): screen capture permission denied");
                     HudMirror.notifyState(false);
                 }
                 finish();
