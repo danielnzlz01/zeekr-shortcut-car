@@ -1503,7 +1503,7 @@ public final class CarMoves {
     }
 
     /** 切到一种驾驶模式（不带区域，本项目车上验证过的写法）。 */
-    static Job driveMode(int mode) {
+    public static Job driveMode(int mode) {
         return c -> c.setPlain(Signal.DRIVE_MODE.id, mode);
     }
 

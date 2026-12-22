@@ -93,6 +93,7 @@ public final class CarConfigStore {
 
     // Smart Ready-to-Drive & Cabin Comfort
     private static final String KEY_COMFORT_DEFAULT = "rtd_comfort_default";
+    private static final String KEY_DEFAULT_DRIVE_MODE = "rtd_default_drive_mode";
     private static final String KEY_CLIMATE_HANDOFF_ENABLED = "rtd_climate_handoff_enabled";
     private static final String KEY_HANDOFF_TEMP_C = "rtd_handoff_temp_c";
     private static final String KEY_HANDOFF_MODE = "rtd_handoff_mode";
@@ -204,7 +205,39 @@ public final class CarConfigStore {
     }
 
     public boolean defaultComfortOnConnect() {
-        return prefs.getBoolean(KEY_COMFORT_DEFAULT, false);
+        return "comfort".equals(defaultDriveMode());
+    }
+
+    /** Preferred drive mode applied once per drive (`"off"`, `"comfort"`, `"standard"`, `"sport"`). */
+    public String defaultDriveMode() {
+        if (prefs.contains(KEY_DEFAULT_DRIVE_MODE)) {
+            return sanitizeDriveMode(prefs.getString(KEY_DEFAULT_DRIVE_MODE, "off"));
+        }
+        return prefs.getBoolean(KEY_COMFORT_DEFAULT, false) ? "comfort" : "off";
+    }
+
+    /** ECARX {@link com.kooo.evcam.telemetry.Signal} code for {@link #defaultDriveMode()}, or {@code 0} when off. */
+    public int defaultDriveModeCode() {
+        return driveModeWireToSignalCode(defaultDriveMode());
+    }
+
+    public static String sanitizeDriveMode(String raw) {
+        if (raw == null) return "off";
+        switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "comfort": return "comfort";
+            case "standard": return "standard";
+            case "sport": return "sport";
+            default: return "off";
+        }
+    }
+
+    public static int driveModeWireToSignalCode(String wire) {
+        switch (sanitizeDriveMode(wire)) {
+            case "comfort": return com.kooo.evcam.telemetry.Signal.DRIVE_MODE_COMFORT;
+            case "standard": return com.kooo.evcam.telemetry.Signal.DRIVE_MODE_STANDARD;
+            case "sport": return com.kooo.evcam.telemetry.Signal.DRIVE_MODE_SPORT;
+            default: return 0;
+        }
     }
 
     public boolean preserveSmartClimateHandoff() {
@@ -704,8 +737,16 @@ public final class CarConfigStore {
         // Smart Ready-to-Drive & Cabin Comfort
         JsonObject rtd = optObj(payload, "readyToDrive");
         if (rtd != null) {
+            String driveModeRaw = optStr(rtd, "defaultDriveMode");
             Boolean comfort = optBool(rtd, "defaultComfortOnConnect");
-            if (comfort != null) ed.putBoolean(KEY_COMFORT_DEFAULT, comfort);
+            if (driveModeRaw != null && !driveModeRaw.isEmpty()) {
+                String cleanMode = sanitizeDriveMode(driveModeRaw);
+                ed.putString(KEY_DEFAULT_DRIVE_MODE, cleanMode);
+                ed.putBoolean(KEY_COMFORT_DEFAULT, "comfort".equals(cleanMode));
+            } else if (comfort != null) {
+                ed.putBoolean(KEY_COMFORT_DEFAULT, comfort);
+                ed.putString(KEY_DEFAULT_DRIVE_MODE, comfort ? "comfort" : "off");
+            }
             Boolean preserve = optBool(rtd, "preserveSmartClimateHandoff");
             if (preserve != null) ed.putBoolean(KEY_CLIMATE_HANDOFF_ENABLED, preserve);
             Boolean keepRecirc = optBool(rtd, "keepRecircOnAcOff");

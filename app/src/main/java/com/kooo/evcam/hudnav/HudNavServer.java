@@ -387,18 +387,6 @@ public final class HudNavServer implements ScreenState.Listener {
     }
 
     private void handleClientReplaced(Socket client, long gen) {
-        Socket prev;
-        HudNavWindow prevWindow;
-        synchronized (LOCK) {
-            prev = activeClient;
-            activeClient = client;
-            prevWindow = activeWindow;
-            activeWindow = null;
-        }
-        closeQuietly(prev);
-        if (prevWindow != null) {
-            prevWindow.detachSync(1_000L);
-        }
         Thread t = new Thread(() -> serveClient(client, gen), "hud-nav-client");
         t.setDaemon(true);
         t.start();
@@ -433,7 +421,9 @@ public final class HudNavServer implements ScreenState.Listener {
                 sendStatus.onStatus("rejected: first packet not AUTH");
                 return;
             }
-            String token = extractAuthToken(authPkt.payloadUtf8());
+            String authUtf8 = authPkt.payloadUtf8();
+            String token = extractAuthToken(authUtf8);
+            boolean isProbe = extractAuthProbe(authUtf8);
             String expectedTopic = AlertStore.of(appCtx).topic();
             if (!CarBtBridgeServer.verifyAuthToken(expectedTopic, token)) {
                 AppLog.w(TAG, "HUD client rejected: auth token mismatch");
@@ -442,10 +432,33 @@ public final class HudNavServer implements ScreenState.Listener {
             }
 
             Display hudDisplay = HudScreen.find(appCtx);
+            if (isProbe) {
+                int displayId = hudDisplay != null ? hudDisplay.getDisplayId() : -1;
+                boolean streaming = hasActiveTcpClient();
+                sendStatus.onStatus("pong:display=" + displayId + ";streaming=" + streaming);
+                return;
+            }
             if (hudDisplay == null) {
                 BlackBox.note("HUD AR导航：未找到 Display 3（HUD 关闭或不可用）");
                 sendStatus.onStatus("Display 3 not found (HUD off)");
                 return;
+            }
+
+            // Authenticated real streaming client: now replace any previous client/window cleanly.
+            Socket prevClient;
+            HudNavWindow prevWindow;
+            synchronized (LOCK) {
+                if (!listening || gen != generation) {
+                    return;
+                }
+                prevClient = activeClient;
+                activeClient = socket;
+                prevWindow = activeWindow;
+                activeWindow = null;
+            }
+            closeQuietly(prevClient);
+            if (prevWindow != null) {
+                prevWindow.detachSync(1_000L);
             }
 
             // Yield Experimental HUD Mirror if running so Display 3 never has two windows stacked.
@@ -495,6 +508,10 @@ public final class HudNavServer implements ScreenState.Listener {
                     case HudNavProtocol.TYPE_STOP: {
                         AppLog.i(TAG, "OpenZeekr HUD stream received TYPE_STOP -> detaching immediately");
                         stoppedCleanly = true;
+                        break;
+                    }
+                    case HudNavProtocol.TYPE_PING: {
+                        sendStatus.onStatus("pong:" + pkt.payloadUtf8());
                         break;
                     }
                     case HudNavProtocol.TYPE_CONFIG: {
@@ -634,6 +651,18 @@ public final class HudNavServer implements ScreenState.Listener {
         } catch (Throwable ignored) {
         }
         return "";
+    }
+
+    static boolean extractAuthProbe(String json) {
+        if (json == null || json.trim().isEmpty()) return false;
+        try {
+            JsonElement el = JsonParser.parseString(json);
+            if (!el.isJsonObject()) return false;
+            JsonObject o = el.getAsJsonObject();
+            return o.has("probe") && o.get("probe").isJsonPrimitive() && o.get("probe").getAsBoolean();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void closeQuietly(ServerSocket ss) {

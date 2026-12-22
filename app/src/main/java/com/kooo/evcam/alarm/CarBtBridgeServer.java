@@ -311,6 +311,8 @@ public final class CarBtBridgeServer {
     private static volatile String runtimeStatus = "stopped";
     private static volatile boolean loggedUnsupported;
     private static volatile boolean loggedListening;
+    private static volatile long lastOwnerBtAuthElapsedMs;
+    private static final long OWNER_BT_RECENT_WINDOW_MS = 120_000L;
 
     private CarBtBridgeServer() {
     }
@@ -318,6 +320,30 @@ public final class CarBtBridgeServer {
     /** Short ASCII runtime status for telemetry diagnostics (`listening`, `stopped`, `unsupported:...`). */
     public static String status() {
         return runtimeStatus;
+    }
+
+    /**
+     * True when the owner's OpenZeekr phone has an active authenticated BT event stream OR
+     * completed an authenticated BT RFCOMM RPC within the last 2 minutes.
+     */
+    public static boolean isOwnerBtRecentlyActive() {
+        if (activeEventClientSocket != null) {
+            return true;
+        }
+        long last = lastOwnerBtAuthElapsedMs;
+        if (last <= 0L) {
+            return false;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        return now >= last && (now - last) <= OWNER_BT_RECENT_WINDOW_MS;
+    }
+
+    private static void recordOwnerBtAuthenticated() {
+        lastOwnerBtAuthElapsedMs = android.os.SystemClock.elapsedRealtime();
+        try {
+            com.kooo.evcam.automation.TripChargeRecorder.markOwnerBtConnected();
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Formats a single newline-delimited JSON event line sent on the dedicated BT event channel. */
@@ -533,6 +559,7 @@ public final class CarBtBridgeServer {
                 if (prev != null && prev != s) {
                     closeQuietly(prev);
                 }
+                recordOwnerBtAuthenticated();
                 // Trigger auto HUD mirror at most once per event-channel session (not on every RPC).
                 com.kooo.evcam.hudnav.HudMirror.onBluetoothConnected(appCtx);
                 // Block until peer disconnects or server generation advances.
@@ -721,6 +748,7 @@ public final class CarBtBridgeServer {
                 waitForClientDrain(s.getInputStream(), () -> closeQuietly(s), drainTimeoutMsFor(null));
                 return;
             }
+            recordOwnerBtAuthenticated();
             boolean wantPaced = obj.has("paced")
                     && obj.get("paced").isJsonPrimitive()
                     && obj.get("paced").getAsBoolean();

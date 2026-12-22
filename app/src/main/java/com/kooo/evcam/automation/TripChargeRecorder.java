@@ -234,13 +234,14 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         public final String startZone;
         public final String endZone;
         public final TripRichMeta meta;
+        public final boolean guestDrive;
 
         public TripRecord(long id, long startSec, long endSec, float distKm,
                           int startSoc, int endSoc, int startRangeKm, int endRangeKm,
                           float avgSpeedKmh, int maxSpeedKmh, int regenPct,
                           Float avgOutC, String startZone, String endZone) {
             this(id, startSec, endSec, distKm, startSoc, endSoc, startRangeKm, endRangeKm,
-                    avgSpeedKmh, maxSpeedKmh, regenPct, avgOutC, startZone, endZone, TripRichMeta.EMPTY);
+                    avgSpeedKmh, maxSpeedKmh, regenPct, avgOutC, startZone, endZone, TripRichMeta.EMPTY, false);
         }
 
         public TripRecord(long id, long startSec, long endSec, float distKm,
@@ -248,6 +249,15 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                           float avgSpeedKmh, int maxSpeedKmh, int regenPct,
                           Float avgOutC, String startZone, String endZone,
                           TripRichMeta meta) {
+            this(id, startSec, endSec, distKm, startSoc, endSoc, startRangeKm, endRangeKm,
+                    avgSpeedKmh, maxSpeedKmh, regenPct, avgOutC, startZone, endZone, meta, false);
+        }
+
+        public TripRecord(long id, long startSec, long endSec, float distKm,
+                          int startSoc, int endSoc, int startRangeKm, int endRangeKm,
+                          float avgSpeedKmh, int maxSpeedKmh, int regenPct,
+                          Float avgOutC, String startZone, String endZone,
+                          TripRichMeta meta, boolean guestDrive) {
             this.id = id;
             this.startSec = startSec;
             this.endSec = endSec;
@@ -263,6 +273,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             this.startZone = startZone == null ? "" : startZone;
             this.endZone = endZone == null ? "" : endZone;
             this.meta = meta == null ? TripRichMeta.EMPTY : meta;
+            this.guestDrive = guestDrive;
         }
 
         public JsonObject toJson() {
@@ -283,6 +294,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             }
             if (!startZone.isEmpty()) o.addProperty("startZone", startZone);
             if (!endZone.isEmpty()) o.addProperty("endZone", endZone);
+            if (guestDrive) o.addProperty("guest", true);
             // Additive rich energy-model fields (omitted when absent)
             if (meta.startSocF != null) o.addProperty("startSocF", round1(meta.startSocF));
             if (meta.endSocF != null) o.addProperty("endSocF", round1(meta.endSocF));
@@ -322,6 +334,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             if (o == null || !o.has("id")) return null;
             try {
                 Float outC = optFloatObj(o, "avgOutC");
+                boolean guest = o.has("guest") && o.get("guest").isJsonPrimitive()
+                        && o.get("guest").getAsBoolean();
                 TripRichMeta meta = new TripRichMeta(
                         optFloatObj(o, "startSocF"),
                         optFloatObj(o, "endSocF"),
@@ -366,7 +380,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                         outC,
                         optStr(o, "startZone"),
                         optStr(o, "endZone"),
-                        meta
+                        meta,
+                        guest
                 );
             } catch (RuntimeException e) {
                 return null;
@@ -530,6 +545,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         private final List<double[]> tripRouteWaypoints = new ArrayList<>();
         private Double lastWaypointLat;
         private Double lastWaypointLon;
+        private boolean currentOwnerBtConnected = true;
+        private boolean tripOwnerBtSeen = true;
 
         // Active charge session state
         private boolean inCharge;
@@ -553,6 +570,18 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         public Engine(long nextTripId, long nextChargeId) {
             this.nextTripId = Math.max(1L, nextTripId);
             this.nextChargeId = Math.max(1L, nextChargeId);
+        }
+
+        /** Updates live owner-phone BT state; connecting mid-drive immediately clears the Guest flag. */
+        public void setOwnerBtConnected(boolean connected) {
+            this.currentOwnerBtConnected = connected;
+            if (connected && inTrip) {
+                this.tripOwnerBtSeen = true;
+            }
+        }
+
+        public boolean isCurrentTripGuest() {
+            return inTrip && !tripOwnerBtSeen;
         }
 
         public long nextTripId() {
@@ -727,6 +756,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
             tripRouteWaypoints.clear();
             lastWaypointLat = null;
             lastWaypointLon = null;
+            tripOwnerBtSeen = currentOwnerBtConnected;
         }
 
         public StepOutcome onParkOrSleep(long nowSec) {
@@ -1059,7 +1089,8 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                     avgOut,
                     tripStartZone,
                     tripLastZone,
-                    meta
+                    meta,
+                    !tripOwnerBtSeen
             );
         }
 
@@ -1135,12 +1166,22 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
         }
     }
 
+    /** Called when the owner's OpenZeekr phone authenticates over BT (reverts active Guest tag immediately). */
+    public static void markOwnerBtConnected() {
+        INSTANCE.main.post(() -> {
+            if (INSTANCE.engine != null) {
+                INSTANCE.engine.setOwnerBtConnected(true);
+            }
+        });
+    }
+
     @Override
     public void onReadingsChanged(Readings r) {
         main.post(() -> {
             if (app == null || engine == null || r == null || UserExit.isExited(app)) {
                 return;
             }
+            engine.setOwnerBtConnected(com.kooo.evcam.alarm.CarBtBridgeServer.isOwnerBtRecentlyActive());
             long nowSec = System.currentTimeMillis() / 1000L;
             VehicleState st = Telemetry.get().latest();
             Double lat = (st != null && st.latitude != null && st.longitude != null
@@ -1281,7 +1322,7 @@ public final class TripChargeRecorder implements Telemetry.Listener, ScreenState
                         t.id, t.startSec, t.endSec, t.distKm,
                         t.startSoc, t.endSoc, t.startRangeKm, t.endRangeKm,
                         t.avgSpeedKmh, t.maxSpeedKmh, t.regenPct, t.avgOutC,
-                        "", "", t.meta
+                        "", "", t.meta, t.guestDrive
                 ));
             } else {
                 out.add(t);

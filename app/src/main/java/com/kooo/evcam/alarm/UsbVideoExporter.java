@@ -509,4 +509,421 @@ public final class UsbVideoExporter {
         boolean eof = (offset + toRead) >= total;
         return new ChunkResult(data, offset, total, eof);
     }
+
+    // ================================================================= Factory Zeekr Sentry USB Scanner
+
+    public static final String USB_PATH_PREFIX = "usb:";
+    private static final int MAX_SCAN_DEPTH = 3;
+    private static final int MAX_SCAN_VIDEOS = 500;
+    private static final int MAX_SUMMARY_FOLDERS = 24;
+    private static final int MAX_SUMMARY_SAMPLES = 5;
+
+    /** Resolves the USB volume root from {@code DCIM/EVCam_Video} (e.g. {@code /storage/2F7D-69E5}). */
+    public static File resolveUsbRootFromVideoDir(File videoDir) {
+        if (videoDir == null) return null;
+        File cur = videoDir;
+        File dcimParent = cur.getParentFile();
+        if (dcimParent != null && "DCIM".equalsIgnoreCase(dcimParent.getName())) {
+            File root = dcimParent.getParentFile();
+            if (root != null && root.isDirectory()) {
+                return root;
+            }
+        }
+        String abs = videoDir.getAbsolutePath();
+        if (abs.startsWith("/storage/")) {
+            int nextSlash = abs.indexOf('/', "/storage/".length());
+            if (nextSlash > "/storage/".length()) {
+                File vol = new File(abs.substring(0, nextSlash));
+                if (vol.isDirectory()) {
+                    return vol;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Returns true if {@code name} has a supported video extension ({@code .mp4}, {@code .ts}, {@code .mkv}, {@code .mov}). */
+    public static boolean isSupportedVideoExtension(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".mp4") || lower.endsWith(".ts")
+                || lower.endsWith(".mkv") || lower.endsWith(".mov");
+    }
+
+    /**
+     * Validates a relative path under the USB root prefixed with {@link #USB_PATH_PREFIX}
+     * (e.g. {@code usb:Sentry/20261221/clip.mp4}), returning the normalized relative path without
+     * prefix, or {@code ""} if invalid.
+     */
+    public static String sanitizeUsbRelPath(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith(USB_PATH_PREFIX)) return "";
+        String rel = trimmed.substring(USB_PATH_PREFIX.length()).trim();
+        if (rel.isEmpty() || rel.length() > 256) return "";
+        if (rel.startsWith("/") || rel.endsWith("/") || rel.contains("\\")
+                || rel.contains("..") || rel.indexOf('\0') >= 0) {
+            return "";
+        }
+        String[] parts = rel.split("/");
+        if (parts.length == 0 || parts.length > 5) return "";
+        for (String seg : parts) {
+            if (seg.isEmpty() || seg.startsWith(".") || seg.length() > 128) return "";
+            for (int i = 0; i < seg.length(); i++) {
+                char c = seg.charAt(i);
+                boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9')
+                        || c == '_' || c == '-' || c == '.' || c == ' ' || c == '(' || c == ')';
+                if (!ok) return "";
+            }
+        }
+        if (!isSupportedVideoExtension(parts[parts.length - 1])) {
+            return "";
+        }
+        return rel;
+    }
+
+    /**
+     * Resolves either an {@code EVCam_Video} filename OR a {@code usb:<relPath>} Factory Sentry
+     * video file with strict canonical directory containment.
+     */
+    public static File resolveUsbVideoFile(File usbRoot, File evcamVideoDir, String rawNameOrPath) {
+        if (rawNameOrPath == null) return null;
+        String trimmed = rawNameOrPath.trim();
+        if (trimmed.startsWith(USB_PATH_PREFIX)) {
+            String rel = sanitizeUsbRelPath(trimmed);
+            if (usbRoot == null || rel.isEmpty() || !usbRoot.isDirectory()) return null;
+            try {
+                File canonicalRoot = usbRoot.getCanonicalFile();
+                File candidate = new File(canonicalRoot, rel).getCanonicalFile();
+                if (!candidate.isFile()) return null;
+                String rootPrefix = canonicalRoot.getPath();
+                if (!rootPrefix.endsWith(File.separator)) {
+                    rootPrefix = rootPrefix + File.separator;
+                }
+                if (!candidate.getPath().startsWith(rootPrefix)) {
+                    return null;
+                }
+                return candidate;
+            } catch (IOException e) {
+                return null;
+            }
+        }
+        return resolveVideoFile(evcamVideoDir, trimmed);
+    }
+
+    private static boolean isExcludedSystemOrEvcamDir(String relPathLower) {
+        return relPathLower.equals("android")
+                || relPathLower.startsWith("android/")
+                || relPathLower.equals("lost.dir")
+                || relPathLower.equals("dcim/evcam_video")
+                || relPathLower.startsWith("dcim/evcam_video/")
+                || relPathLower.equals("dcim/evcam_photo")
+                || relPathLower.startsWith("dcim/evcam_photo/");
+    }
+
+    private static boolean looksLikeFactorySentryPath(String relPathLower) {
+        return relPathLower.contains("sentry")
+                || relPathLower.contains("guard")
+                || relPathLower.contains("vstd")
+                || relPathLower.contains("sentinel")
+                || relPathLower.contains("event")
+                || relPathLower.contains("alarm")
+                || relPathLower.contains("park")
+                || relPathLower.contains("dvr")
+                || relPathLower.contains("zeekr");
+    }
+
+    /**
+     * Non-destructive bounded scan of non-EVCam folders on the USB volume root (top 2 levels)
+     * so OpenZeekr's Self-Test and debug bundles can verify Zeekr OS's factory Sentry folder layout.
+     */
+    public static JsonObject scanUsbTreeSummary(File usbRoot) {
+        JsonObject root = new JsonObject();
+        boolean mounted = usbRoot != null && usbRoot.isDirectory();
+        root.addProperty("usbMounted", mounted);
+        if (usbRoot != null) {
+            root.addProperty("usbRoot", usbRoot.getName());
+        }
+        JsonArray foldersArr = new JsonArray();
+        if (mounted) {
+            List<File> dirs = new ArrayList<>();
+            collectSummaryDirs(usbRoot, "", 0, dirs);
+            for (File d : dirs) {
+                if (foldersArr.size() >= MAX_SUMMARY_FOLDERS) break;
+                String rel = relativePath(usbRoot, d);
+                File[] children = d.listFiles();
+                List<File> vids = new ArrayList<>();
+                int subDirs = 0;
+                if (children != null) {
+                    for (File c : children) {
+                        if (c == null) continue;
+                        if (c.isDirectory() && !c.getName().startsWith(".")) {
+                            subDirs++;
+                        } else if (c.isFile() && c.length() > 0L && isSupportedVideoExtension(c.getName())) {
+                            vids.add(c);
+                        }
+                    }
+                }
+                vids.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                JsonObject fObj = new JsonObject();
+                fObj.addProperty("path", rel);
+                fObj.addProperty("videoCount", vids.size());
+                if (subDirs > 0) {
+                    fObj.addProperty("subDirs", subDirs);
+                }
+                JsonArray samples = new JsonArray();
+                int n = Math.min(vids.size(), MAX_SUMMARY_SAMPLES);
+                for (int i = 0; i < n; i++) {
+                    samples.add(vids.get(i).getName());
+                }
+                fObj.add("samples", samples);
+                foldersArr.add(fObj);
+            }
+        }
+        root.add("folders", foldersArr);
+        return root;
+    }
+
+    private static void collectSummaryDirs(File dir, String relPrefix, int depth, List<File> out) {
+        if (dir == null || depth > 2 || out.size() >= MAX_SUMMARY_FOLDERS) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        java.util.Arrays.sort(children, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        for (File c : children) {
+            if (out.size() >= MAX_SUMMARY_FOLDERS) break;
+            if (c == null || !c.isDirectory() || c.getName().startsWith(".")) continue;
+            String rel = relPrefix.isEmpty() ? c.getName() : (relPrefix + "/" + c.getName());
+            String lower = rel.toLowerCase(Locale.ROOT);
+            if (isExcludedSystemOrEvcamDir(lower)) continue;
+            out.add(c);
+            if (depth < 2) {
+                collectSummaryDirs(c, rel, depth + 1, out);
+            }
+        }
+    }
+
+    private static String relativePath(File root, File child) {
+        String r = root.getAbsolutePath();
+        String c = child.getAbsolutePath();
+        if (c.startsWith(r)) {
+            String sub = c.substring(r.length());
+            while (sub.startsWith("/") || sub.startsWith(File.separator)) {
+                sub = sub.substring(1);
+            }
+            return sub.replace('\\', '/');
+        }
+        return child.getName();
+    }
+
+    /**
+     * Extracts a local-time epoch second from common dashcam/Sentry filenames
+     * ({@code 20261221_143015}, {@code 2026-12-21_14-30-15}, {@code 20261221143015}),
+     * returning {@code 0L} if no valid date/time token is present.
+     */
+    public static long parseTimestampSecFromFileName(String name) {
+        if (name == null || name.isEmpty()) return 0L;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(20\\d{2})[-_]?([01]\\d)[-_]?([0-3]\\d)[-_ T]?([0-2]\\d)[-_:]?([0-5]\\d)[-_:]?([0-5]\\d)")
+                .matcher(name);
+        if (!m.find()) return 0L;
+        try {
+            int year = Integer.parseInt(m.group(1));
+            int month = Integer.parseInt(m.group(2));
+            int day = Integer.parseInt(m.group(3));
+            int hour = Integer.parseInt(m.group(4));
+            int min = Integer.parseInt(m.group(5));
+            int sec = Integer.parseInt(m.group(6));
+            if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23) return 0L;
+            java.util.Calendar cal = java.util.Calendar.getInstance();
+            cal.setLenient(false);
+            cal.set(year, month - 1, day, hour, min, sec);
+            cal.set(java.util.Calendar.MILLISECOND, 0);
+            return cal.getTimeInMillis() / 1000L;
+        } catch (RuntimeException ignored) {
+            return 0L;
+        }
+    }
+
+    private static final class VideoCandidate {
+        final File file;
+        final String wireRef;
+        final String source;
+        final long tsSec;
+        final boolean sentryHint;
+        final boolean locked;
+        final long deltaSec;
+
+        VideoCandidate(File file, String wireRef, String source, long tsSec,
+                       boolean sentryHint, boolean locked, long deltaSec) {
+            this.file = file;
+            this.wireRef = wireRef;
+            this.source = source;
+            this.tsSec = tsSec;
+            this.sentryHint = sentryHint;
+            this.locked = locked;
+            this.deltaSec = deltaSec;
+        }
+    }
+
+    /**
+     * Finds the best matching video clip for a Sentry alert timestamp ({@code eventTimeSec}),
+     * prioritizing **Factory Zeekr Sentry** videos on {@code usbRoot} and falling back to
+     * {@code evcamVideoDir} ({@code DCIM/EVCam_Video}) only when no factory Sentry clip matches.
+     */
+    public static String findEventVideoJson(File usbRoot, File evcamVideoDir,
+                                            Set<String> lockedNames,
+                                            long eventTimeSec, int windowSec,
+                                            boolean includeScan,
+                                            DurationResolver durationResolver) {
+        int clampedWindow = Math.max(30, Math.min(900, windowSec > 0 ? windowSec : 180));
+        boolean usbMounted = (usbRoot != null && usbRoot.isDirectory())
+                || (evcamVideoDir != null && evcamVideoDir.isDirectory());
+
+        JsonObject root = new JsonObject();
+        root.addProperty("usbMounted", usbMounted);
+        root.addProperty("found", false);
+
+        if (eventTimeSec > 0L && usbMounted) {
+            List<VideoCandidate> factoryHits = new ArrayList<>();
+            if (usbRoot != null && usbRoot.isDirectory()) {
+                int[] scanned = new int[]{0};
+                collectFactoryCandidates(usbRoot, usbRoot, "", 0, eventTimeSec, clampedWindow, scanned, factoryHits);
+            }
+            VideoCandidate winner = pickBestCandidate(factoryHits, eventTimeSec, clampedWindow, durationResolver);
+            List<VideoCandidate> pool = factoryHits;
+
+            if (winner == null && evcamVideoDir != null && evcamVideoDir.isDirectory()) {
+                List<VideoCandidate> evcamHits = new ArrayList<>();
+                File[] listed = evcamVideoDir.listFiles();
+                if (listed != null) {
+                    for (File f : listed) {
+                        if (f == null || !f.isFile() || f.length() <= 0L) continue;
+                        String safe = sanitizeVideoName(f.getName());
+                        if (safe.isEmpty()) continue;
+                        long parsed = parseTimestampSecFromFileName(safe);
+                        long ts = parsed > 0L ? parsed : (f.lastModified() / 1000L);
+                        long delta = Math.abs(ts - eventTimeSec);
+                        if (delta <= clampedWindow + 300L) {
+                            boolean locked = lockedNames != null && lockedNames.contains(safe);
+                            evcamHits.add(new VideoCandidate(f, safe, "evcam", ts, false, locked, delta));
+                        }
+                    }
+                }
+                winner = pickBestCandidate(evcamHits, eventTimeSec, clampedWindow, durationResolver);
+                pool = evcamHits;
+            }
+
+            if (winner != null) {
+                int durSec = durationResolver != null ? Math.max(0, durationResolver.resolveDurationSec(winner.file)) : 0;
+                long clipStartSec = parseTimestampSecFromFileName(winner.file.getName());
+                if (clipStartSec <= 0L) {
+                    clipStartSec = durSec > 0 ? Math.max(0L, winner.tsSec - durSec) : winner.tsSec;
+                }
+                long offsetSec = Math.max(0L, (eventTimeSec - clipStartSec) - 15L);
+                if (durSec > 15 && offsetSec > (durSec - 15L)) {
+                    offsetSec = Math.max(0L, durSec - 15L);
+                }
+                root.addProperty("found", true);
+                root.addProperty("source", winner.source);
+                root.addProperty("name", winner.wireRef);
+                root.addProperty("displayName", winner.file.getName());
+                root.addProperty("tsSec", winner.tsSec);
+                root.addProperty("bytes", winner.file.length());
+                root.addProperty("durationSec", durSec);
+                root.addProperty("locked", winner.locked);
+                root.addProperty("suggestedPosMs", offsetSec * 1000L);
+
+                // Include up to 4 sibling camera files recorded for the same event (e.g. front/rear/left/right).
+                JsonArray siblings = new JsonArray();
+                File winnerParent = winner.file.getParentFile();
+                for (VideoCandidate c : pool) {
+                    if (c == winner) continue;
+                    if (siblings.size() >= 4) break;
+                    if (winnerParent != null && winnerParent.equals(c.file.getParentFile())
+                            && Math.abs(c.tsSec - winner.tsSec) <= 15L) {
+                        JsonObject sObj = new JsonObject();
+                        sObj.addProperty("name", c.wireRef);
+                        sObj.addProperty("displayName", c.file.getName());
+                        sObj.addProperty("bytes", c.file.length());
+                        siblings.add(sObj);
+                    }
+                }
+                if (siblings.size() > 0) {
+                    root.add("siblings", siblings);
+                }
+            }
+        }
+
+        if (includeScan || !root.get("found").getAsBoolean()) {
+            root.add("scan", scanUsbTreeSummary(usbRoot));
+        }
+        return root.toString();
+    }
+
+    private static void collectFactoryCandidates(File usbRoot, File dir, String relPrefix, int depth,
+                                                 long eventTimeSec, int windowSec, int[] scanned,
+                                                 List<VideoCandidate> out) {
+        if (dir == null || depth > MAX_SCAN_DEPTH || scanned[0] >= MAX_SCAN_VIDEOS) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File c : children) {
+            if (scanned[0] >= MAX_SCAN_VIDEOS) break;
+            if (c == null || c.getName().startsWith(".")) continue;
+            String rel = relPrefix.isEmpty() ? c.getName() : (relPrefix + "/" + c.getName());
+            String lower = rel.toLowerCase(Locale.ROOT);
+            if (c.isDirectory()) {
+                if (isExcludedSystemOrEvcamDir(lower)) continue;
+                collectFactoryCandidates(usbRoot, c, rel, depth + 1, eventTimeSec, windowSec, scanned, out);
+            } else if (c.isFile() && c.length() > 0L && isSupportedVideoExtension(c.getName())) {
+                scanned[0]++;
+                String wire = USB_PATH_PREFIX + rel;
+                if (sanitizeUsbRelPath(wire).isEmpty()) continue;
+                long parsed = parseTimestampSecFromFileName(c.getName());
+                long ts = parsed > 0L ? parsed : (c.lastModified() / 1000L);
+                long delta = Math.abs(ts - eventTimeSec);
+                if (delta <= windowSec + 300L) {
+                    out.add(new VideoCandidate(
+                            c, wire, "factory_sentry", ts,
+                            looksLikeFactorySentryPath(lower), true, delta));
+                }
+            }
+        }
+    }
+
+    private static VideoCandidate pickBestCandidate(List<VideoCandidate> candidates,
+                                                    long eventTimeSec, int windowSec,
+                                                    DurationResolver durationResolver) {
+        if (candidates == null || candidates.isEmpty()) return null;
+        VideoCandidate best = null;
+        long bestScore = Long.MAX_VALUE;
+        for (VideoCandidate c : candidates) {
+            int durSec = durationResolver != null ? Math.max(0, durationResolver.resolveDurationSec(c.file)) : 0;
+            long startSec = parseTimestampSecFromFileName(c.file.getName());
+            long endSec;
+            if (startSec > 0L) {
+                endSec = startSec + (durSec > 0 ? durSec : 60L);
+            } else {
+                endSec = c.tsSec;
+                startSec = Math.max(0L, endSec - (durSec > 0 ? durSec : 60L));
+            }
+            long distSec;
+            if (eventTimeSec >= startSec - 10L && eventTimeSec <= endSec + 10L) {
+                distSec = 0L;
+            } else {
+                distSec = Math.min(Math.abs(eventTimeSec - startSec), Math.abs(eventTimeSec - endSec));
+            }
+            if (distSec > windowSec) continue;
+            // Lower score wins: prioritize covering clips, factory Sentry paths, and locked clips.
+            long score = distSec * 10L
+                    + (c.sentryHint ? 0L : 25L)
+                    + (c.locked ? 0L : 15L)
+                    + Math.min(9L, Math.abs(eventTimeSec - startSec) / 10L);
+            if (score < bestScore) {
+                bestScore = score;
+                best = c;
+            }
+        }
+        return best;
+    }
 }
