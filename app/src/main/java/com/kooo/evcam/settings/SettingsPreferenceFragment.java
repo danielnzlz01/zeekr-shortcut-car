@@ -1299,6 +1299,19 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
     }
 
     private void bindHudScreenMirror() {
+        SwitchPreferenceCompat radxaPref = findPreference("pref_radxa_hud_enabled");
+        if (radxaPref != null) {
+            radxaPref.setChecked(appConfig.isRadxaHudEnabled());
+            radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
+            radxaPref.setOnPreferenceChangeListener((p, newValue) -> {
+                android.content.Context ctx = getContext();
+                if (ctx == null) return false;
+                boolean want = Boolean.TRUE.equals(newValue);
+                com.kooo.evcam.hudnav.RadxaHudClient.setEnabled(ctx, want);
+                radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
+                return true;
+            });
+        }
         SwitchPreferenceCompat pref = findPreference("pref_hud_screen_mirror");
         if (pref != null) {
             pref.setChecked(com.kooo.evcam.hudnav.HudMirror.isActive());

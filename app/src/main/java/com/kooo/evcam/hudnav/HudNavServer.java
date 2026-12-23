@@ -64,6 +64,7 @@ public final class HudNavServer implements ScreenState.Listener {
     private volatile ServerSocket serverSocket;
     private volatile Socket activeClient;
     private volatile HudNavWindow activeWindow;
+    private volatile HudNavWindow radxaWindow;
     private volatile HudNavWindow mirrorWindow;
     private volatile HudNavWindow.StatusCallback activeStatusCallback;
     private volatile boolean sideViewActive;
@@ -82,15 +83,17 @@ public final class HudNavServer implements ScreenState.Listener {
         this.appCtx = appCtx.getApplicationContext();
     }
 
-    /** Returns the currently active HUD window (OpenZeekr AA TCP stream takes priority over Mirror). */
+    /** Returns the highest-priority active HUD window (TCP 19783 > Radxa Cluster > Mirror). */
     private HudNavWindow currentWindow() {
         HudNavWindow w = activeWindow;
+        if (w != null) return w;
+        w = radxaWindow;
         return w != null ? w : mirrorWindow;
     }
 
     /**
      * Persists and live-applies a {@link HudNavConfig} received outside TCP 19783 (e.g. over BT
-     * RFCOMM or {@code ntfy} {@code hud_cfg} while using Native AA + Experimental HUD Mirror).
+     * RFCOMM or {@code ntfy} {@code hud_cfg} while using Radxa HUD or Experimental HUD Mirror).
      */
     public static void applyExternalConfig(Context ctx, HudNavConfig cfg) {
         if (ctx == null || cfg == null) return;
@@ -99,6 +102,8 @@ public final class HudNavServer implements ScreenState.Listener {
         if (srv != null) {
             HudNavWindow aw = srv.activeWindow;
             if (aw != null) aw.updateConfig(cfg);
+            HudNavWindow rw = srv.radxaWindow;
+            if (rw != null) rw.updateConfig(cfg);
             HudNavWindow mw = srv.mirrorWindow;
             if (mw != null) mw.updateConfig(cfg);
         }
@@ -114,7 +119,7 @@ public final class HudNavServer implements ScreenState.Listener {
         HudNavConfig existing = HudNavConfig.load(ctx);
         HudNavConfig merged = HudNavConfig.fromJson(json, existing);
         applyExternalConfig(ctx, merged);
-        BlackBox.note("HUD 配置已同步: pos=" + merged.posXPct + "," + merged.posYPct
+        BlackBox.note("HUD config synced: pos=" + merged.posXPct + "," + merged.posYPct
                 + " size=" + merged.widthPct + "x" + merged.heightPct
                 + " z=" + merged.mapZoomPct + "% op=" + merged.opacityPct
                 + "% boost=" + merged.brightnessBoostDayPct + "/" + merged.brightnessBoostNightPct
@@ -181,7 +186,48 @@ public final class HudNavServer implements ScreenState.Listener {
         synchronized (LOCK) {
             if (srv.mirrorWindow == window) {
                 srv.mirrorWindow = null;
-                if (srv.activeWindow == null) {
+                if (srv.activeWindow == null && srv.radxaWindow == null) {
+                    shouldReleaseTel = true;
+                }
+            }
+        }
+        if (shouldReleaseTel) {
+            srv.releaseDayNightTelemetry();
+        }
+    }
+
+    /** Registers the Radxa cluster {@link HudNavWindow} for Day/Night, blind-spot fade, and live BT config. */
+    static void registerRadxaWindow(Context ctx, HudNavWindow window) {
+        if (window == null) return;
+        HudNavServer srv = instance;
+        if (srv == null && ctx != null) {
+            Context app = ctx.getApplicationContext();
+            if (app instanceof Application) {
+                install((Application) app);
+                srv = instance;
+            }
+        }
+        if (srv == null) return;
+        synchronized (LOCK) {
+            srv.radxaWindow = window;
+        }
+        srv.acquireDayNightTelemetry();
+        window.setNight(srv.nightMode);
+        window.setSideViewActive(srv.sideViewActive);
+        window.setSideViewCutoutBounds(
+                srv.sideViewLeftRect, srv.sideViewLeftAlpha,
+                srv.sideViewRightRect, srv.sideViewRightAlpha);
+    }
+
+    /** Unregisters the Radxa cluster {@link HudNavWindow} and releases telemetry if idle. */
+    static void unregisterRadxaWindow(HudNavWindow window) {
+        HudNavServer srv = instance;
+        if (srv == null || window == null) return;
+        boolean shouldReleaseTel = false;
+        synchronized (LOCK) {
+            if (srv.radxaWindow == window) {
+                srv.radxaWindow = null;
+                if (srv.activeWindow == null && srv.mirrorWindow == null) {
                     shouldReleaseTel = true;
                 }
             }
@@ -568,7 +614,7 @@ public final class HudNavServer implements ScreenState.Listener {
                 }
                 if (window != null && activeWindow == window) {
                     activeWindow = null;
-                    if (mirrorWindow == null) {
+                    if (mirrorWindow == null && radxaWindow == null) {
                         shouldReleaseTel = true;
                     }
                 }
@@ -583,11 +629,15 @@ public final class HudNavServer implements ScreenState.Listener {
     }
 
     private HudNavWindow createWindowOnMain(Display hudDisplay, HudNavWindow.StatusCallback cb) {
+        return createWindowOnMainStatic(appCtx, hudDisplay, cb);
+    }
+
+    static HudNavWindow createWindowOnMainStatic(Context ctx, Display hudDisplay, HudNavWindow.StatusCallback cb) {
         final java.util.concurrent.atomic.AtomicReference<HudNavWindow> ref = new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             try {
-                ref.set(new HudNavWindow(appCtx, hudDisplay, cb));
+                ref.set(new HudNavWindow(ctx, hudDisplay, cb));
             } catch (Throwable t) {
                 AppLog.e(TAG, "Failed to construct HudNavWindow on main thread", t);
             } finally {
@@ -634,6 +684,8 @@ public final class HudNavServer implements ScreenState.Listener {
             nightMode = night;
             HudNavWindow aw = activeWindow;
             if (aw != null) aw.setNight(night);
+            HudNavWindow rw = radxaWindow;
+            if (rw != null) rw.setNight(night);
             HudNavWindow mw = mirrorWindow;
             if (mw != null) mw.setNight(night);
         }

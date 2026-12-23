@@ -104,6 +104,8 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private boolean hasVideoFrames;
     private boolean hasTelemetry;
     private volatile boolean mirrorMode;
+    private volatile boolean radxaClusterMode;
+    private volatile float radxaRightTrimFrac;
     private volatile MirrorSurfaceListener mirrorSurfaceListener;
     private volatile Surface mirrorSurface;
     private volatile boolean released;
@@ -255,6 +257,18 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                     applyCropTransform();
                 }
             }
+            applyVisibilityAndAlpha();
+            invalidate();
+        });
+    }
+
+    public void setRadxaClusterMode(boolean enabled, float rightTrimFrac) {
+        this.radxaClusterMode = enabled;
+        this.radxaRightTrimFrac = Math.max(0f, Math.min(0.45f, rightTrimFrac));
+        mainHandler.post(() -> {
+            if (released) return;
+            requestLayout();
+            applyCropTransform();
             applyVisibilityAndAlpha();
             invalidate();
         });
@@ -899,7 +913,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private boolean shouldRenderNow() {
-        if (!mirrorMode && !config.enabled) return false;
+        if (!mirrorMode && !radxaClusterMode && !config.enabled) return false;
         // SideViewHudWindow now projects strictly in front of HudNavWindow on Display 3,
         // so keep the Waze map live underneath rather than hiding it during turn signals.
         return hasVideoFrames;
@@ -914,7 +928,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         // creates the SurfaceTexture and fires onSurfaceTextureAvailable immediately.
         if (shouldRenderNow()) {
             attrs.alpha = config.effectiveAlpha(night);
-        } else if ((config.enabled || mirrorMode) && !textureView.isAvailable()) {
+        } else if ((config.enabled || mirrorMode || radxaClusterMode) && !textureView.isAvailable()) {
             attrs.alpha = 0.01f;
         } else {
             attrs.alpha = 0f;
@@ -943,6 +957,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private boolean isClusterVideoSource() {
         if (mirrorMode) {
             return false;
+        }
+        if (radxaClusterMode) {
+            return true;
         }
         if (hasTelemetry) {
             return telemetry.isFromCluster();
@@ -1048,7 +1065,13 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             return config.computeMirrorViewportProjection(cachedWidth, cachedHeight, panelW, panelH);
         }
         return config.computeViewportProjection(
-                isClusterVideoSource(), cachedWidth, cachedHeight, panelW, panelH);
+                isClusterVideoSource(),
+                cachedWidth,
+                cachedHeight,
+                panelW,
+                panelH,
+                radxaClusterMode ? radxaRightTrimFrac : 0f
+        );
     }
 
     private HudNavConfig.ViewportProjection computeCurrentProjection(int hudW, int hudH) {
@@ -1160,7 +1183,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             emitStatus("layout " + getWidth() + "x" + getHeight());
         }
         // Kick HWUI immediately if TextureView hasn't initialized its SurfaceTexture yet.
-        if (attached && (config.enabled || mirrorMode) && !textureView.isAvailable()) {
+        if (attached && (config.enabled || mirrorMode || radxaClusterMode) && !textureView.isAvailable()) {
             postInvalidate();
         }
     }
@@ -1172,7 +1195,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         if (getWidth() <= 0 || getHeight() <= 0) return;
         if (!shouldRenderNow()) {
             // Keep TextureView surface alive even when hidden so frames resume instantaneously.
-            if ((config.enabled || mirrorMode) && (!textureView.isAvailable() || !hasVideoFrames)) {
+            if ((config.enabled || mirrorMode || radxaClusterMode) && (!textureView.isAvailable() || !hasVideoFrames)) {
                 drawChild(canvas, textureView, getDrawingTime());
             }
             return;

@@ -129,6 +129,8 @@
     <string name="floating_action_play_outside_voice">تشغيل رسالة إفساح الطريق عبر مكبر الصوت الخارجي</string>
     <string name="floating_action_toggle_hud_mirror">تشغيل / إيقاف عكس الشاشة على HUD (تجريبي)</string>
     <string name="set_section_hud_mirror">عكس الشاشة على HUD (تجريبي)</string>
+    <string name="set_radxa_hud_title">خريطة Waze المصغرة لـ AR-HUD عبر Radxa</string>
+    <string name="set_radxa_hud_summary">يستقبل تلقائياً بث Waze المستقل من aa-proxy عبر نقطة اتصال السيارة ويعرضه على AR-HUD</string>
     <string name="set_hud_screen_mirror_title">عكس الشاشة المركزية على AR-HUD</string>
     <string name="set_hud_screen_mirror_summary">يعرض تطبيقات الشاشة المركزية (مثل Android Auto Waze الأصلي) على شاشة HUD باستخدام إعدادات OpenZeekr للقص والتكبير والسطوع النهاري والليلي</string>
     <string name="set_hud_mirror_canvas_title">منطقة الالتقاط على الشاشة المركزية</string>

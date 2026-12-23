@@ -122,6 +122,8 @@
     <string name="floating_action_play_outside_voice">Play the courtesy message on the exterior speaker</string>
     <string name="floating_action_toggle_hud_mirror">HUD screen mirror on / off (Experimental)</string>
     <string name="set_section_hud_mirror">HUD screen mirror (Experimental)</string>
+    <string name="set_radxa_hud_title">Radxa Waze AR-HUD Minimap</string>
+    <string name="set_radxa_hud_summary">Automatically receives the standalone Waze cluster stream from aa-proxy on the car hotspot and projects it onto the AR-HUD</string>
     <string name="set_hud_screen_mirror_title">Mirror center screen to AR-HUD</string>
     <string name="set_hud_screen_mirror_summary">Projects center-screen apps (such as stock Android Auto Waze) onto the AR-HUD using your OpenZeekr crop, zoom, opacity, and day/night boost settings</string>
     <string name="set_hud_mirror_canvas_title">Capture area on center screen</string>

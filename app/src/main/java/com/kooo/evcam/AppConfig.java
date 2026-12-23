@@ -121,6 +121,7 @@ public class AppConfig {
     private static final String KEY_HUD_NIGHT = "side_view_hud_night";            // 夜间亮度：夜间在透明度上再乘的比例
     private static final String KEY_HUD_FADE = "side_view_hud_fade";              // 边缘渐隐，短边的百分比
     private static final String KEY_HUD_MIRROR_AUTO_BT = "hud_mirror_auto_bt";    // 蓝牙连接自动启动 HUD 投屏
+    private static final String KEY_RADXA_HUD_ENABLED = "pref_radxa_hud_enabled";
     private static final String KEY_HUD_REVERSE_CAM = "side_view_hud_reverse_cam"; // 倒挡 HUD 后视摄像头
     private static final String KEY_REARVIEW_Y = "rearview_y";
 
@@ -1725,6 +1726,15 @@ public class AppConfig {
 
     public void setHudMirrorAutoBt(boolean on) {
         prefs.edit().putBoolean(KEY_HUD_MIRROR_AUTO_BT, on).apply();
+    }
+
+    /** Auto-discover aa-proxy-rs on car hotspot and project Waze cluster minimap onto Display 3 HUD. */
+    public boolean isRadxaHudEnabled() {
+        return prefs.getBoolean(KEY_RADXA_HUD_ENABLED, true);
+    }
+
+    public void setRadxaHudEnabled(boolean on) {
+        prefs.edit().putBoolean(KEY_RADXA_HUD_ENABLED, on).apply();
     }
 
     /** Project the centered wide rear camera onto Display 3 HUD automatically while in Reverse gear. */

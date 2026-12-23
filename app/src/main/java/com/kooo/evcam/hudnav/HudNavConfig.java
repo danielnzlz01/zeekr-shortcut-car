@@ -1009,26 +1009,46 @@ public final class HudNavConfig {
             int panelWidth,
             int panelHeight
     ) {
+        return computeViewportProjection(fromCluster, srcWidth, srcHeight, panelWidth, panelHeight, 0f);
+    }
+
+    /**
+     * Variant of {@link #computeViewportProjection(boolean, int, int, int, int)} that trims a
+     * fixed fraction of unused right-hand black margin (e.g. {@code 167/800} from Zeekr 7X's
+     * native {@code DISPLAY_TYPE_CLUSTER} SDR) before fitting and zooming into Display 3.
+     */
+    public ViewportProjection computeViewportProjection(
+            boolean fromCluster,
+            int srcWidth,
+            int srcHeight,
+            int panelWidth,
+            int panelHeight,
+            float sourceRightTrimFrac
+    ) {
         int safePanelW = Math.max(1, panelWidth);
         int safePanelH = Math.max(1, panelHeight);
         float zoom = Math.max(0.60f, Math.min(2.20f, mapZoomPct / 100f));
+        float rightTrim = Math.max(0f, Math.min(0.45f, sourceRightTrimFrac));
+        float activeFracW = 1f - rightTrim;
 
         if (fromCluster) {
             if (srcWidth <= 0 || srcHeight <= 0) {
-                return new ViewportProjection(0, 0, safePanelW, safePanelH, new CropRectF(0f, 0f, 1f, 1f));
+                return new ViewportProjection(0, 0, safePanelW, safePanelH,
+                        new CropRectF(0f, 0f, activeFracW, 1f));
             }
-            float containScale = Math.min((float) safePanelW / srcWidth, (float) safePanelH / srcHeight);
+            float activeSrcW = Math.max(1f, srcWidth * activeFracW);
+            float containScale = Math.min((float) safePanelW / activeSrcW, (float) safePanelH / srcHeight);
             float scale = containScale * zoom;
-            float virtW = srcWidth * scale;
+            float virtW = activeSrcW * scale;
             float virtH = srcHeight * scale;
             int drawW = Math.min(safePanelW, Math.max(1, Math.round(virtW)));
             int drawH = Math.min(safePanelH, Math.max(1, Math.round(virtH)));
             int drawLeft = Math.max(0, (safePanelW - drawW) / 2);
             int drawTop = Math.max(0, (safePanelH - drawH) / 2);
 
-            float visW = Math.min(1f, Math.max(0.05f, (drawW / scale) / srcWidth));
+            float visW = Math.min(activeFracW, Math.max(0.05f, (drawW / scale) / srcWidth));
             float visH = Math.min(1f, Math.max(0.05f, (drawH / scale) / srcHeight));
-            float left = (1f - visW) * 0.5f;
+            float left = (activeFracW - visW) * 0.5f;
             float top = (1f - visH) * (cropFocusYPct / 100f);
             return new ViewportProjection(drawLeft, drawTop, drawW, drawH,
                     new CropRectF(left, top, left + visW, top + visH));
