@@ -73,12 +73,12 @@ public final class RadxaHudClient implements ScreenState.Listener {
 
     private static final int DEFAULT_WIDTH = 800;
     private static final int DEFAULT_HEIGHT = 480;
-    private static final int PROBE_CONNECT_TIMEOUT_MS = 220;
+    private static final int PROBE_CONNECT_TIMEOUT_MS = 180;
     private static final int VERIFY_READ_TIMEOUT_MS = 1_500;
     private static final int STREAM_SO_TIMEOUT_MS = 2_000;
     private static final long IDLE_DETACH_MS = 6_000L;
     private static final long REDISCOVER_BACKOFF_MS = 3_500L;
-    private static final int SCAN_THREADS = 24;
+    private static final int SCAN_THREADS = 32;
 
     private static final Object LOCK = new Object();
     private static volatile RadxaHudClient instance;
@@ -90,6 +90,8 @@ public final class RadxaHudClient implements ScreenState.Listener {
     private volatile HudNavWindow activeWindow;
     private volatile String statusSummary = "Waiting for Radxa on car hotspot";
     private volatile String connectedHost = "";
+    private volatile String lastScanDebug = "";
+    private volatile String lastLoggedScanKey = "";
 
     private RadxaHudClient(Context appCtx) {
         this.appCtx = appCtx.getApplicationContext();
@@ -136,6 +138,11 @@ public final class RadxaHudClient implements ScreenState.Listener {
     public static String getConnectedHost() {
         RadxaHudClient c = instance;
         return c != null ? c.connectedHost : "";
+    }
+
+    public static String getScanDebug() {
+        RadxaHudClient c = instance;
+        return c != null ? c.lastScanDebug : "";
     }
 
     @Override
@@ -358,48 +365,85 @@ public final class RadxaHudClient implements ScreenState.Listener {
 
     // ------------------------------------------------------------------ Auto-Discovery
 
+    static final class LocalWifiSubnet {
+        final String ifaceName;
+        final String selfIp;
+        final String prefix24;
+
+        LocalWifiSubnet(String ifaceName, String selfIp, String prefix24) {
+            this.ifaceName = ifaceName;
+            this.selfIp = selfIp;
+            this.prefix24 = prefix24;
+        }
+
+        @Override
+        public String toString() {
+            return ifaceName + ":" + selfIp;
+        }
+    }
+
     private String discoverRadxaHost(long gen) {
-        // 1. Fast path: try cached last-known IP first.
+        List<LocalWifiSubnet> subnets = findWifiHotspotSubnets();
+        List<String> arpCandidates = readArpCandidates();
         String cached = loadCachedHost();
+
+        StringBuilder diag = new StringBuilder();
+        diag.append("ifaces=").append(subnets)
+                .append(" arp=").append(arpCandidates.size())
+                .append(" cached=").append(cached == null || cached.isEmpty() ? "none" : cached);
+
+        // 1. Fast path: try cached last-known IP first.
         if (cached != null && !cached.isEmpty() && verifyMpegTsEndpoint(cached, MEDIA_TAP_PORT)) {
+            recordScanDebug(diag + " -> hit(cached) " + cached);
             return cached;
         }
         if (!running || gen != generation) return null;
 
         // 2. Fast path: inspect /proc/net/arp (prioritizing fixed sta0 MAC 02:aa:7a:03:00:01).
-        List<String> arpCandidates = readArpCandidates();
         for (String ip : arpCandidates) {
             if (!running || gen != generation) return null;
             if (ip.equals(cached)) continue;
             if (verifyMpegTsEndpoint(ip, MEDIA_TAP_PORT)) {
+                recordScanDebug(diag + " -> hit(arp) " + ip);
                 return ip;
             }
         }
         if (!running || gen != generation) return null;
 
-        // 3. Fallback: parallel probe on local hotspot /24 subnet(s) in case SELinux hides /proc/net/arp.
-        List<String> prefixes = findLocalPrivatePrefixes();
-        for (String prefix : prefixes) {
+        // 3. Fallback: fast parallel probe on Wi-Fi / Hotspot /24 subnet(s) only (skips Zeekr internal VLANs).
+        for (LocalWifiSubnet sub : subnets) {
             if (!running || gen != generation) return null;
-            String found = scanPrefixForRadxa(prefix, gen);
+            String found = scanSubnetForRadxa(sub, gen);
             if (found != null) {
+                recordScanDebug(diag + " -> hit(scan " + sub.ifaceName + ") " + found);
                 return found;
             }
         }
+        recordScanDebug(diag + " -> none");
         return null;
     }
 
-    private String scanPrefixForRadxa(String prefixDot, long gen) {
+    private void recordScanDebug(String summary) {
+        lastScanDebug = summary;
+        if (!summary.equals(lastLoggedScanKey)) {
+            lastLoggedScanKey = summary;
+            AppLog.i(TAG, "Radxa HUD discovery: " + summary);
+            BlackBox.note("Radxa HUD discovery: " + summary);
+        }
+    }
+
+    private String scanSubnetForRadxa(LocalWifiSubnet subnet, long gen) {
+        List<String> targets = buildScanTargets(subnet.prefix24, subnet.selfIp);
+        if (targets.isEmpty()) return null;
         ExecutorService pool = Executors.newFixedThreadPool(SCAN_THREADS, r -> {
             Thread t = new Thread(r, "radxa-scan");
             t.setDaemon(true);
             return t;
         });
         AtomicReference<String> hit = new AtomicReference<>(null);
-        CountDownLatch latch = new CountDownLatch(253);
+        CountDownLatch latch = new CountDownLatch(targets.size());
         try {
-            for (int host = 2; host <= 254; host++) {
-                final String ip = prefixDot + host;
+            for (String ip : targets) {
                 pool.execute(() -> {
                     try {
                         if (hit.get() != null || !running || gen != generation) {
@@ -413,11 +457,11 @@ public final class RadxaHudClient implements ScreenState.Listener {
                     }
                 });
             }
-            // Wait up to 4.5s for scan completion or early hit.
-            long deadline = SystemClock.elapsedRealtime() + 4_500L;
+            // Wait up to 3.5s for scan completion or early hit.
+            long deadline = SystemClock.elapsedRealtime() + 3_500L;
             while (hit.get() == null && running && gen == generation
                     && SystemClock.elapsedRealtime() < deadline) {
-                if (latch.await(120L, TimeUnit.MILLISECONDS)) {
+                if (latch.await(100L, TimeUnit.MILLISECONDS)) {
                     break;
                 }
             }
@@ -427,6 +471,18 @@ public final class RadxaHudClient implements ScreenState.Listener {
             pool.shutdownNow();
         }
         return hit.get();
+    }
+
+    static List<String> buildScanTargets(String prefixDot, String selfIp) {
+        if (prefixDot == null || prefixDot.isEmpty()) return Collections.emptyList();
+        List<String> out = new ArrayList<>(254);
+        for (int host = 1; host <= 254; host++) {
+            String ip = prefixDot + host;
+            if (!ip.equals(selfIp)) {
+                out.add(ip);
+            }
+        }
+        return out;
     }
 
     /**
@@ -495,46 +551,59 @@ public final class RadxaHudClient implements ScreenState.Listener {
     }
 
     /**
-     * Finds private IPv4 {@code a.b.c.} subnet prefixes of local interfaces, prioritizing hotspot
-     * gateway interfaces ({@code .1} on {@code ap*}, {@code swlan*}, {@code wlan*}).
+     * Returns {@code true} only for real Wi-Fi / Hotspot interfaces ({@code wlan*}, {@code ap*},
+     * {@code swlan*}, {@code softap*}), excluding internal Zeekr QNX/Android {@code veth},
+     * {@code vlan*}, {@code vt*}, and cellular {@code rmnet*} interfaces.
      */
-    static List<String> findLocalPrivatePrefixes() {
-        Set<String> hotspotFirst = new LinkedHashSet<>();
-        Set<String> otherPrivate = new LinkedHashSet<>();
+    static boolean isWifiOrHotspotInterface(String ifaceName) {
+        if (ifaceName == null || ifaceName.isEmpty()) return false;
+        String n = ifaceName.toLowerCase(Locale.US);
+        return n.startsWith("wlan")
+                || n.startsWith("ap")
+                || n.startsWith("swlan")
+                || n.contains("softap")
+                || n.startsWith("p2p");
+    }
+
+    /**
+     * Finds private IPv4 subnets on Wi-Fi / Hotspot interfaces only (e.g. Zeekr 7X's
+     * {@code wlan2:192.168.5.2}), prioritizing explicit AP interfaces first.
+     */
+    static List<LocalWifiSubnet> findWifiHotspotSubnets() {
+        List<LocalWifiSubnet> apFirst = new ArrayList<>();
+        List<LocalWifiSubnet> wlanOther = new ArrayList<>();
+        Set<String> seenPrefixes = new LinkedHashSet<>();
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
             while (ifaces != null && ifaces.hasMoreElements()) {
                 NetworkInterface nif = ifaces.nextElement();
                 if (!nif.isUp() || nif.isLoopback()) continue;
-                String name = nif.getName() == null ? "" : nif.getName().toLowerCase(Locale.US);
+                String name = nif.getName() == null ? "" : nif.getName();
+                if (!isWifiOrHotspotInterface(name)) continue;
+                String lower = name.toLowerCase(Locale.US);
                 for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
                     InetAddress addr = ia.getAddress();
                     if (!(addr instanceof Inet4Address)) continue;
                     String ip = addr.getHostAddress();
                     if (!isPrivateIpv4(ip)) continue;
                     String prefix = ipv4Prefix24(ip);
-                    if (prefix == null) continue;
-                    boolean looksHotspot = ip.endsWith(".1")
-                            || name.startsWith("ap")
-                            || name.startsWith("swlan")
-                            || name.contains("softap")
-                            || name.contains("tether");
-                    if (looksHotspot) {
-                        hotspotFirst.add(prefix);
+                    if (prefix == null || !seenPrefixes.add(prefix)) continue;
+                    LocalWifiSubnet entry = new LocalWifiSubnet(name, ip, prefix);
+                    boolean explicitAp = lower.startsWith("ap")
+                            || lower.startsWith("swlan")
+                            || lower.contains("softap");
+                    if (explicitAp) {
+                        apFirst.add(entry);
                     } else {
-                        otherPrivate.add(prefix);
+                        wlanOther.add(entry);
                     }
                 }
             }
         } catch (Throwable ignored) {
         }
-        List<String> result = new ArrayList<>(hotspotFirst.size() + otherPrivate.size());
-        result.addAll(hotspotFirst);
-        for (String p : otherPrivate) {
-            if (!hotspotFirst.contains(p)) {
-                result.add(p);
-            }
-        }
+        List<LocalWifiSubnet> result = new ArrayList<>(apFirst.size() + wlanOther.size());
+        result.addAll(apFirst);
+        result.addAll(wlanOther);
         return result;
     }
 

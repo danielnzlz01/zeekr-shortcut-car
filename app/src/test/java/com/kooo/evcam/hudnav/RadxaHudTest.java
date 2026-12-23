@@ -210,6 +210,31 @@ public class RadxaHudTest {
         assertEquals(1f, proj.sourceCrop.bottom, 0.002f);
     }
 
+    @Test
+    public void wifiInterfaceFilter_acceptsCarHotspotWlanAndRejectsInternalZeekrVlans() {
+        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("wlan2"));
+        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("wlan0"));
+        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("ap0"));
+        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("swlan0"));
+        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("softap0"));
+        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("veth"));
+        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("vlan2"));
+        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("vlan99"));
+        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("vt3"));
+        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("rmnet_data0"));
+        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("eth0"));
+    }
+
+    @Test
+    public void scanTargets_includesDot1ThroughDot254AndSkipsSelfIp() {
+        List<String> targets = RadxaHudClient.buildScanTargets("192.168.5.", "192.168.5.2");
+        assertEquals(253, targets.size());
+        assertTrue(targets.contains("192.168.5.1"));
+        assertFalse(targets.contains("192.168.5.2"));
+        assertTrue(targets.contains("192.168.5.3"));
+        assertTrue(targets.contains("192.168.5.254"));
+    }
+
     // ------------------------------------------------------------------ Helpers matching aa-proxy-rs/src/mpegts.rs
 
     private static byte[] makeNullPacket() {

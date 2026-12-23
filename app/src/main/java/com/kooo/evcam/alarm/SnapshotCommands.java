@@ -3027,6 +3027,16 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
 
         try {
+            JsonObject radxa = new JsonObject();
+            radxa.addProperty("enabled", new AppConfig(ctx).isRadxaHudEnabled());
+            radxa.addProperty("status", com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
+            radxa.addProperty("host", com.kooo.evcam.hudnav.RadxaHudClient.getConnectedHost());
+            radxa.addProperty("scan", com.kooo.evcam.hudnav.RadxaHudClient.getScanDebug());
+            root.add("radxa_hud", radxa);
+        } catch (Throwable ignored) {
+        }
+
+        try {
             File usbRoot = UsbVideoExporter.resolveUsbRootFromVideoDir(StorageHelper.getVideoDir(ctx));
             root.add("usb_sentry_scan", UsbVideoExporter.scanUsbTreeSummary(usbRoot));
         } catch (Throwable ignored) {
