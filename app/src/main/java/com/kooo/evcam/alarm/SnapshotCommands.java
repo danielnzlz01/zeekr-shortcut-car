@@ -3027,8 +3027,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
 
         try {
+            AppConfig radxaCfg = new AppConfig(ctx);
             JsonObject radxa = new JsonObject();
-            radxa.addProperty("enabled", new AppConfig(ctx).isRadxaHudEnabled());
+            radxa.addProperty("enabled", radxaCfg.isRadxaHudEnabled());
+            radxa.addProperty("codec", radxaCfg.getRadxaHudCodec());
+            radxa.addProperty("bitrate_kbps", radxaCfg.getRadxaHudBitrateKbps());
+            radxa.addProperty("bt_yield_active", com.kooo.evcam.hudnav.RadxaHudClient.isBtYieldActive());
             radxa.addProperty("status", com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
             radxa.addProperty("host", com.kooo.evcam.hudnav.RadxaHudClient.getConnectedHost());
             radxa.addProperty("scan", com.kooo.evcam.hudnav.RadxaHudClient.getScanDebug());

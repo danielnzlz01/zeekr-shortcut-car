@@ -124,6 +124,11 @@
     <string name="set_section_hud_mirror">HUD screen mirror (Experimental)</string>
     <string name="set_radxa_hud_title">Radxa Waze AR-HUD Minimap</string>
     <string name="set_radxa_hud_summary">Receives the standalone Waze cluster stream directly from aa-proxy over Bluetooth and projects it onto the AR-HUD</string>
+    <string name="set_radxa_hud_codec_title">Radxa stream codec</string>
+    <string name="set_radxa_hud_codec_jpeg">JPEG frames (safe)</string>
+    <string name="set_radxa_hud_codec_h264">H.264 video (smooth)</string>
+    <string name="set_radxa_hud_bitrate_title">Radxa Bluetooth bitrate cap</string>
+    <string name="set_radxa_hud_bitrate_summary">%1$d kbps (~%2$d%% of car BT link)</string>
     <string name="set_hud_screen_mirror_title">Mirror center screen to AR-HUD</string>
     <string name="set_hud_screen_mirror_summary">Projects center-screen apps (such as stock Android Auto Waze) onto the AR-HUD using your OpenZeekr crop, zoom, opacity, and day/night boost settings</string>
     <string name="set_hud_mirror_canvas_title">Capture area on center screen</string>

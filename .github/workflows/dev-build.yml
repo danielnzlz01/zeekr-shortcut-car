@@ -80,17 +80,25 @@ jobs:
           cp "$SRC" ZeekrShortcut-dev.apk
           ls -lh ZeekrShortcut-dev.apk
 
-      - name: Build static ARM64 radxa-bt-hud daemon
-        uses: actions/setup-go@v5
+      - name: Set up Rust toolchain for ARM64 static radxa-bt-hud
+        uses: dtolnay/rust-toolchain@stable
         with:
-          go-version: '1.22'
+          targets: aarch64-unknown-linux-musl
 
-      - name: Cross-compile & test radxa-bt-hud-arm64
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/radxa-bt-hud
+
+      - name: Test & cross-compile static ARM64 radxa-bt-hud-arm64
         working-directory: tools/radxa-bt-hud
         run: |
           set -euo pipefail
-          go test -v ./...
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../../radxa-bt-hud-arm64 .
+          cargo test -- --nocapture
+          cargo build --release --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/radxa-bt-hud ../../radxa-bt-hud-arm64
+          chmod +x ../../radxa-bt-hud-arm64
+          file ../../radxa-bt-hud-arm64
           ls -lh ../../radxa-bt-hud-arm64
 
       - name: Move dev-latest tag & publish rolling pre-release

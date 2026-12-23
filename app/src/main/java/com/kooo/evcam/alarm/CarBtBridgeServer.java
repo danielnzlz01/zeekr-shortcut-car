@@ -719,9 +719,40 @@ public final class CarBtBridgeServer {
         }
     }
 
+    /**
+     * Returns {@code true} for bulk/multi-chunk OpenZeekr BT commands that benefit from pausing
+     * Radxa HUD streaming, while leaving lightweight live RPCs (like {@code hud_cfg} slider drags)
+     * unpaused so the Waze HUD stays live during adjustment.
+     */
+    public static boolean shouldYieldRadxaHudFor(SnapshotCommands.CommandKind kind) {
+        if (kind == null) {
+            return false;
+        }
+        switch (kind) {
+            case DIAG_JSON:
+            case PARK_PHOTO:
+            case USB_LIST:
+            case USB_PHOTO:
+            case USB_VIDEO_LIST:
+            case USB_VIDEO_FIND:
+            case USB_VIDEO_THUMB:
+            case USB_VIDEO_CLIP:
+            case USB_VIDEO_CHUNK:
+            case SNAP:
+            case ENHANCE:
+            case EVENT:
+            case SYNC_LOGS:
+            case SAVE_DETER_AUDIO:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private static void handleClient(Context appCtx, BluetoothSocket socket) {
         final long startedAtMs = android.os.SystemClock.elapsedRealtime();
         String cmdLabel = "unknown";
+        boolean yieldedRadxa = false;
         try (BluetoothSocket s = socket) {
             ScheduledFuture<?> reqGuard = SOCKET_WATCHDOG.schedule(
                     () -> closeQuietly(s), REQ_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -773,6 +804,11 @@ public final class CarBtBridgeServer {
                 return;
             }
             cmdLabel = spec.kind.wire;
+            boolean newlyPausedRadxa = false;
+            if (shouldYieldRadxaHudFor(spec.kind)) {
+                newlyPausedRadxa = com.kooo.evcam.hudnav.RadxaHudClient.beginBtYield();
+                yieldedRadxa = true;
+            }
 
             CountDownLatch latch = new CountDownLatch(1);
             AtomicReference<Frame> replyRef = new AtomicReference<>();
@@ -791,6 +827,14 @@ public final class CarBtBridgeServer {
                         buildReplyJson(false, spec.reqId, "", "Timed out", "Car handler timed out", 0L),
                         null);
             }
+            if (newlyPausedRadxa && reply.binary != null && reply.binary.length > pacedSliceBytes) {
+                // Brief grace drain so any in-flight 512 B Radxa chunk clears before bulk TX starts.
+                try {
+                    Thread.sleep(50L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             if (wantPaced && reply.binary != null && reply.binary.length > pacedSliceBytes) {
                 long txStartMs = android.os.SystemClock.elapsedRealtime();
                 writeFramePaced(s.getOutputStream(), s.getInputStream(), () -> closeQuietly(s),
@@ -807,6 +851,10 @@ public final class CarBtBridgeServer {
             BlackBox.note("BT bridge error (" + cmdLabel + ", " + elapsedMs + "ms): "
                     + t.getClass().getSimpleName()
                     + (t.getMessage() != null ? " " + t.getMessage() : ""));
+        } finally {
+            if (yieldedRadxa) {
+                com.kooo.evcam.hudnav.RadxaHudClient.endBtYield();
+            }
         }
     }
 

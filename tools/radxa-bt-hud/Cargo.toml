@@ -1,0 +1,19 @@
+[package]
+name = "radxa-bt-hud"
+version = "2.0.0"
+edition = "2021"
+description = "Dual-mode JPEG/H.264 Bluetooth RFCOMM AR-HUD bridge for Radxa Zero 3W + aa-proxy-rs"
+
+[dependencies]
+# Disable default features to exclude rusty_alloc (global-alloc reserves a 1 GiB arena,
+# causing OOM abort on low-RAM boards like Radxa Zero 3W) while keeping portable NEON SIMD.
+rusty_h264 = { version = "0.19", default-features = false, features = ["std", "asm"] }
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

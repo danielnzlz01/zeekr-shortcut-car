@@ -123,7 +123,12 @@
     <string name="floating_action_toggle_hud_mirror">Hidupkan / matikan cermin skrin HUD (Eksperimental)</string>
     <string name="set_section_hud_mirror">Cermin skrin HUD (Eksperimental)</string>
     <string name="set_radxa_hud_title">Peta Mini AR-HUD Waze Radxa</string>
-    <string name="set_radxa_hud_summary">Menerima strim kelompok Waze daripada aa-proxy melalui hotspot kereta secara automatik ke AR-HUD</string>
+    <string name="set_radxa_hud_summary">Menerima strim kelompok Waze daripada aa-proxy secara terus melalui Bluetooth ke AR-HUD</string>
+    <string name="set_radxa_hud_codec_title">Mod kodek strim Radxa</string>
+    <string name="set_radxa_hud_codec_jpeg">Bingkai JPEG (selamat)</string>
+    <string name="set_radxa_hud_codec_h264">Video H.264 (lancar)</string>
+    <string name="set_radxa_hud_bitrate_title">Had kadar bit Bluetooth Radxa</string>
+    <string name="set_radxa_hud_bitrate_summary">%1$d kbps (~%2$d%% pautan BT kereta)</string>
     <string name="set_hud_screen_mirror_title">Cerminkan skrin tengah ke AR-HUD</string>
     <string name="set_hud_screen_mirror_summary">Memancarkan aplikasi skrin tengah (seperti Android Auto Waze asal) ke AR-HUD menggunakan tetapan potong, zum dan kecerahan siang/malam OpenZeekr</string>
     <string name="set_hud_mirror_canvas_title">Kawasan tangkapan pada skrin tengah</string>

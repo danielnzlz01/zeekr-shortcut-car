@@ -122,6 +122,14 @@ public class AppConfig {
     private static final String KEY_HUD_FADE = "side_view_hud_fade";              // 边缘渐隐，短边的百分比
     private static final String KEY_HUD_MIRROR_AUTO_BT = "hud_mirror_auto_bt";    // 蓝牙连接自动启动 HUD 投屏
     private static final String KEY_RADXA_HUD_ENABLED = "pref_radxa_hud_enabled";
+    private static final String KEY_RADXA_HUD_CODEC = "pref_radxa_hud_codec";
+    private static final String KEY_RADXA_HUD_BITRATE_KBPS = "pref_radxa_hud_bitrate_kbps";
+    public static final String RADXA_HUD_CODEC_JPEG = "jpeg";
+    public static final String RADXA_HUD_CODEC_H264 = "h264";
+    public static final int RADXA_HUD_BITRATE_MIN_KBPS = 150;
+    public static final int RADXA_HUD_BITRATE_MAX_KBPS = 750;
+    public static final int RADXA_HUD_BITRATE_STEP_KBPS = 50;
+    public static final int RADXA_HUD_BITRATE_DEFAULT_KBPS = 350;
     private static final String KEY_HUD_REVERSE_CAM = "side_view_hud_reverse_cam"; // 倒挡 HUD 后视摄像头
     private static final String KEY_REARVIEW_Y = "rearview_y";
 
@@ -1735,6 +1743,33 @@ public class AppConfig {
 
     public void setRadxaHudEnabled(boolean on) {
         prefs.edit().putBoolean(KEY_RADXA_HUD_ENABLED, on).apply();
+    }
+
+    /** Stream codec requested from Radxa over Bluetooth RFCOMM ({@code "jpeg"} default or {@code "h264"}). */
+    public String getRadxaHudCodec() {
+        String raw = prefs.getString(KEY_RADXA_HUD_CODEC, RADXA_HUD_CODEC_JPEG);
+        return RADXA_HUD_CODEC_H264.equalsIgnoreCase(raw) ? RADXA_HUD_CODEC_H264 : RADXA_HUD_CODEC_JPEG;
+    }
+
+    public void setRadxaHudCodec(String codec) {
+        String norm = RADXA_HUD_CODEC_H264.equalsIgnoreCase(codec) ? RADXA_HUD_CODEC_H264 : RADXA_HUD_CODEC_JPEG;
+        prefs.edit().putString(KEY_RADXA_HUD_CODEC, norm).apply();
+    }
+
+    /** Clamps and snaps a requested Radxa BT HUD bitrate to the 150..750 kbps 50 kbps grid. */
+    public static int snapRadxaHudBitrateKbps(int kbps) {
+        int clamped = Math.max(RADXA_HUD_BITRATE_MIN_KBPS, Math.min(RADXA_HUD_BITRATE_MAX_KBPS, kbps));
+        int steps = Math.round((clamped - RADXA_HUD_BITRATE_MIN_KBPS) / (float) RADXA_HUD_BITRATE_STEP_KBPS);
+        return RADXA_HUD_BITRATE_MIN_KBPS + steps * RADXA_HUD_BITRATE_STEP_KBPS;
+    }
+
+    /** Target Bluetooth bitrate cap for Radxa HUD streaming (150..750 kbps, step 50, default 350). */
+    public int getRadxaHudBitrateKbps() {
+        return snapRadxaHudBitrateKbps(prefs.getInt(KEY_RADXA_HUD_BITRATE_KBPS, RADXA_HUD_BITRATE_DEFAULT_KBPS));
+    }
+
+    public void setRadxaHudBitrateKbps(int kbps) {
+        prefs.edit().putInt(KEY_RADXA_HUD_BITRATE_KBPS, snapRadxaHudBitrateKbps(kbps)).apply();
     }
 
     /** Project the centered wide rear camera onto Display 3 HUD automatically while in Reverse gear. */

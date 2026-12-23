@@ -1298,10 +1298,72 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
         bindHudScreenMirror();
     }
 
+    private String formatRadxaBitrateSummary(int kbps) {
+        int pctOfLink = Math.max(1, Math.min(100, Math.round((kbps * 100f) / 950f)));
+        return getString(R.string.set_radxa_hud_bitrate_summary, kbps, pctOfLink);
+    }
+
     private void bindHudScreenMirror() {
         SwitchPreferenceCompat radxaPref = findPreference("pref_radxa_hud_enabled");
+        ListPreference radxaCodecPref = findPreference("pref_radxa_hud_codec");
+        SeekBarPreference radxaBitratePref = findPreference("pref_radxa_hud_bitrate_kbps");
+        final boolean radxaEnabled = appConfig.isRadxaHudEnabled();
+
+        if (radxaCodecPref != null) {
+            String[] entries = new String[]{
+                    getString(R.string.set_radxa_hud_codec_jpeg),
+                    getString(R.string.set_radxa_hud_codec_h264)
+            };
+            String[] values = new String[]{
+                    AppConfig.RADXA_HUD_CODEC_JPEG,
+                    AppConfig.RADXA_HUD_CODEC_H264
+            };
+            radxaCodecPref.setEntries(entries);
+            radxaCodecPref.setEntryValues(values);
+            String curCodec = appConfig.getRadxaHudCodec();
+            radxaCodecPref.setValue(curCodec);
+            radxaCodecPref.setSummary(AppConfig.RADXA_HUD_CODEC_H264.equals(curCodec) ? entries[1] : entries[0]);
+            radxaCodecPref.setEnabled(radxaEnabled);
+            radxaCodecPref.setOnPreferenceChangeListener((p, newValue) -> {
+                android.content.Context ctx = getContext();
+                if (ctx == null) return false;
+                String chosen = String.valueOf(newValue);
+                com.kooo.evcam.hudnav.RadxaHudClient.setCodec(ctx, chosen);
+                radxaCodecPref.setValue(appConfig.getRadxaHudCodec());
+                radxaCodecPref.setSummary(AppConfig.RADXA_HUD_CODEC_H264.equals(appConfig.getRadxaHudCodec())
+                        ? entries[1] : entries[0]);
+                if (radxaPref != null) {
+                    radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
+                }
+                return false;
+            });
+        }
+
+        if (radxaBitratePref != null) {
+            radxaBitratePref.setMin(AppConfig.RADXA_HUD_BITRATE_MIN_KBPS);
+            radxaBitratePref.setMax(AppConfig.RADXA_HUD_BITRATE_MAX_KBPS);
+            radxaBitratePref.setSeekBarIncrement(AppConfig.RADXA_HUD_BITRATE_STEP_KBPS);
+            radxaBitratePref.setUpdatesContinuously(false);
+            int curKbps = appConfig.getRadxaHudBitrateKbps();
+            radxaBitratePref.setValue(curKbps);
+            radxaBitratePref.setSummary(formatRadxaBitrateSummary(curKbps));
+            radxaBitratePref.setEnabled(radxaEnabled);
+            radxaBitratePref.setOnPreferenceChangeListener((p, newValue) -> {
+                android.content.Context ctx = getContext();
+                if (ctx == null || !(newValue instanceof Integer)) return false;
+                int snapped = AppConfig.snapRadxaHudBitrateKbps((Integer) newValue);
+                com.kooo.evcam.hudnav.RadxaHudClient.setBitrateKbps(ctx, snapped);
+                radxaBitratePref.setValue(snapped);
+                radxaBitratePref.setSummary(formatRadxaBitrateSummary(snapped));
+                if (radxaPref != null) {
+                    radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
+                }
+                return false;
+            });
+        }
+
         if (radxaPref != null) {
-            radxaPref.setChecked(appConfig.isRadxaHudEnabled());
+            radxaPref.setChecked(radxaEnabled);
             radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
             radxaPref.setOnPreferenceChangeListener((p, newValue) -> {
                 android.content.Context ctx = getContext();
@@ -1309,6 +1371,8 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
                 boolean want = Boolean.TRUE.equals(newValue);
                 com.kooo.evcam.hudnav.RadxaHudClient.setEnabled(ctx, want);
                 radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
+                if (radxaCodecPref != null) radxaCodecPref.setEnabled(want);
+                if (radxaBitratePref != null) radxaBitratePref.setEnabled(want);
                 return true;
             });
         }
