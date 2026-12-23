@@ -149,50 +149,14 @@ public class RadxaHudTest {
     }
 
     @Test
-    public void arpParser_prioritizesFixedRadxaMacAndFiltersInvalidRows() {
-        List<String> arp = Arrays.asList(
-                "IP address       HW type     Flags       HW address            Mask     Device",
-                "192.168.43.25    0x1         0x2         aa:bb:cc:dd:ee:01     *        ap0",
-                "192.168.43.40    0x1         0x0         02:aa:7a:03:00:01     *        ap0",
-                "192.168.43.88    0x1         0x2         02:AA:7A:03:00:01     *        ap0",
-                "8.8.8.8          0x1         0x2         11:22:33:44:55:66     *        rmnet0",
-                "192.168.43.99    0x1         0x2         00:00:00:00:00:00     *        ap0"
-        );
-        List<String> out = RadxaHudClient.parseArpLines(arp, RadxaHudClient.RADXA_STA_MAC);
-        assertEquals(Arrays.asList("192.168.43.88", "192.168.43.25"), out);
-    }
-
-    @Test
-    public void verifyMpegTsEndpoint_acceptsTsAndRejectsNonTs() throws Exception {
-        try (ServerSocket tsServer = new ServerSocket(0)) {
-            int tsPort = tsServer.getLocalPort();
-            Thread t1 = new Thread(() -> {
-                try (Socket s = tsServer.accept()) {
-                    OutputStream os = s.getOutputStream();
-                    os.write(makeNullPacket());
-                    os.flush();
-                } catch (Exception ignored) {
-                }
-            });
-            t1.start();
-            assertTrue(RadxaHudClient.verifyMpegTsEndpoint("127.0.0.1", tsPort));
-            t1.join(1_000);
-        }
-
-        try (ServerSocket httpServer = new ServerSocket(0)) {
-            int httpPort = httpServer.getLocalPort();
-            Thread t2 = new Thread(() -> {
-                try (Socket s = httpServer.accept()) {
-                    OutputStream os = s.getOutputStream();
-                    os.write("HTTP/1.1 200 OK\r\n\r\n".getBytes());
-                    os.flush();
-                } catch (Exception ignored) {
-                }
-            });
-            t2.start();
-            assertFalse(RadxaHudClient.verifyMpegTsEndpoint("127.0.0.1", httpPort));
-            t2.join(1_000);
-        }
+    public void btStreamPreamble_validatesExactMagicAndVersion() {
+        assertTrue(RadxaHudClient.verifyPreamble(new byte[]{'R', 'X', 'T', 'S', 0x01, 0x00}));
+        assertTrue(RadxaHudClient.verifyPreamble(new byte[]{'R', 'X', 'T', 'S', 0x01, 0x00, 0x47}));
+        assertFalse(RadxaHudClient.verifyPreamble(new byte[]{'R', 'X', 'T', 'S', 0x02, 0x00}));
+        assertFalse(RadxaHudClient.verifyPreamble(new byte[]{'O', 'Z', 'H', 'D', 0x01, 0x00}));
+        assertFalse(RadxaHudClient.verifyPreamble(new byte[]{'R', 'X', 'T'}));
+        assertFalse(RadxaHudClient.verifyPreamble(null));
+        assertEquals("9f4c2a10-7b3e-4d5a-9c81-3e2f1a0b5c7f", RadxaHudClient.RADXA_HUD_BT_UUID.toString());
     }
 
     @Test
@@ -208,49 +172,6 @@ public class RadxaHudTest {
         assertEquals(expectedActiveFrac, proj.sourceCrop.right, 0.002f);
         assertEquals(0f, proj.sourceCrop.top, 0.002f);
         assertEquals(1f, proj.sourceCrop.bottom, 0.002f);
-    }
-
-    @Test
-    public void wifiInterfaceFilter_acceptsCarHotspotWlanAndRejectsInternalZeekrVlans() {
-        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("wlan2"));
-        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("wlan0"));
-        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("ap0"));
-        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("swlan0"));
-        assertTrue(RadxaHudClient.isWifiOrHotspotInterface("softap0"));
-        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("veth"));
-        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("vlan2"));
-        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("vlan99"));
-        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("vt3"));
-        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("rmnet_data0"));
-        assertFalse(RadxaHudClient.isWifiOrHotspotInterface("eth0"));
-    }
-
-    @Test
-    public void scanTargets_includesDot1ThroughDot254AndSkipsSelfIp() {
-        List<String> targets = RadxaHudClient.buildScanTargets("192.168.5.", "192.168.5.2");
-        assertEquals(253, targets.size());
-        assertTrue(targets.contains("192.168.5.1"));
-        assertFalse(targets.contains("192.168.5.2"));
-        assertTrue(targets.contains("192.168.5.3"));
-        assertTrue(targets.contains("192.168.5.254"));
-    }
-
-    @Test
-    public void candidateSubnets_alwaysIncludesZeekrTboxSubnetWithoutDuplicates() {
-        List<RadxaHudClient.LocalWifiSubnet> raw = Arrays.asList(
-                new RadxaHudClient.LocalWifiSubnet("wlan2", "192.168.5.2", "192.168.5.")
-        );
-        List<RadxaHudClient.LocalWifiSubnet> merged = RadxaHudClient.mergeWithZeekrTboxSubnet(raw);
-        assertEquals(2, merged.size());
-        assertEquals("192.168.225.", merged.get(0).prefix24);
-        assertEquals("192.168.5.", merged.get(1).prefix24);
-
-        List<RadxaHudClient.LocalWifiSubnet> alreadyHas = Arrays.asList(
-                new RadxaHudClient.LocalWifiSubnet("ap0", "192.168.225.1", "192.168.225.")
-        );
-        List<RadxaHudClient.LocalWifiSubnet> deduped = RadxaHudClient.mergeWithZeekrTboxSubnet(alreadyHas);
-        assertEquals(1, deduped.size());
-        assertEquals("192.168.225.1", deduped.get(0).selfIp);
     }
 
     // ------------------------------------------------------------------ Helpers matching aa-proxy-rs/src/mpegts.rs

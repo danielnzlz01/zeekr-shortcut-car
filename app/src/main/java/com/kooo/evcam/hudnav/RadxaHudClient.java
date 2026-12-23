@@ -7,11 +7,21 @@
 
 package com.kooo.evcam.hudnav;
 
+import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Application;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothServerSocket;
+import android.bluetooth.BluetoothSocket;
 import android.content.Context;
-import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.SystemClock;
 import android.view.Display;
+
+import androidx.core.content.ContextCompat;
 
 import com.kooo.evcam.AppConfig;
 import com.kooo.evcam.AppLog;
@@ -19,69 +29,55 @@ import com.kooo.evcam.blackbox.BlackBox;
 import com.kooo.evcam.screen.ScreenState;
 import com.kooo.evcam.zeekr.HudScreen;
 
-import java.io.BufferedReader;
-import java.io.FileReader;
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.InterfaceAddress;
-import java.net.NetworkInterface;
-import java.net.Socket;
-import java.net.SocketTimeoutException;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Enumeration;
-import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Locale;
-import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
+import java.util.UUID;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Automatic client for the Radxa Zero 3W ({@code aa-proxy-rs}) live Waze cluster media tap
- * ({@code tcp://<radxa-sta0-ip>:12346}) over the Zeekr 7X's built-in Car Wi-Fi Hotspot.
+ * Direct Classic Bluetooth RFCOMM receiver for the Radxa Zero 3W ({@code aa-proxy-rs} +
+ * {@code radxa-bt-hud}) live Waze cluster minimap stream.
  *
  * <ul>
- *   <li>Runs ONLY while the head-unit screen is ON and {@link AppConfig#isRadxaHudEnabled()} is
- *       true (zero parked battery drain).</li>
- *   <li>Auto-discovers the Radxa on the car hotspot: cached IP -> {@code /proc/net/arp} matching
- *       fixed {@code sta0} MAC {@value #RADXA_STA_MAC} -> fast parallel port {@value #MEDIA_TAP_PORT}
- *       subnet scan, verified by MPEG-TS sync byte {@code 0x47}.</li>
- *   <li>Keeps Display 3 clean/detached while AA is idle (null TS packets); attaches
- *       {@link HudNavWindow} automatically on the first decoded Waze H.264 frame, auto-trims the
- *       Zeekr 7X's right-side {@code 167/800} cluster margin, and detaches cleanly on silence.</li>
+ *   <li>Listens on dedicated RFCOMM UUID {@link #RADXA_HUD_BT_UUID} ({@value #RADXA_HUD_BT_SERVICE})
+ *       ONLY while the head-unit screen is ON and {@link AppConfig#isRadxaHudEnabled()} is true
+ *       (zero parked battery drain, zero Wi-Fi/Hotspot conflicts, 100% car 4G/5G preserved).</li>
+ *   <li>Validates the 6-byte {@code "RXTS\x01\x00"} preamble, demuxes MPEG-TS -> H.264 Annex-B via
+ *       {@link MpegTsH264Demuxer}, and projects directly onto Display 3 ({@link HudNavWindow})
+ *       with automatic {@code 167/800} right-margin trim, Day/Night boost, blind-spot cutout fade,
+ *       and live OpenZeekr Bluetooth HUD sliders.</li>
  * </ul>
  */
 public final class RadxaHudClient implements ScreenState.Listener {
 
     private static final String TAG = "RadxaHudClient";
-    private static final String PREFS = "radxa_hud_client";
-    private static final String KEY_CACHED_HOST = "cached_host";
 
-    /** Fixed locally-administered MAC assigned to the Radxa's virtual {@code sta0} interface. */
-    public static final String RADXA_STA_MAC = "02:aa:7a:03:00:01";
-    /** {@code aa-proxy-rs} default cluster video tap port ({@code media_dump_base_port 12345 + 1}). */
-    public static final int MEDIA_TAP_PORT = 12346;
+    /** Dedicated Classic BT RFCOMM UUID (separate from OpenZeekr's CarBtBridgeServer UUIDs). */
+    public static final UUID RADXA_HUD_BT_UUID = UUID.fromString("9f4c2a10-7b3e-4d5a-9c81-3e2f1a0b5c7f");
+    public static final String RADXA_HUD_BT_SERVICE = "RadxaHudStream";
+
+    /** 6-byte stream header sent by {@code radxa-bt-hud} immediately before MPEG-TS packets. */
+    public static final byte[] STREAM_PREAMBLE = new byte[]{'R', 'X', 'T', 'S', 0x01, 0x00};
+
     /** Zeekr 7X native cluster SDR right margin ({@code widthMargin=167} of {@code 800 px}). */
     public static final float ZEEKR_CLUSTER_RIGHT_TRIM_FRAC = 167f / 800f;
 
-    /** Zeekr 7X Qualcomm T-Box 5 GHz Car Hotspot subnet (e.g. Radxa sta0 = 192.168.225.12). */
-    public static final String ZEEKR_TBOX_HOTSPOT_PREFIX = "192.168.225.";
-
     private static final int DEFAULT_WIDTH = 800;
     private static final int DEFAULT_HEIGHT = 480;
-    private static final int PROBE_CONNECT_TIMEOUT_MS = 350;
-    private static final int VERIFY_READ_TIMEOUT_MS = 1_500;
-    private static final int STREAM_SO_TIMEOUT_MS = 2_000;
-    private static final long IDLE_DETACH_MS = 6_000L;
-    private static final long REDISCOVER_BACKOFF_MS = 3_500L;
-    private static final int SCAN_THREADS = 32;
+    private static final long PREAMBLE_TIMEOUT_MS = 5_000L;
+    private static final long IDLE_WATCHDOG_MS = 8_000L;
+
+    private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "radxa-bt-hud-watchdog");
+        t.setDaemon(true);
+        return t;
+    });
 
     private static final Object LOCK = new Object();
     private static volatile RadxaHudClient instance;
@@ -89,12 +85,12 @@ public final class RadxaHudClient implements ScreenState.Listener {
     private final Context appCtx;
     private volatile boolean running;
     private volatile long generation;
-    private volatile Socket activeSocket;
+    private volatile BluetoothServerSocket serverSocket;
+    private volatile BluetoothSocket activeSocket;
     private volatile HudNavWindow activeWindow;
-    private volatile String statusSummary = "Waiting for Radxa on car hotspot";
-    private volatile String connectedHost = "";
-    private volatile String lastScanDebug = "";
-    private volatile String lastLoggedScanKey = "";
+    private volatile String statusSummary = "Waiting for Radxa (Bluetooth)";
+    private volatile String connectedPeer = "";
+    private volatile String diagDetail = "bt=idle";
 
     private RadxaHudClient(Context appCtx) {
         this.appCtx = appCtx.getApplicationContext();
@@ -110,8 +106,12 @@ public final class RadxaHudClient implements ScreenState.Listener {
             boolean enabled = new AppConfig(app).isRadxaHudEnabled();
             if (!enabled) {
                 client.statusSummary = "Disabled";
+                client.diagDetail = "bt=disabled";
             } else if (!ScreenState.dark()) {
-                client.startWorker();
+                client.startListening();
+            } else {
+                client.statusSummary = "Ready (screen off)";
+                client.diagDetail = "bt=screen_off";
             }
         }
     }
@@ -124,12 +124,13 @@ public final class RadxaHudClient implements ScreenState.Listener {
         if (c == null) return;
         if (enabled) {
             if (!ScreenState.dark()) {
-                c.startWorker();
+                c.startListening();
             } else {
                 c.statusSummary = "Ready (screen off)";
+                c.diagDetail = "bt=screen_off";
             }
         } else {
-            c.stopWorker("Disabled");
+            c.stopListening("Disabled", "bt=disabled");
         }
     }
 
@@ -140,109 +141,212 @@ public final class RadxaHudClient implements ScreenState.Listener {
 
     public static String getConnectedHost() {
         RadxaHudClient c = instance;
-        return c != null ? c.connectedHost : "";
+        return c != null ? c.connectedPeer : "";
     }
 
     public static String getScanDebug() {
         RadxaHudClient c = instance;
-        return c != null ? c.lastScanDebug : "";
+        return c != null ? c.diagDetail : "";
+    }
+
+    /** Verifies the 6-byte {@code "RXTS\x01\x00"} RFCOMM stream preamble. */
+    static boolean verifyPreamble(byte[] hdr) {
+        if (hdr == null || hdr.length < STREAM_PREAMBLE.length) {
+            return false;
+        }
+        for (int i = 0; i < STREAM_PREAMBLE.length; i++) {
+            if (hdr[i] != STREAM_PREAMBLE[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
     public void onScreenOn() {
         if (new AppConfig(appCtx).isRadxaHudEnabled()) {
-            startWorker();
+            startListening();
         }
     }
 
     @Override
     public void onScreenOff() {
-        stopWorker("Screen off");
+        stopListening("Screen off", "bt=screen_off");
     }
 
-    private void startWorker() {
+    private void startListening() {
         final long gen;
         synchronized (LOCK) {
             if (running) return;
             running = true;
             gen = ++generation;
-            statusSummary = "Scanning car hotspot...";
+            statusSummary = "Listening on Bluetooth (RadxaHudStream)";
+            diagDetail = "bt=starting";
         }
-        Thread t = new Thread(() -> runLoop(gen), "radxa-hud-client-" + gen);
+        Thread t = new Thread(() -> runAcceptLoop(gen), "radxa-bt-hud-" + gen);
         t.setDaemon(true);
         t.start();
     }
 
-    private void stopWorker(String reason) {
-        Socket s;
+    private void stopListening(String summary, String detail) {
+        BluetoothServerSocket ss;
+        BluetoothSocket cs;
         HudNavWindow w;
         synchronized (LOCK) {
             running = false;
             generation++;
-            s = activeSocket;
+            ss = serverSocket;
+            serverSocket = null;
+            cs = activeSocket;
             activeSocket = null;
             w = activeWindow;
             activeWindow = null;
-            connectedHost = "";
-            statusSummary = reason;
+            connectedPeer = "";
+            statusSummary = summary;
+            diagDetail = detail;
         }
-        closeQuietly(s);
+        closeQuietly(ss);
+        closeQuietly(cs);
         detachWindow(w);
     }
 
-    private void runLoop(long gen) {
-        AppLog.i(TAG, "Radxa HUD client started (port " + MEDIA_TAP_PORT + ")");
+    private boolean hasBluetoothConnectPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return true;
+        }
+        return ContextCompat.checkSelfPermission(appCtx, Manifest.permission.BLUETOOTH_CONNECT)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @SuppressLint("MissingPermission")
+    private void runAcceptLoop(long gen) {
+        if (!hasBluetoothConnectPermission()) {
+            statusSummary = "Bluetooth permission required";
+            diagDetail = "bt=no_permission";
+            BlackBox.note("Radxa BT HUD: BLUETOOTH_CONNECT permission not granted");
+            return;
+        }
+
+        long backoffMs = 5_000L;
+        boolean loggedListening = false;
         while (running && gen == generation) {
-            if (HudNavServer.hasActiveTcpClient()) {
-                detachActiveWindow();
-                statusSummary = "Paused (OpenZeekr TCP HUD active)";
-                sleepQuietly(2_000L);
-                continue;
-            }
-            statusSummary = "Scanning car hotspot...";
-            String host = discoverRadxaHost(gen);
-            if (!running || gen != generation) {
-                break;
-            }
-            if (host == null) {
-                statusSummary = "Waiting for Radxa on car hotspot";
-                sleepQuietly(REDISCOVER_BACKOFF_MS);
-                continue;
-            }
-            saveCachedHost(host);
-            connectedHost = host;
-            BlackBox.note("Radxa HUD: connected to " + host + ":" + MEDIA_TAP_PORT);
-            streamFromHost(host, gen);
-            connectedHost = "";
-            detachActiveWindow();
-            if (running && gen == generation) {
-                sleepQuietly(1_500L);
+            BluetoothServerSocket server = null;
+            try {
+                BluetoothManager mgr = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
+                BluetoothAdapter adapter = mgr != null ? mgr.getAdapter() : null;
+                if (adapter == null || !adapter.isEnabled()) {
+                    statusSummary = "Waiting for car Bluetooth";
+                    diagDetail = "bt=adapter_off";
+                    sleepQuietly(5_000L);
+                    continue;
+                }
+                server = adapter.listenUsingRfcommWithServiceRecord(RADXA_HUD_BT_SERVICE, RADXA_HUD_BT_UUID);
+                synchronized (LOCK) {
+                    if (!running || gen != generation) {
+                        closeQuietly(server);
+                        return;
+                    }
+                    serverSocket = server;
+                }
+                statusSummary = "Listening on Bluetooth (RadxaHudStream)";
+                diagDetail = "bt=listening uuid=" + RADXA_HUD_BT_UUID;
+                if (!loggedListening) {
+                    loggedListening = true;
+                    AppLog.i(TAG, "Radxa BT HUD listening on RFCOMM UUID " + RADXA_HUD_BT_UUID);
+                    BlackBox.note("Radxa BT HUD: listening on RFCOMM (" + RADXA_HUD_BT_SERVICE + ")");
+                }
+                backoffMs = 5_000L;
+
+                while (running && gen == generation) {
+                    BluetoothSocket client = server.accept();
+                    if (client == null) continue;
+                    if (!running || gen != generation) {
+                        closeQuietly(client);
+                        break;
+                    }
+                    // Replace any stale active socket cleanly and handle synchronously so only one stream owns Display 3.
+                    BluetoothSocket prev;
+                    synchronized (LOCK) {
+                        prev = activeSocket;
+                        activeSocket = client;
+                    }
+                    closeQuietly(prev);
+                    handleBtClient(client, gen);
+                }
+            } catch (SecurityException se) {
+                statusSummary = "Bluetooth permission denied";
+                diagDetail = "bt=security_exception";
+                BlackBox.note("Radxa BT HUD: SecurityException -> " + se.getMessage());
+                return;
+            } catch (IOException | RuntimeException e) {
+                if (!running || gen != generation) {
+                    return;
+                }
+                AppLog.w(TAG, "Radxa BT HUD accept error: " + e.getMessage());
+                diagDetail = "bt=error:" + e.getMessage();
+                sleepQuietly(backoffMs);
+                backoffMs = Math.min(30_000L, backoffMs * 2L);
+            } finally {
+                synchronized (LOCK) {
+                    if (serverSocket == server) {
+                        serverSocket = null;
+                    }
+                }
+                closeQuietly(server);
             }
         }
         detachActiveWindow();
-        AppLog.i(TAG, "Radxa HUD client stopped");
     }
 
-    private void streamFromHost(String host, long gen) {
-        Socket socket = null;
+    @SuppressLint("MissingPermission")
+    private void handleBtClient(BluetoothSocket socket, long gen) {
+        String peer = "unknown";
         try {
-            socket = new Socket();
-            socket.setTcpNoDelay(true);
-            socket.setSoTimeout(STREAM_SO_TIMEOUT_MS);
-            socket.connect(new InetSocketAddress(host, MEDIA_TAP_PORT), 2_000);
-            synchronized (LOCK) {
-                if (!running || gen != generation) {
-                    closeQuietly(socket);
-                    return;
-                }
-                activeSocket = socket;
+            BluetoothDevice dev = socket.getRemoteDevice();
+            if (dev != null && dev.getAddress() != null) {
+                peer = dev.getAddress();
             }
-            statusSummary = "Connected (" + host + ") · waiting for Waze/AA";
+        } catch (Throwable ignored) {
+        }
+        connectedPeer = peer;
+        ScheduledFuture<?> preambleGuard = WATCHDOG.schedule(() -> closeQuietly(socket),
+                PREAMBLE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> idleGuard = null;
 
-            final byte[][] latestCsd = new byte[1][];
-            final int[] latestDims = new int[]{DEFAULT_WIDTH, DEFAULT_HEIGHT};
-            final long[] lastVideoFrameMs = new long[]{0L};
-            final boolean[] loggedActive = new boolean[]{false};
+        final byte[][] latestCsd = new byte[1][];
+        final int[] latestDims = new int[]{DEFAULT_WIDTH, DEFAULT_HEIGHT};
+        final long[] framesRx = new long[]{0L};
+        final long[] bytesWindow = new long[]{0L};
+        final long[] windowStartMs = new long[]{SystemClock.elapsedRealtime()};
+        final long[] lastDataMs = new long[]{SystemClock.elapsedRealtime()};
+        final int[] lastKbps = new int[]{0};
+        final boolean[] loggedActive = new boolean[]{false};
+
+        try {
+            InputStream rawIn = socket.getInputStream();
+            DataInputStream dis = new DataInputStream(rawIn);
+            byte[] hdr = new byte[STREAM_PREAMBLE.length];
+            dis.readFully(hdr);
+            preambleGuard.cancel(false);
+
+            if (!verifyPreamble(hdr)) {
+                AppLog.w(TAG, "Radxa BT HUD rejected bad preamble from " + peer);
+                diagDetail = "bt=bad_preamble peer=" + peer;
+                return;
+            }
+
+            statusSummary = "Connected (" + peer + ") · waiting for Waze";
+            diagDetail = "bt=connected peer=" + peer;
+            BlackBox.note("Radxa BT HUD: connected peer=" + peer);
+
+            final String peerFinal = peer;
+            idleGuard = WATCHDOG.scheduleAtFixedRate(() -> {
+                long now = SystemClock.elapsedRealtime();
+                if ((now - lastDataMs[0]) >= IDLE_WATCHDOG_MS) {
+                    AppLog.i(TAG, "Radxa BT HUD read silence (" + IDLE_WATCHDOG_MS + "ms) -> closing socket");
+                    closeQuietly(socket);
+                }
+            }, 2_000L, 2_000L, TimeUnit.MILLISECONDS);
 
             MpegTsH264Demuxer demuxer = new MpegTsH264Demuxer(new MpegTsH264Demuxer.Listener() {
                 @Override
@@ -261,60 +365,76 @@ public final class RadxaHudClient implements ScreenState.Listener {
                     if (!running || gen != generation || HudNavServer.hasActiveTcpClient()) {
                         return;
                     }
-                    lastVideoFrameMs[0] = SystemClock.elapsedRealtime();
+                    framesRx[0]++;
                     HudNavWindow w = ensureWindowAttached(gen, latestDims[0], latestDims[1], latestCsd[0]);
                     if (w != null) {
                         if (!loggedActive[0]) {
                             loggedActive[0] = true;
-                            statusSummary = "Streaming from " + host;
-                            BlackBox.note("Radxa HUD: Waze cluster stream active (" + latestDims[0] + "x" + latestDims[1] + ")");
+                            statusSummary = "Streaming via BT (" + peerFinal + ")";
+                            BlackBox.note("Radxa BT HUD: Waze cluster stream active ("
+                                    + latestDims[0] + "x" + latestDims[1] + ")");
                         }
                         w.onVideoFrame(ptsUs, accessUnit);
                     }
                 }
             }, DEFAULT_WIDTH, DEFAULT_HEIGHT);
 
-            InputStream in = socket.getInputStream();
-            byte[] buf = new byte[188 * 32];
-            while (running && gen == generation && !socket.isClosed()) {
-                if (HudNavServer.hasActiveTcpClient()) {
-                    detachActiveWindow();
-                    return;
-                }
-                int n;
-                try {
-                    n = in.read(buf);
-                } catch (SocketTimeoutException timeout) {
-                    n = 0;
-                }
+            byte[] buf = new byte[188 * 16];
+            while (running && gen == generation) {
+                int n = rawIn.read(buf);
                 if (n < 0) {
                     break;
                 }
                 if (n > 0) {
+                    long now = SystemClock.elapsedRealtime();
+                    lastDataMs[0] = now;
+                    bytesWindow[0] += n;
                     demuxer.feed(buf, 0, n);
-                }
-                // Auto-hide Display 3 when AA disconnects and aa-proxy-rs emits only null TS packets.
-                if (activeWindow != null && lastVideoFrameMs[0] > 0L
-                        && (SystemClock.elapsedRealtime() - lastVideoFrameMs[0]) >= IDLE_DETACH_MS) {
-                    AppLog.i(TAG, "Radxa HUD stream idle for " + IDLE_DETACH_MS + " ms -> detaching Display 3");
-                    BlackBox.note("Radxa HUD: stream idle -> detached");
-                    detachActiveWindow();
-                    loggedActive[0] = false;
-                    statusSummary = "Connected (" + host + ") · waiting for Waze/AA";
+                    long elapsed = now - windowStartMs[0];
+                    if (elapsed >= 2_000L) {
+                        lastKbps[0] = (int) Math.round((bytesWindow[0] * 8.0) / elapsed);
+                        bytesWindow[0] = 0L;
+                        windowStartMs[0] = now;
+                        diagDetail = String.format(Locale.US,
+                                "bt=streaming peer=%s frames=%d kbps=%d",
+                                peerFinal, framesRx[0], lastKbps[0]);
+                        if (loggedActive[0]) {
+                            statusSummary = String.format(Locale.US,
+                                    "Streaming via BT · %d kbps", lastKbps[0]);
+                        }
+                    }
                 }
             }
             demuxer.flush();
+        } catch (EOFException ignored) {
+            AppLog.i(TAG, "Radxa BT HUD stream closed cleanly (" + peer + ")");
         } catch (IOException e) {
-            AppLog.i(TAG, "Radxa HUD stream ended (" + host + "): " + e.getMessage());
+            AppLog.i(TAG, "Radxa BT HUD stream ended (" + peer + "): " + e.getMessage());
         } catch (Throwable t) {
-            AppLog.w(TAG, "Radxa HUD unexpected error", t);
+            AppLog.w(TAG, "Radxa BT HUD client error", t);
         } finally {
+            preambleGuard.cancel(false);
+            if (idleGuard != null) {
+                idleGuard.cancel(false);
+            }
+            closeQuietly(socket);
             synchronized (LOCK) {
                 if (activeSocket == socket) {
                     activeSocket = null;
                 }
             }
-            closeQuietly(socket);
+            detachActiveWindow();
+            connectedPeer = "";
+            if (running && gen == generation) {
+                statusSummary = "Listening on Bluetooth (RadxaHudStream)";
+                diagDetail = String.format(Locale.US,
+                        "bt=listening last_peer=%s last_frames=%d last_kbps=%d",
+                        peer, framesRx[0], lastKbps[0]);
+                if (loggedActive[0]) {
+                    BlackBox.note("Radxa BT HUD: stream ended (frames=" + framesRx[0]
+                            + " lastKbps=" + lastKbps[0] + ")");
+                }
+            }
         }
     }
 
@@ -325,11 +445,11 @@ public final class RadxaHudClient implements ScreenState.Listener {
         }
         Display hudDisplay = HudScreen.find(appCtx);
         if (hudDisplay == null) {
-            statusSummary = "Connected (" + connectedHost + ") · HUD display unavailable";
+            statusSummary = "Connected (BT) · HUD display unavailable";
             return null;
         }
         HudNavWindow created = HudNavServer.createWindowOnMainStatic(appCtx, hudDisplay, msg ->
-                AppLog.d(TAG, "Radxa HUD window: " + msg));
+                AppLog.d(TAG, "Radxa BT HUD window: " + msg));
         if (created == null) {
             return null;
         }
@@ -366,310 +486,6 @@ public final class RadxaHudClient implements ScreenState.Listener {
         }
     }
 
-    // ------------------------------------------------------------------ Auto-Discovery
-
-    static final class LocalWifiSubnet {
-        final String ifaceName;
-        final String selfIp;
-        final String prefix24;
-
-        LocalWifiSubnet(String ifaceName, String selfIp, String prefix24) {
-            this.ifaceName = ifaceName;
-            this.selfIp = selfIp;
-            this.prefix24 = prefix24;
-        }
-
-        @Override
-        public String toString() {
-            return ifaceName + ":" + selfIp;
-        }
-    }
-
-    private String discoverRadxaHost(long gen) {
-        List<LocalWifiSubnet> subnets = mergeWithZeekrTboxSubnet(findWifiHotspotSubnets());
-        String cached = loadCachedHost();
-
-        StringBuilder diag = new StringBuilder();
-        diag.append("ifaces=").append(subnets)
-                .append(" cached=").append(cached == null || cached.isEmpty() ? "none" : cached);
-
-        // 1. Fast path: try cached last-known IP first.
-        if (cached != null && !cached.isEmpty() && verifyMpegTsEndpoint(cached, MEDIA_TAP_PORT)) {
-            recordScanDebug(diag + " -> hit(cached) " + cached);
-            return cached;
-        }
-        if (!running || gen != generation) return null;
-
-        // 2. Fast parallel probe across Zeekr T-Box hotspot (192.168.225.0/24) + Wi-Fi/Hotspot subnets.
-        // Skips /proc/net/arp because Android 12+ SELinux blocks untrusted_app reads on proc_net.
-        for (LocalWifiSubnet sub : subnets) {
-            if (!running || gen != generation) return null;
-            String found = scanSubnetForRadxa(sub, gen);
-            if (found != null) {
-                recordScanDebug(diag + " -> hit(scan " + sub.ifaceName + ") " + found);
-                return found;
-            }
-        }
-        String sampleErr = probeErrorSummary(ZEEKR_TBOX_HOTSPOT_PREFIX + "12", MEDIA_TAP_PORT);
-        recordScanDebug(diag + " -> none (sample .225.12: " + sampleErr + ")");
-        return null;
-    }
-
-    static List<LocalWifiSubnet> mergeWithZeekrTboxSubnet(List<LocalWifiSubnet> detected) {
-        List<LocalWifiSubnet> out = new ArrayList<>();
-        boolean hasTbox = false;
-        if (detected != null) {
-            for (LocalWifiSubnet sub : detected) {
-                if (ZEEKR_TBOX_HOTSPOT_PREFIX.equals(sub.prefix24)) {
-                    hasTbox = true;
-                    break;
-                }
-            }
-        }
-        if (!hasTbox) {
-            out.add(new LocalWifiSubnet("tbox", ZEEKR_TBOX_HOTSPOT_PREFIX + "1", ZEEKR_TBOX_HOTSPOT_PREFIX));
-        }
-        if (detected != null) {
-            out.addAll(detected);
-        }
-        return out;
-    }
-
-    private static String probeErrorSummary(String host, int port) {
-        Socket s = null;
-        try {
-            s = new Socket();
-            s.connect(new InetSocketAddress(host, port), PROBE_CONNECT_TIMEOUT_MS);
-            s.setSoTimeout(VERIFY_READ_TIMEOUT_MS);
-            int first = s.getInputStream().read();
-            return "connected firstByte=0x" + Integer.toHexString(first & 0xFF);
-        } catch (Throwable t) {
-            String msg = t.getMessage();
-            return t.getClass().getSimpleName() + (msg != null ? ":" + msg : "");
-        } finally {
-            closeQuietly(s);
-        }
-    }
-
-    private void recordScanDebug(String summary) {
-        lastScanDebug = summary;
-        if (!summary.equals(lastLoggedScanKey)) {
-            lastLoggedScanKey = summary;
-            AppLog.i(TAG, "Radxa HUD discovery: " + summary);
-            BlackBox.note("Radxa HUD discovery: " + summary);
-        }
-    }
-
-    private String scanSubnetForRadxa(LocalWifiSubnet subnet, long gen) {
-        List<String> targets = buildScanTargets(subnet.prefix24, subnet.selfIp);
-        if (targets.isEmpty()) return null;
-        ExecutorService pool = Executors.newFixedThreadPool(SCAN_THREADS, r -> {
-            Thread t = new Thread(r, "radxa-scan");
-            t.setDaemon(true);
-            return t;
-        });
-        AtomicReference<String> hit = new AtomicReference<>(null);
-        CountDownLatch latch = new CountDownLatch(targets.size());
-        try {
-            for (String ip : targets) {
-                pool.execute(() -> {
-                    try {
-                        if (hit.get() != null || !running || gen != generation) {
-                            return;
-                        }
-                        if (verifyMpegTsEndpoint(ip, MEDIA_TAP_PORT)) {
-                            hit.compareAndSet(null, ip);
-                        }
-                    } finally {
-                        latch.countDown();
-                    }
-                });
-            }
-            // Wait up to 4.5s for scan completion or early hit.
-            long deadline = SystemClock.elapsedRealtime() + 4_500L;
-            while (hit.get() == null && running && gen == generation
-                    && SystemClock.elapsedRealtime() < deadline) {
-                if (latch.await(100L, TimeUnit.MILLISECONDS)) {
-                    break;
-                }
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } finally {
-            pool.shutdownNow();
-        }
-        return hit.get();
-    }
-
-    static List<String> buildScanTargets(String prefixDot, String selfIp) {
-        if (prefixDot == null || prefixDot.isEmpty()) return Collections.emptyList();
-        List<String> out = new ArrayList<>(254);
-        for (int host = 1; host <= 254; host++) {
-            String ip = prefixDot + host;
-            if (!ip.equals(selfIp)) {
-                out.add(ip);
-            }
-        }
-        return out;
-    }
-
-    /**
-     * Connects briefly to {@code host:port} and checks that the stream begins with MPEG-TS sync
-     * byte {@code 0x47} so unrelated devices on the hotspot are never mistaken for {@code aa-proxy-rs}.
-     */
-    static boolean verifyMpegTsEndpoint(String host, int port) {
-        Socket s = null;
-        try {
-            s = new Socket();
-            s.connect(new InetSocketAddress(host, port), PROBE_CONNECT_TIMEOUT_MS);
-            s.setSoTimeout(VERIFY_READ_TIMEOUT_MS);
-            InputStream in = s.getInputStream();
-            int first = in.read();
-            return first == (MpegTsH264Demuxer.TS_SYNC_BYTE & 0xFF);
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            closeQuietly(s);
-        }
-    }
-
-    private static List<String> readArpCandidates() {
-        List<String> lines = new ArrayList<>();
-        try (BufferedReader br = new BufferedReader(new FileReader("/proc/net/arp"))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                lines.add(line);
-            }
-        } catch (Throwable ignored) {
-            return Collections.emptyList();
-        }
-        return parseArpLines(lines, RADXA_STA_MAC);
-    }
-
-    /**
-     * Pure helper parsing {@code /proc/net/arp} lines, placing any entry whose MAC matches
-     * {@code preferredMac} first, followed by other active private-IPv4 neighbors.
-     */
-    static List<String> parseArpLines(List<String> lines, String preferredMac) {
-        if (lines == null || lines.isEmpty()) return Collections.emptyList();
-        String wantMac = preferredMac == null ? "" : preferredMac.trim().toLowerCase(Locale.US);
-        List<String> preferred = new ArrayList<>();
-        List<String> others = new ArrayList<>();
-        for (String line : lines) {
-            if (line == null) continue;
-            String trimmed = line.trim();
-            if (trimmed.isEmpty() || trimmed.startsWith("IP")) continue;
-            String[] parts = trimmed.split("\\s+");
-            if (parts.length < 4) continue;
-            String ip = parts[0];
-            String flags = parts[2];
-            String mac = parts[3].toLowerCase(Locale.US);
-            if ("0x0".equals(flags) || "00:00:00:00:00:00".equals(mac)) continue;
-            if (!isPrivateIpv4(ip)) continue;
-            if (!wantMac.isEmpty() && wantMac.equals(mac)) {
-                if (!preferred.contains(ip)) preferred.add(ip);
-            } else {
-                if (!others.contains(ip)) others.add(ip);
-            }
-        }
-        List<String> out = new ArrayList<>(preferred.size() + others.size());
-        out.addAll(preferred);
-        out.addAll(others);
-        return out;
-    }
-
-    /**
-     * Returns {@code true} only for real Wi-Fi / Hotspot interfaces ({@code wlan*}, {@code ap*},
-     * {@code swlan*}, {@code softap*}), excluding internal Zeekr QNX/Android {@code veth},
-     * {@code vlan*}, {@code vt*}, and cellular {@code rmnet*} interfaces.
-     */
-    static boolean isWifiOrHotspotInterface(String ifaceName) {
-        if (ifaceName == null || ifaceName.isEmpty()) return false;
-        String n = ifaceName.toLowerCase(Locale.US);
-        return n.startsWith("wlan")
-                || n.startsWith("ap")
-                || n.startsWith("swlan")
-                || n.contains("softap")
-                || n.startsWith("p2p");
-    }
-
-    /**
-     * Finds private IPv4 subnets on Wi-Fi / Hotspot interfaces only (e.g. Zeekr 7X's
-     * {@code wlan2:192.168.5.2}), prioritizing explicit AP interfaces first.
-     */
-    static List<LocalWifiSubnet> findWifiHotspotSubnets() {
-        List<LocalWifiSubnet> apFirst = new ArrayList<>();
-        List<LocalWifiSubnet> wlanOther = new ArrayList<>();
-        Set<String> seenPrefixes = new LinkedHashSet<>();
-        try {
-            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
-            while (ifaces != null && ifaces.hasMoreElements()) {
-                NetworkInterface nif = ifaces.nextElement();
-                if (!nif.isUp() || nif.isLoopback()) continue;
-                String name = nif.getName() == null ? "" : nif.getName();
-                if (!isWifiOrHotspotInterface(name)) continue;
-                String lower = name.toLowerCase(Locale.US);
-                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
-                    InetAddress addr = ia.getAddress();
-                    if (!(addr instanceof Inet4Address)) continue;
-                    String ip = addr.getHostAddress();
-                    if (!isPrivateIpv4(ip)) continue;
-                    String prefix = ipv4Prefix24(ip);
-                    if (prefix == null || !seenPrefixes.add(prefix)) continue;
-                    LocalWifiSubnet entry = new LocalWifiSubnet(name, ip, prefix);
-                    boolean explicitAp = lower.startsWith("ap")
-                            || lower.startsWith("swlan")
-                            || lower.contains("softap");
-                    if (explicitAp) {
-                        apFirst.add(entry);
-                    } else {
-                        wlanOther.add(entry);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        List<LocalWifiSubnet> result = new ArrayList<>(apFirst.size() + wlanOther.size());
-        result.addAll(apFirst);
-        result.addAll(wlanOther);
-        return result;
-    }
-
-    static boolean isPrivateIpv4(String ip) {
-        if (ip == null) return false;
-        String[] p = ip.split("\\.");
-        if (p.length != 4) return false;
-        try {
-            int a = Integer.parseInt(p[0]);
-            int b = Integer.parseInt(p[1]);
-            int c = Integer.parseInt(p[2]);
-            int d = Integer.parseInt(p[3]);
-            if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) {
-                return false;
-            }
-            return a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31);
-        } catch (NumberFormatException ignored) {
-            return false;
-        }
-    }
-
-    static String ipv4Prefix24(String ip) {
-        if (ip == null) return null;
-        int lastDot = ip.lastIndexOf('.');
-        return lastDot > 0 ? ip.substring(0, lastDot + 1) : null;
-    }
-
-    private String loadCachedHost() {
-        SharedPreferences p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        return p.getString(KEY_CACHED_HOST, "");
-    }
-
-    private void saveCachedHost(String host) {
-        if (host == null || host.isEmpty()) return;
-        SharedPreferences p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        p.edit().putString(KEY_CACHED_HOST, host).apply();
-    }
-
     private static void sleepQuietly(long ms) {
         try {
             Thread.sleep(ms);
@@ -678,7 +494,16 @@ public final class RadxaHudClient implements ScreenState.Listener {
         }
     }
 
-    private static void closeQuietly(Socket s) {
+    private static void closeQuietly(BluetoothServerSocket ss) {
+        if (ss != null) {
+            try {
+                ss.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void closeQuietly(BluetoothSocket s) {
         if (s != null) {
             try {
                 s.close();
