@@ -96,33 +96,84 @@ public final class HudNavServer implements ScreenState.Listener {
      * RFCOMM or {@code ntfy} {@code hud_cfg} while using Radxa HUD or Experimental HUD Mirror).
      */
     public static void applyExternalConfig(Context ctx, HudNavConfig cfg) {
+        applyExternalConfig(ctx, cfg, null);
+    }
+
+    /**
+     * Persists and live-applies a {@link HudNavConfig} to a specific preset profile
+     * ({@link HudNavConfig#PROFILE_BT_HUD} or {@link HudNavConfig#PROFILE_MIRROR_HUD}), or routes
+     * to whichever HUD window is currently active when {@code profile} is {@code null}.
+     */
+    public static void applyExternalConfig(Context ctx, HudNavConfig cfg, String profile) {
         if (ctx == null || cfg == null) return;
-        HudNavConfig.save(ctx, cfg);
         HudNavServer srv = instance;
-        if (srv != null) {
-            HudNavWindow aw = srv.activeWindow;
-            if (aw != null) aw.updateConfig(cfg);
-            HudNavWindow rw = srv.radxaWindow;
-            if (rw != null) rw.updateConfig(cfg);
-            HudNavWindow mw = srv.mirrorWindow;
-            if (mw != null) mw.updateConfig(cfg);
+        String target = profile;
+        if (target == null && srv != null) {
+            if (srv.radxaWindow != null) {
+                target = HudNavConfig.PROFILE_BT_HUD;
+            } else if (srv.mirrorWindow != null) {
+                target = HudNavConfig.PROFILE_MIRROR_HUD;
+            }
+        }
+        if (HudNavConfig.PROFILE_BT_HUD.equals(target)) {
+            HudNavConfig.saveForBtHud(ctx, cfg);
+            if (srv != null) {
+                HudNavWindow aw = srv.activeWindow;
+                if (aw != null) aw.updateConfig(cfg);
+                HudNavWindow rw = srv.radxaWindow;
+                if (rw != null) rw.updateConfig(cfg);
+            }
+        } else if (HudNavConfig.PROFILE_MIRROR_HUD.equals(target)) {
+            HudNavConfig.saveForMirrorHud(ctx, cfg);
+            if (srv != null) {
+                HudNavWindow mw = srv.mirrorWindow;
+                if (mw != null) mw.updateConfig(cfg);
+            }
+        } else {
+            HudNavConfig.save(ctx, cfg);
+            if (srv != null) {
+                HudNavWindow aw = srv.activeWindow;
+                if (aw != null) aw.updateConfig(cfg);
+                HudNavWindow rw = srv.radxaWindow;
+                if (rw != null) rw.updateConfig(cfg);
+                HudNavWindow mw = srv.mirrorWindow;
+                if (mw != null) mw.updateConfig(cfg);
+            }
         }
     }
 
     /**
-     * Parses external {@code hud_cfg} JSON using the car's currently saved config as fallback so
-     * custom Display 0 drag-and-pinch {@code mirrorCanvas*} bounds are preserved unless the sender
-     * explicitly specifies new canvas coordinates.
+     * Parses external {@code hud_cfg} JSON using the target profile's currently saved config as
+     * fallback so custom Display 0 drag-and-pinch {@code mirrorCanvas*} bounds are preserved
+     * and BT HUD / Mirror HUD profiles never overwrite each other.
      */
     public static void applyExternalConfigJson(Context ctx, String json) {
         if (ctx == null || json == null || json.trim().isEmpty()) return;
-        HudNavConfig existing = HudNavConfig.load(ctx);
+        String profile = HudNavConfig.extractProfile(json);
+        HudNavServer srv = instance;
+        if (profile == null && srv != null) {
+            if (srv.radxaWindow != null) {
+                profile = HudNavConfig.PROFILE_BT_HUD;
+            } else if (srv.mirrorWindow != null) {
+                profile = HudNavConfig.PROFILE_MIRROR_HUD;
+            }
+        }
+        HudNavConfig existing;
+        if (HudNavConfig.PROFILE_BT_HUD.equals(profile)) {
+            existing = HudNavConfig.loadForBtHud(ctx);
+        } else if (HudNavConfig.PROFILE_MIRROR_HUD.equals(profile)) {
+            existing = HudNavConfig.loadForMirrorHud(ctx);
+        } else {
+            existing = HudNavConfig.load(ctx);
+        }
         HudNavConfig merged = HudNavConfig.fromJson(json, existing);
-        applyExternalConfig(ctx, merged);
-        BlackBox.note("HUD config synced: pos=" + merged.posXPct + "," + merged.posYPct
+        applyExternalConfig(ctx, merged, profile);
+        BlackBox.note("HUD config synced [" + (profile != null ? profile : "default")
+                + "]: pos=" + merged.posXPct + "," + merged.posYPct
                 + " size=" + merged.widthPct + "x" + merged.heightPct
                 + " z=" + merged.mapZoomPct + "% op=" + merged.opacityPct
                 + "% boost=" + merged.brightnessBoostDayPct + "/" + merged.brightnessBoostNightPct
+                + "% crush=" + merged.blackCrush
                 + "% canvas=" + merged.mirrorCanvasWidthPct + "x" + merged.mirrorCanvasHeightPct + "%");
     }
 
@@ -139,19 +190,19 @@ public final class HudNavServer implements ScreenState.Listener {
         if (srv == null) return;
         HudNavWindow mw = srv.mirrorWindow;
         if (mw != null) {
-            HudNavConfig cur = HudNavConfig.load(ctx);
+            HudNavConfig cur = HudNavConfig.loadForMirrorHud(ctx);
             mw.updateConfig(cur.withMirrorCanvas(xPct, yPct, widthPct, heightPct));
         }
     }
 
-    /** Re-applies the persisted {@link HudNavConfig} to the active Mirror HUD (e.g. on editor cancel). */
+    /** Re-applies the persisted Mirror HUD {@link HudNavConfig} to the active Mirror HUD (e.g. on editor cancel). */
     public static void restoreSavedConfigToMirror(Context ctx) {
         if (ctx == null) return;
         HudNavServer srv = instance;
         if (srv == null) return;
         HudNavWindow mw = srv.mirrorWindow;
         if (mw != null) {
-            mw.updateConfig(HudNavConfig.load(ctx));
+            mw.updateConfig(HudNavConfig.loadForMirrorHud(ctx));
         }
     }
 

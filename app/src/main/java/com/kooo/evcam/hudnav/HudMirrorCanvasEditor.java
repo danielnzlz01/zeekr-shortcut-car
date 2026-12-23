@@ -171,9 +171,9 @@ public final class HudMirrorCanvasEditor {
 
     private void save() {
         int[] c = frameView.currentCanvasPct();
-        HudNavConfig updated = HudNavConfig.load(appCtx)
+        HudNavConfig updated = HudNavConfig.loadForMirrorHud(appCtx)
                 .withSavedMirrorCanvas(c[0], c[1], c[2], c[3]);
-        HudNavServer.applyExternalConfig(appCtx, updated);
+        HudNavServer.applyExternalConfig(appCtx, updated, HudNavConfig.PROFILE_MIRROR_HUD);
         BlackBox.note("HUD 投屏区域已保存: X=" + c[0] + "% Y=" + c[1] + "% " + c[2] + "×" + c[3]
                 + "% (HUD=" + updated.heightPct + "%)");
         dismiss(false);
@@ -187,7 +187,7 @@ public final class HudMirrorCanvasEditor {
     }
 
     private void restoreSavedCrop() {
-        HudNavConfig cfg = HudNavConfig.load(appCtx);
+        HudNavConfig cfg = HudNavConfig.loadForMirrorHud(appCtx);
         if (cfg.hasSavedMirrorCanvas()) {
             frameView.setSavedCrop(cfg.withActiveSavedMirrorCanvas());
         }
@@ -245,7 +245,7 @@ public final class HudMirrorCanvasEditor {
         topControls.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        HudNavConfig initialCfg = HudNavConfig.load(appCtx);
+        HudNavConfig initialCfg = HudNavConfig.loadForMirrorHud(appCtx);
         if (initialCfg.hasSavedMirrorCanvas()) {
             MaterialButton savedBtn = new MaterialButton(themedCtx);
             savedBtn.setText(R.string.hud_mirror_canvas_saved);
@@ -371,7 +371,7 @@ public final class HudMirrorCanvasEditor {
             int realW = Math.max(w, rm.widthPixels);
             int realH = Math.max(h, rm.heightPixels);
             readWindowOrigin();
-            HudNavConfig cfg = HudNavConfig.load(appCtx);
+            HudNavConfig cfg = HudNavConfig.loadForMirrorHud(appCtx);
             HudNavConfig.HudRect r = cfg.canvasToScreenRect(realW, realH);
             float l = Math.max(0f, Math.min(w - 1f, r.left - screenLoc[0]));
             float t = Math.max(0f, Math.min(h - 1f, r.top - screenLoc[1]));

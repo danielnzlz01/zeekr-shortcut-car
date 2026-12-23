@@ -140,8 +140,8 @@ pub fn write_all_fd(fd: RawFd, mut data: &[u8]) -> io::Result<()> {
 }
 
 /// Writes `data` in small `RFCOMM_PACED_CHUNK_BYTES` (512 B) slices paced by `bucket`.
-/// Checks `abort_check()` before every slice so a PAUSE command halts mid-frame cleanly
-/// only between frames, or stops immediately if the session was closed.
+/// Returns total time spent blocked inside kernel `libc::write` (excluding intentional
+/// token-bucket pacing sleep) so normal IDR pacing never looks like a Bluetooth stall.
 pub fn write_paced_fd<F>(
     fd: RawFd,
     data: &[u8],
@@ -151,7 +151,7 @@ pub fn write_paced_fd<F>(
 where
     F: Fn() -> bool,
 {
-    let start = Instant::now();
+    let mut kernel_write_time = Duration::ZERO;
     let mut off = 0;
     while off < data.len() {
         if should_abort() {
@@ -163,10 +163,12 @@ where
         if !wait.is_zero() {
             std::thread::sleep(wait);
         }
+        let w0 = Instant::now();
         write_all_fd(fd, chunk)?;
+        kernel_write_time += w0.elapsed();
         off = end;
     }
-    Ok(start.elapsed())
+    Ok(kernel_write_time)
 }
 
 /// Dials an encrypted Classic BT RFCOMM socket (`BT_SECURITY_MEDIUM`) with 3 s `SO_SNDTIMEO`.

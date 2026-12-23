@@ -928,7 +928,7 @@ public final class RadxaHudClient implements ScreenState.Listener {
             return null;
         }
         created.setRadxaClusterMode(true, rightTrimFrac);
-        created.updateConfig(HudNavConfig.load(appCtx));
+        created.updateConfig(HudNavConfig.loadForBtHud(appCtx));
         synchronized (LOCK) {
             if (!running || gen != generation || HudNavServer.hasActiveTcpClient()) {
                 created.detach();

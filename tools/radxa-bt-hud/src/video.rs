@@ -258,7 +258,7 @@ impl Default for AdaptiveJpegEncoder {
 
 impl AdaptiveJpegEncoder {
     pub fn new() -> Self {
-        Self { quality: 70 }
+        Self { quality: 62 }
     }
 
     pub fn quality(&self) -> u8 {
@@ -277,12 +277,15 @@ impl AdaptiveJpegEncoder {
         enc.encode_image(PlanarI420JpegView { frame })
             .map_err(|e| format!("jpeg encode: {:?}", e))?;
 
-        // Target ~6.5 KB at 350 kbps (~6.7 fps), scaling smoothly from ~4.5 KB (150k) to ~9.5 KB (750k)
-        let target_bytes = (4500usize + usize::from(bitrate_kbps.saturating_sub(150)) * 8)
-            .clamp(4500, 9500);
+        // Target ~6.5 KB at 350 kbps (~6.7 fps) up to ~9.5 KB at 750 kbps (~10 fps).
+        // Floor Q38 keeps Waze road lines & street banners crisp while doubling fps on dense city maps.
+        let target_bytes = (5000usize + usize::from(bitrate_kbps.saturating_sub(150)) * 7)
+            .clamp(5000, 9500);
         let len = out.len();
-        if len > target_bytes + 1200 && self.quality > 55 {
-            self.quality = self.quality.saturating_sub(3).max(55);
+        if len > target_bytes + 2500 && self.quality > 38 {
+            self.quality = self.quality.saturating_sub(5).max(38);
+        } else if len > target_bytes + 1000 && self.quality > 38 {
+            self.quality = self.quality.saturating_sub(3).max(38);
         } else if len + 1200 < target_bytes && self.quality < 80 {
             self.quality = (self.quality + 2).min(80);
         }

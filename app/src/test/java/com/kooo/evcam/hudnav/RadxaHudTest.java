@@ -249,6 +249,43 @@ public class RadxaHudTest {
     }
 
     @Test
+    public void hudNavConfig_btHudAndMirrorHudPresetsMatchTunedSettings() {
+        HudNavConfig bt = HudNavConfig.defaultsForBtHud();
+        assertEquals(50, bt.posXPct);
+        assertEquals(-27, bt.posYPct);
+        assertEquals(100, bt.widthPct);
+        assertEquals(100, bt.heightPct);
+        assertEquals(100, bt.mapZoomPct);
+        assertEquals(72, bt.cropFocusYPct);
+        assertEquals(100, bt.opacityPct);
+        assertEquals(100, bt.nightBrightnessPct);
+        assertEquals(100, bt.brightnessBoostDayPct);
+        assertEquals(109, bt.brightnessBoostNightPct);
+        assertEquals(38, bt.blackCrush);
+        assertEquals(0, bt.edgeFadePct);
+
+        HudNavConfig mirror = HudNavConfig.defaultsForMirrorHud();
+        assertEquals(50, mirror.posXPct);
+        assertEquals(-23, mirror.posYPct);
+        assertEquals(91, mirror.widthPct);
+        assertEquals(70, mirror.heightPct);
+        assertEquals(97, mirror.mapZoomPct);
+        assertEquals(100, mirror.cropFocusYPct);
+        assertEquals(100, mirror.opacityPct);
+        assertEquals(100, mirror.nightBrightnessPct);
+        assertEquals(100, mirror.brightnessBoostDayPct);
+        assertEquals(158, mirror.brightnessBoostNightPct);
+        assertEquals(19, mirror.blackCrush);
+        assertEquals(0, mirror.edgeFadePct);
+
+        assertEquals(HudNavConfig.PROFILE_BT_HUD,
+                HudNavConfig.extractProfile("{\"profile\":\"bt_hud\",\"posYPct\":-27}"));
+        assertEquals(HudNavConfig.PROFILE_MIRROR_HUD,
+                HudNavConfig.extractProfile("{\"profile\":\"mirror_hud\",\"widthPct\":91}"));
+        assertEquals(null, HudNavConfig.extractProfile("{\"posYPct\":-23}"));
+    }
+
+    @Test
     public void radxaClusterRightTrim_removesZeekr167pxMarginAndKeepsSquarePixels() {
         HudNavConfig cfg = HudNavConfig.defaults();
         HudNavConfig.ViewportProjection proj = cfg.computeViewportProjection(

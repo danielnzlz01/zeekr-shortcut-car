@@ -1434,13 +1434,14 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
                 if (ctx == null) {
                     return;
                 }
-                com.kooo.evcam.hudnav.HudNavConfig reset = com.kooo.evcam.hudnav.HudNavConfig.load(ctx)
+                com.kooo.evcam.hudnav.HudNavConfig reset = com.kooo.evcam.hudnav.HudNavConfig.loadForMirrorHud(ctx)
                         .withMirrorCanvas(
                                 com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_X_PCT,
                                 com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_Y_PCT,
                                 com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
                                 com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_HEIGHT_PCT);
-                com.kooo.evcam.hudnav.HudNavServer.applyExternalConfig(ctx, reset);
+                com.kooo.evcam.hudnav.HudNavServer.applyExternalConfig(
+                        ctx, reset, com.kooo.evcam.hudnav.HudNavConfig.PROFILE_MIRROR_HUD);
                 showHudMirrorCanvas(canvasPref);
             });
         }
@@ -1451,7 +1452,7 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
         if (ctx == null || pref == null) {
             return;
         }
-        com.kooo.evcam.hudnav.HudNavConfig cfg = com.kooo.evcam.hudnav.HudNavConfig.load(ctx);
+        com.kooo.evcam.hudnav.HudNavConfig cfg = com.kooo.evcam.hudnav.HudNavConfig.loadForMirrorHud(ctx);
         if (cfg.mirrorCanvasWidthPct >= 100 && cfg.mirrorCanvasHeightPct >= 100) {
             pref.setValue(getString(R.string.set_hud_mirror_canvas_full_value));
         } else {

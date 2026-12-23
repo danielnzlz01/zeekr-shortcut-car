@@ -574,10 +574,12 @@ fn run_bt_session(fd: RawFd, mailbox: &Arc<SharedMailbox>) {
                 let flags = if au.is_idr { FLAG_KEYFRAME } else { 0 };
                 encode_frame_into(&mut wire_buf, FrameType::H264Au, flags, &au.slice_au);
                 match write_paced_fd(fd, &wire_buf, &mut bucket, abort_check) {
-                    Ok(elapsed) => {
+                    Ok(kernel_write_stall) => {
                         win_bytes += wire_buf.len() as u64;
                         win_frames += 1;
-                        if elapsed.as_millis() as u64 > H264_LAG_DROP_THRESHOLD_MS {
+                        if !au.is_idr
+                            && kernel_write_stall.as_millis() as u64 > H264_LAG_DROP_THRESHOLD_MS
+                        {
                             enc.notify_bt_lag_drop();
                         }
                     }
