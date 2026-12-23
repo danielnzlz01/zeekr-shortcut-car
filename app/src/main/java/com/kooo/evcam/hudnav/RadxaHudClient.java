@@ -71,9 +71,12 @@ public final class RadxaHudClient implements ScreenState.Listener {
     /** Zeekr 7X native cluster SDR right margin ({@code widthMargin=167} of {@code 800 px}). */
     public static final float ZEEKR_CLUSTER_RIGHT_TRIM_FRAC = 167f / 800f;
 
+    /** Zeekr 7X Qualcomm T-Box 5 GHz Car Hotspot subnet (e.g. Radxa sta0 = 192.168.225.12). */
+    public static final String ZEEKR_TBOX_HOTSPOT_PREFIX = "192.168.225.";
+
     private static final int DEFAULT_WIDTH = 800;
     private static final int DEFAULT_HEIGHT = 480;
-    private static final int PROBE_CONNECT_TIMEOUT_MS = 180;
+    private static final int PROBE_CONNECT_TIMEOUT_MS = 350;
     private static final int VERIFY_READ_TIMEOUT_MS = 1_500;
     private static final int STREAM_SO_TIMEOUT_MS = 2_000;
     private static final long IDLE_DETACH_MS = 6_000L;
@@ -383,13 +386,11 @@ public final class RadxaHudClient implements ScreenState.Listener {
     }
 
     private String discoverRadxaHost(long gen) {
-        List<LocalWifiSubnet> subnets = findWifiHotspotSubnets();
-        List<String> arpCandidates = readArpCandidates();
+        List<LocalWifiSubnet> subnets = mergeWithZeekrTboxSubnet(findWifiHotspotSubnets());
         String cached = loadCachedHost();
 
         StringBuilder diag = new StringBuilder();
         diag.append("ifaces=").append(subnets)
-                .append(" arp=").append(arpCandidates.size())
                 .append(" cached=").append(cached == null || cached.isEmpty() ? "none" : cached);
 
         // 1. Fast path: try cached last-known IP first.
@@ -399,18 +400,8 @@ public final class RadxaHudClient implements ScreenState.Listener {
         }
         if (!running || gen != generation) return null;
 
-        // 2. Fast path: inspect /proc/net/arp (prioritizing fixed sta0 MAC 02:aa:7a:03:00:01).
-        for (String ip : arpCandidates) {
-            if (!running || gen != generation) return null;
-            if (ip.equals(cached)) continue;
-            if (verifyMpegTsEndpoint(ip, MEDIA_TAP_PORT)) {
-                recordScanDebug(diag + " -> hit(arp) " + ip);
-                return ip;
-            }
-        }
-        if (!running || gen != generation) return null;
-
-        // 3. Fallback: fast parallel probe on Wi-Fi / Hotspot /24 subnet(s) only (skips Zeekr internal VLANs).
+        // 2. Fast parallel probe across Zeekr T-Box hotspot (192.168.225.0/24) + Wi-Fi/Hotspot subnets.
+        // Skips /proc/net/arp because Android 12+ SELinux blocks untrusted_app reads on proc_net.
         for (LocalWifiSubnet sub : subnets) {
             if (!running || gen != generation) return null;
             String found = scanSubnetForRadxa(sub, gen);
@@ -419,8 +410,45 @@ public final class RadxaHudClient implements ScreenState.Listener {
                 return found;
             }
         }
-        recordScanDebug(diag + " -> none");
+        String sampleErr = probeErrorSummary(ZEEKR_TBOX_HOTSPOT_PREFIX + "12", MEDIA_TAP_PORT);
+        recordScanDebug(diag + " -> none (sample .225.12: " + sampleErr + ")");
         return null;
+    }
+
+    static List<LocalWifiSubnet> mergeWithZeekrTboxSubnet(List<LocalWifiSubnet> detected) {
+        List<LocalWifiSubnet> out = new ArrayList<>();
+        boolean hasTbox = false;
+        if (detected != null) {
+            for (LocalWifiSubnet sub : detected) {
+                if (ZEEKR_TBOX_HOTSPOT_PREFIX.equals(sub.prefix24)) {
+                    hasTbox = true;
+                    break;
+                }
+            }
+        }
+        if (!hasTbox) {
+            out.add(new LocalWifiSubnet("tbox", ZEEKR_TBOX_HOTSPOT_PREFIX + "1", ZEEKR_TBOX_HOTSPOT_PREFIX));
+        }
+        if (detected != null) {
+            out.addAll(detected);
+        }
+        return out;
+    }
+
+    private static String probeErrorSummary(String host, int port) {
+        Socket s = null;
+        try {
+            s = new Socket();
+            s.connect(new InetSocketAddress(host, port), PROBE_CONNECT_TIMEOUT_MS);
+            s.setSoTimeout(VERIFY_READ_TIMEOUT_MS);
+            int first = s.getInputStream().read();
+            return "connected firstByte=0x" + Integer.toHexString(first & 0xFF);
+        } catch (Throwable t) {
+            String msg = t.getMessage();
+            return t.getClass().getSimpleName() + (msg != null ? ":" + msg : "");
+        } finally {
+            closeQuietly(s);
+        }
     }
 
     private void recordScanDebug(String summary) {
@@ -457,8 +485,8 @@ public final class RadxaHudClient implements ScreenState.Listener {
                     }
                 });
             }
-            // Wait up to 3.5s for scan completion or early hit.
-            long deadline = SystemClock.elapsedRealtime() + 3_500L;
+            // Wait up to 4.5s for scan completion or early hit.
+            long deadline = SystemClock.elapsedRealtime() + 4_500L;
             while (hit.get() == null && running && gen == generation
                     && SystemClock.elapsedRealtime() < deadline) {
                 if (latch.await(100L, TimeUnit.MILLISECONDS)) {

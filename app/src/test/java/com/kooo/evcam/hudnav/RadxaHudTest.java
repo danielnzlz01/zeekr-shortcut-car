@@ -235,6 +235,24 @@ public class RadxaHudTest {
         assertTrue(targets.contains("192.168.5.254"));
     }
 
+    @Test
+    public void candidateSubnets_alwaysIncludesZeekrTboxSubnetWithoutDuplicates() {
+        List<RadxaHudClient.LocalWifiSubnet> raw = Arrays.asList(
+                new RadxaHudClient.LocalWifiSubnet("wlan2", "192.168.5.2", "192.168.5.")
+        );
+        List<RadxaHudClient.LocalWifiSubnet> merged = RadxaHudClient.mergeWithZeekrTboxSubnet(raw);
+        assertEquals(2, merged.size());
+        assertEquals("192.168.225.", merged.get(0).prefix24);
+        assertEquals("192.168.5.", merged.get(1).prefix24);
+
+        List<RadxaHudClient.LocalWifiSubnet> alreadyHas = Arrays.asList(
+                new RadxaHudClient.LocalWifiSubnet("ap0", "192.168.225.1", "192.168.225.")
+        );
+        List<RadxaHudClient.LocalWifiSubnet> deduped = RadxaHudClient.mergeWithZeekrTboxSubnet(alreadyHas);
+        assertEquals(1, deduped.size());
+        assertEquals("192.168.225.1", deduped.get(0).selfIp);
+    }
+
     // ------------------------------------------------------------------ Helpers matching aa-proxy-rs/src/mpegts.rs
 
     private static byte[] makeNullPacket() {
