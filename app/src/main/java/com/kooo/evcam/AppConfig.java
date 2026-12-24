@@ -1745,6 +1745,15 @@ public class AppConfig {
         prefs.edit().putBoolean(KEY_RADXA_HUD_ENABLED, on).apply();
     }
 
+    /** Optional draggable car-screen floating microphone pill that triggers Jarvis on the phone via BT. */
+    public boolean isVoiceMicOverlayEnabled() {
+        return prefs.getBoolean("pref_voice_mic_overlay", false);
+    }
+
+    public void setVoiceMicOverlayEnabled(boolean on) {
+        prefs.edit().putBoolean("pref_voice_mic_overlay", on).apply();
+    }
+
     /** Stream codec requested from Radxa over Bluetooth RFCOMM ({@code "jpeg"} default or {@code "h264"}). */
     public String getRadxaHudCodec() {
         String raw = prefs.getString(KEY_RADXA_HUD_CODEC, RADXA_HUD_CODEC_JPEG);

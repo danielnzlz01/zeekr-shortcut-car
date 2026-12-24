@@ -76,6 +76,12 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     static final float DRIVING_MOVING_SPEED_KMH = 15.0f;
     /** Continuous forward driving duration before pushing {@code drive_departed} over BT. */
     static final long DEPARTURE_SUSTAIN_MS = 10_000L;
+    /**
+     * Traffic-proof OR threshold: cumulative forward distance (meters) in {@code D} that also
+     * triggers {@code drive_departed} even when crawling below {@value #DRIVING_MOVING_SPEED_KMH} km/h.
+     */
+    static final float DEPARTURE_DISTANCE_M = 50.0f;
+    static final float TRAFFIC_CREEP_MIN_SPEED_KMH = 0.5f;
     /** Grace period after an automated open/close while the shade motor finishes moving. */
     static final long MANUAL_OVERRIDE_GRACE_MS = 15_000L;
     /** Continuous active rain/wiper duration required before auto-opening the sunshade (ignores washer bursts). */
@@ -131,6 +137,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private long rainWiperActiveSinceElapsedMs;
     private boolean rainCheckInFlight;
     private long driveMovingSinceElapsedMs;
+    private long lastDriveDistanceSampleElapsedMs;
+    private float driveForwardDistanceM;
     private boolean driveDepartedNotifiedThisSession;
 
     private AutoSunshade() {
@@ -184,6 +192,24 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             return false;
         }
         return movingSinceElapsedMs > 0L && (nowElapsedMs - movingSinceElapsedMs) >= sustainMs;
+    }
+
+    /**
+     * Traffic-proof departure gate: fires when EITHER sustained speed ({@code >= 15 km/h for 10 s})
+     * OR cumulative forward creep distance in {@code D} ({@code >= 50 m}) is reached.
+     */
+    static boolean shouldNotifyDriveDeparture(String gear, Float speedKmh,
+                                              long movingSinceElapsedMs, long nowElapsedMs,
+                                              long sustainMs, float forwardDistanceM,
+                                              float minDistanceM, boolean alreadyNotified) {
+        if (alreadyNotified || !"D".equals(gear)) {
+            return false;
+        }
+        if (isSustainedDriveDeparture(gear, speedKmh, movingSinceElapsedMs, nowElapsedMs,
+                sustainMs, false)) {
+            return true;
+        }
+        return forwardDistanceM >= minDistanceM && minDistanceM > 0f;
     }
 
     /** Reads the live ECARX sunshade step ({@code 1..26}) if available, or {@code null}. */
@@ -514,6 +540,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             retryCycleKey = "";
             retryCount = 0;
             driveMovingSinceElapsedMs = 0L;
+            lastDriveDistanceSampleElapsedMs = 0L;
+            driveForwardDistanceM = 0f;
             driveDepartedNotifiedThisSession = false;
             BlackBox.note("自动遮阳帘：已停止");
         }
@@ -542,6 +570,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 lastObservedShadeStep = null;
                 rainWiperActiveSinceElapsedMs = 0L;
                 driveMovingSinceElapsedMs = 0L;
+                lastDriveDistanceSampleElapsedMs = 0L;
+                driveForwardDistanceM = 0f;
                 driveDepartedNotifiedThisSession = false;
                 if (watching) {
                     scheduleParkedSunriseIfNeeded();
@@ -852,9 +882,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
 
     /**
      * Broadcasts {@code drive_departed} over the Classic BT event stream once per awake drive
-     * session once the vehicle has been moving forward ({@code gear == "D"} and
-     * {@code speed >= 15 km/h}) continuously for {@value #DEPARTURE_SUSTAIN_MS} ms, so OpenZeekr
-     * can run an immediate sky/sunshade check (~10-15 s after leaving a covered home garage).
+     * session once the vehicle has EITHER moved forward at {@code >= 15 km/h} continuously for
+     * {@value #DEPARTURE_SUSTAIN_MS} ms OR accumulated {@value #DEPARTURE_DISTANCE_M} m of forward
+     * creep in {@code D} (traffic-proof exit from a covered home garage).
      */
     private void maybeNotifyDriveDeparture() {
         if (!watching || app == null || driveDepartedNotifiedThisSession || !isAwakeInCar()) {
@@ -868,25 +898,45 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             speedKmh = st != null ? st.speedKmh : null;
         }
         long nowElapsed = SystemClock.elapsedRealtime();
-        boolean movingForward = "D".equals(gear)
-                && speedKmh != null && !Float.isNaN(speedKmh)
-                && speedKmh >= DRIVING_MOVING_SPEED_KMH;
-        if (!movingForward) {
+        if (!"D".equals(gear)) {
             driveMovingSinceElapsedMs = 0L;
+            lastDriveDistanceSampleElapsedMs = 0L;
+            driveForwardDistanceM = 0f;
             return;
         }
-        if (driveMovingSinceElapsedMs <= 0L) {
+
+        // Accumulate forward distance even during low-speed bumper-to-bumper traffic in D
+        if (speedKmh != null && !Float.isNaN(speedKmh) && speedKmh >= TRAFFIC_CREEP_MIN_SPEED_KMH) {
+            if (lastDriveDistanceSampleElapsedMs > 0L) {
+                long dtMs = Math.min(Math.max(0L, nowElapsed - lastDriveDistanceSampleElapsedMs), 5_000L);
+                driveForwardDistanceM += (speedKmh / 3.6f) * (dtMs / 1000.0f);
+            }
+            lastDriveDistanceSampleElapsedMs = nowElapsed;
+        } else {
+            lastDriveDistanceSampleElapsedMs = nowElapsed;
+        }
+
+        boolean movingFast = speedKmh != null && !Float.isNaN(speedKmh)
+                && speedKmh >= DRIVING_MOVING_SPEED_KMH;
+        if (!movingFast) {
+            driveMovingSinceElapsedMs = 0L;
+        } else if (driveMovingSinceElapsedMs <= 0L) {
             driveMovingSinceElapsedMs = nowElapsed;
         }
-        if (isSustainedDriveDeparture(gear, speedKmh, driveMovingSinceElapsedMs, nowElapsed,
-                DEPARTURE_SUSTAIN_MS, driveDepartedNotifiedThisSession)
+
+        if (shouldNotifyDriveDeparture(gear, speedKmh, driveMovingSinceElapsedMs, nowElapsed,
+                DEPARTURE_SUSTAIN_MS, driveForwardDistanceM, DEPARTURE_DISTANCE_M,
+                driveDepartedNotifiedThisSession)
                 && com.kooo.evcam.alarm.CarBtBridgeServer.hasEventClient()) {
             driveDepartedNotifiedThisSession = true;
+            final float distSnapshot = driveForwardDistanceM;
             final long nowSec = System.currentTimeMillis() / 1000L;
             Thread t = new Thread(() -> {
                 boolean sent = com.kooo.evcam.alarm.CarBtBridgeServer.broadcastEvent("drive_departed", nowSec);
                 if (sent) {
-                    BlackBox.note("Auto-Sunshade: sustained drive departure (>=15 km/h for 10s), notified phone via BT");
+                    BlackBox.note(String.format(Locale.US,
+                            "Auto-Sunshade: drive departure (dist=%.0fm), notified phone via BT",
+                            distSnapshot));
                 } else {
                     main.post(() -> driveDepartedNotifiedThisSession = false);
                 }

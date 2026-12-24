@@ -144,6 +144,8 @@
     <string name="set_section_hud_mirror">HUD 投屏（试验性）</string>
     <string name="set_radxa_hud_title">Radxa Waze AR-HUD 小地图</string>
     <string name="set_radxa_hud_summary">通过蓝牙直接接收 aa-proxy 的独立 Waze 仪表小地图并投射到 AR-HUD</string>
+    <string name="set_voice_mic_title">Jarvis 悬浮语音麦克风</string>
+    <string name="set_voice_mic_summary">在车机屏幕上显示可拖动麦克风按钮，点击通过蓝牙唤醒手机上的 Jarvis 语音助手</string>
     <string name="set_radxa_hud_codec_title">Radxa 传输编码模式</string>
     <string name="set_radxa_hud_codec_jpeg">JPEG 独立帧（稳定防花屏）</string>
     <string name="set_radxa_hud_codec_h264">H.264 视频流（高帧率流畅）</string>

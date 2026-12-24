@@ -131,6 +131,8 @@
     <string name="set_section_hud_mirror">عكس الشاشة على HUD (تجريبي)</string>
     <string name="set_radxa_hud_title">خريطة Waze المصغرة لـ AR-HUD عبر Radxa</string>
     <string name="set_radxa_hud_summary">يستقبل بث Waze المستقل من aa-proxy مباشرة عبر البلوتوث ويعرضه على AR-HUD</string>
+    <string name="set_voice_mic_title">زر ميكروفون Jarvis العائم</string>
+    <string name="set_voice_mic_summary">يعرض زر ميكروفون عائم على شاشة السيارة لتفعيل Jarvis على هاتفك عبر البلوتوث</string>
     <string name="set_radxa_hud_codec_title">ترميز بث Radxa</string>
     <string name="set_radxa_hud_codec_jpeg">إطارات JPEG (آمن)</string>
     <string name="set_radxa_hud_codec_h264">فيديو H.264 (سلس)</string>

@@ -98,6 +98,17 @@ final class HudMirrorRows {
             });
         }
 
+        SwitchPreferenceCompat voiceMicPref = fragment.findPreference("pref_voice_mic_overlay");
+        if (voiceMicPref != null) {
+            voiceMicPref.setChecked(appConfig.isVoiceMicOverlayEnabled());
+            voiceMicPref.setOnPreferenceChangeListener((p, newValue) -> {
+                Context ctx = fragment.getContext();
+                if (ctx == null) return false;
+                com.kooo.evcam.voice.FloatingVoiceMicOverlay.setEnabled(ctx, Boolean.TRUE.equals(newValue));
+                return true;
+            });
+        }
+
         SwitchPreferenceCompat revCamPref = fragment.findPreference("pref_hud_reverse_cam");
         if (revCamPref != null) {
             revCamPref.setChecked(appConfig.isHudReverseCamEnabled());

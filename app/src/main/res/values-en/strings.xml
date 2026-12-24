@@ -124,6 +124,8 @@
     <string name="set_section_hud_mirror">HUD screen mirror (Experimental)</string>
     <string name="set_radxa_hud_title">Radxa Waze AR-HUD Minimap</string>
     <string name="set_radxa_hud_summary">Receives the standalone Waze cluster stream directly from aa-proxy over Bluetooth and projects it onto the AR-HUD</string>
+    <string name="set_voice_mic_title">Jarvis Floating Voice Mic</string>
+    <string name="set_voice_mic_summary">Shows a draggable mic pill on the car screen that wakes Jarvis on your phone over Bluetooth</string>
     <string name="set_radxa_hud_codec_title">Radxa stream codec</string>
     <string name="set_radxa_hud_codec_jpeg">JPEG frames (safe)</string>
     <string name="set_radxa_hud_codec_h264">H.264 video (smooth)</string>

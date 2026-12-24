@@ -124,6 +124,8 @@
     <string name="set_section_hud_mirror">Cermin skrin HUD (Eksperimental)</string>
     <string name="set_radxa_hud_title">Peta Mini AR-HUD Waze Radxa</string>
     <string name="set_radxa_hud_summary">Menerima strim kelompok Waze daripada aa-proxy secara terus melalui Bluetooth ke AR-HUD</string>
+    <string name="set_voice_mic_title">Butang Mikrofon Terapung Jarvis</string>
+    <string name="set_voice_mic_summary">Paparkan butang mikrofon boleh seret di skrin kereta untuk memanggil Jarvis pada telefon melalui Bluetooth</string>
     <string name="set_radxa_hud_codec_title">Mod kodek strim Radxa</string>
     <string name="set_radxa_hud_codec_jpeg">Bingkai JPEG (selamat)</string>
     <string name="set_radxa_hud_codec_h264">Video H.264 (lancar)</string>

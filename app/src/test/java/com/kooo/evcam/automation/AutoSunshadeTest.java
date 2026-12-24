@@ -384,4 +384,20 @@ public class AutoSunshadeTest {
                 null, null, 26, null, false, 1L, 1_796_150_000L, extraFalse);
         assertFalse(jsonFalse.contains("rainOpenedToday"));
     }
+
+    @Test
+    public void trafficCreepForwardDistanceTriggersDepartureBelow15Kmh() {
+        long t0 = 600_000L;
+        // Crawling inside garage (20 m at 6 km/h) -> does not trigger yet
+        assertFalse(AutoSunshade.shouldNotifyDriveDeparture(
+                "D", 6f, 0L, t0 + 15_000L, 10_000L, 20f, 50f, false));
+        // Heavy traffic outside gate (52 m at 6 km/h in D) -> triggers even below 15 km/h!
+        assertTrue(AutoSunshade.shouldNotifyDriveDeparture(
+                "D", 6f, 0L, t0 + 30_000L, 10_000L, 52f, 50f, false));
+        // Never fires in P/R or when already notified
+        assertFalse(AutoSunshade.shouldNotifyDriveDeparture(
+                "R", 6f, 0L, t0 + 30_000L, 10_000L, 80f, 50f, false));
+        assertFalse(AutoSunshade.shouldNotifyDriveDeparture(
+                "D", 6f, 0L, t0 + 30_000L, 10_000L, 80f, 50f, true));
+    }
 }

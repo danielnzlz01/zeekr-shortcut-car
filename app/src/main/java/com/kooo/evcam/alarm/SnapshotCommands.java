@@ -1471,6 +1471,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             inst.seedParkLogCursorIfNeeded();
             inst.registerNetworkCallbackIfNeeded(appCtx);
+            com.kooo.evcam.voice.FloatingVoiceMicOverlay.syncWithConfig(appCtx);
             inst.refresh();
         });
     }
@@ -4359,9 +4360,6 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
     @Override
     public void onReadingsChanged(Readings readings) {
-        if (readings != null) {
-            com.kooo.evcam.telemetry.RearProximityProbe.onGearObserved(app, readings.text(Signal.GEAR));
-        }
         boolean driving = isDrivingNow();
         if (driving) {
             wasDrivingObserved = true;

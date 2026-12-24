@@ -286,6 +286,12 @@
                 android:key="pref_hud_reverse_cam"
                 android:title="@string/set_hud_reverse_cam_title"
                 android:summary="@string/set_hud_reverse_cam_summary" />
+
+            <SwitchPreferenceCompat
+                android:key="pref_voice_mic_overlay"
+                android:title="@string/set_voice_mic_title"
+                android:summary="@string/set_voice_mic_summary"
+                app:persistent="false" />
         </PreferenceCategory>
     </PreferenceScreen>
 
