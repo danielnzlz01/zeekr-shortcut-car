@@ -13,6 +13,7 @@
 //!    telemetry never starve.
 
 mod bt;
+mod http_mgmt;
 mod mpegts;
 mod protocol;
 mod video;
@@ -21,6 +22,7 @@ use std::env;
 use std::io::{self, Read};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::io::RawFd;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -31,6 +33,11 @@ use rusty_h264::{Decoder, YuvFrame};
 use crate::bt::{
     close_fd, dial_rfcomm, parse_bdaddr, parse_uuid128, run_cmd_reader, sdp_find_rfcomm_channel,
     shutdown_fd, write_all_fd, write_paced_fd,
+};
+use crate::http_mgmt::{
+    compute_self_sha256, probe_status, spawn_http_server, MgmtConfig, SharedMetrics,
+    DEFAULT_BINARY_PATH, DEFAULT_INIT_SCRIPT, DEFAULT_LOG_PATH, DEFAULT_MAX_OTA_BYTES,
+    DEFAULT_MGMT_PORT, DEFAULT_MIN_OTA_BYTES, DEFAULT_OTA_STATUS_PATH, GIT_SHA, VERSION,
 };
 use crate::mpegts::MpegTsDemuxer;
 use crate::protocol::{
@@ -55,6 +62,9 @@ struct Config {
     uuid_bytes: [u8; 16],
     src_addr: String,
     fixed_channel: u8,
+    mgmt_port: u16,
+    mgmt_key: String,
+    log_path: PathBuf,
 }
 
 struct LatestFrame {
@@ -179,8 +189,28 @@ fn parse_args() -> Result<Config, String> {
     let mut uuid_str = DEFAULT_UUID.to_string();
     let mut src_addr = DEFAULT_SRC.to_string();
     let mut fixed_channel: u8 = 0;
+    let mut mgmt_port: u16 = DEFAULT_MGMT_PORT;
+    let mut mgmt_key_override: Option<String> = None;
+    let mut log_path = PathBuf::from(DEFAULT_LOG_PATH);
 
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(|s| s.as_str()) == Some("--version")
+        || args.first().map(|s| s.as_str()) == Some("-version")
+    {
+        println!("radxa-bt-hud {} ({})", VERSION, GIT_SHA);
+        std::process::exit(0);
+    }
+    if args.first().map(|s| s.as_str()) == Some("--probe-status") {
+        let addr = args.get(1).map(|s| s.as_str()).unwrap_or("127.0.0.1:8765");
+        let key = args.get(2).map(|s| s.as_str()).unwrap_or("");
+        let expected_sha = args.get(3).map(|s| s.as_str()).unwrap_or("");
+        std::process::exit(if probe_status(addr, key, expected_sha) {
+            0
+        } else {
+            1
+        });
+    }
+
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -208,9 +238,21 @@ fn parse_args() -> Result<Config, String> {
                     .parse::<u8>()
                     .map_err(|_| format!("invalid -channel {:?}", s))?;
             }
+            "mgmt-port" => {
+                let s = next_val(&mut i, val_opt)?;
+                mgmt_port = s
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid -mgmt-port {:?}", s))?;
+            }
+            "mgmt-key" => mgmt_key_override = Some(next_val(&mut i, val_opt)?),
+            "log-path" => log_path = PathBuf::from(next_val(&mut i, val_opt)?),
+            "version" => {
+                println!("radxa-bt-hud {} ({})", VERSION, GIT_SHA);
+                std::process::exit(0);
+            }
             "h" | "help" => {
                 eprintln!(
-                    "Usage: radxa-bt-hud [-mac MAC] [-uuid UUID] [-src HOST:PORT] [-channel 0..30]"
+                    "Usage: radxa-bt-hud [-mac MAC] [-uuid UUID] [-src HOST:PORT] [-channel 0..30] [-mgmt-port 8765] [-mgmt-key KEY] [-log-path PATH] [--version]"
                 );
                 std::process::exit(0);
             }
@@ -222,6 +264,7 @@ fn parse_args() -> Result<Config, String> {
     let bdaddr = parse_bdaddr(&mac).map_err(|e| format!("invalid -mac {:?}: {}", mac, e))?;
     let uuid_bytes =
         parse_uuid128(&uuid_str).map_err(|e| format!("invalid -uuid {:?}: {}", uuid_str, e))?;
+    let mgmt_key = MgmtConfig::resolve_auth_key(mgmt_key_override);
     Ok(Config {
         mac: mac.to_uppercase(),
         bdaddr,
@@ -229,6 +272,9 @@ fn parse_args() -> Result<Config, String> {
         uuid_bytes,
         src_addr,
         fixed_channel,
+        mgmt_port,
+        mgmt_key,
+        log_path,
     })
 }
 
@@ -241,32 +287,61 @@ fn main() {
         }
     };
 
+    let self_sha = compute_self_sha256();
     log_msg(&format!(
-        "radxa-bt-hud v2 (Rust dual-mode JPEG/H.264) starting: src={} target={} uuid={}",
-        cfg.src_addr, cfg.mac, cfg.uuid_str
+        "radxa-bt-hud v{} ({}) starting: src={} target={} uuid={} mgmt_port={} sha={}",
+        VERSION,
+        GIT_SHA,
+        cfg.src_addr,
+        cfg.mac,
+        cfg.uuid_str,
+        cfg.mgmt_port,
+        &self_sha[..self_sha.len().min(12)]
     ));
 
     let mailbox = Arc::new(SharedMailbox::new());
+    let metrics = Arc::new(SharedMetrics::new(self_sha));
+
+    if cfg.mgmt_port > 0 {
+        let mgmt_cfg = Arc::new(MgmtConfig {
+            bind_addr: format!("0.0.0.0:{}", cfg.mgmt_port),
+            port: cfg.mgmt_port,
+            auth_key: cfg.mgmt_key.clone(),
+            log_path: cfg.log_path.clone(),
+            binary_path: PathBuf::from(DEFAULT_BINARY_PATH),
+            init_script: PathBuf::from(DEFAULT_INIT_SCRIPT),
+            ota_status_path: PathBuf::from(DEFAULT_OTA_STATUS_PATH),
+            min_ota_bytes: DEFAULT_MIN_OTA_BYTES,
+            max_ota_bytes: DEFAULT_MAX_OTA_BYTES,
+        });
+        let _http_handle = spawn_http_server(mgmt_cfg, Arc::clone(&metrics), log_msg);
+    }
 
     // Thread 2: BT Encode + Token-Bucket Pacer worker (lazily opens RFCOMM while video is active)
     let bt_cfg = Arc::clone(&cfg);
     let bt_mailbox = Arc::clone(&mailbox);
+    let bt_metrics = Arc::clone(&metrics);
     let _bt_handle = thread::Builder::new()
         .name("bt-pacer-enc".to_string())
-        .spawn(move || run_bt_worker(bt_cfg, bt_mailbox))
+        .spawn(move || run_bt_worker(bt_cfg, bt_mailbox, bt_metrics))
         .expect("spawn bt worker");
 
     // Thread 1 (main): TCP MPEG-TS reader + H.264 decoder + crop/downscale -> single-slot mailbox
     loop {
-        if let Err(err) = run_tcp_decode_loop(&cfg.src_addr, &mailbox) {
+        if let Err(err) = run_tcp_decode_loop(&cfg.src_addr, &mailbox, &metrics) {
             log_msg(&format!("TCP source loop ended: {}", err));
         }
         mailbox.clear_active();
+        metrics.update_stream_active(false);
         thread::sleep(Duration::from_secs(2));
     }
 }
 
-fn run_tcp_decode_loop(src_addr: &str, mailbox: &SharedMailbox) -> io::Result<()> {
+fn run_tcp_decode_loop(
+    src_addr: &str,
+    mailbox: &SharedMailbox,
+    metrics: &SharedMetrics,
+) -> io::Result<()> {
     let sock_addr: SocketAddr = src_addr
         .parse()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("bad src: {}", e)))?;
@@ -289,6 +364,7 @@ fn run_tcp_decode_loop(src_addr: &str, mailbox: &SharedMailbox) -> io::Result<()
                             let scaled = crop_and_scale_yuv420(&raw_frame);
                             decoder.recycle_frame(raw_frame);
                             mailbox.publish_frame(scaled);
+                            metrics.update_stream_active(true);
                             decoded_count += 1;
                             if decoded_count == 1 {
                                 log_msg("decoded first Waze cluster frame -> mailbox active");
@@ -305,6 +381,7 @@ fn run_tcp_decode_loop(src_addr: &str, mailbox: &SharedMailbox) -> io::Result<()
                 if e.kind() == io::ErrorKind::WouldBlock
                     || e.kind() == io::ErrorKind::TimedOut =>
             {
+                metrics.update_stream_active(mailbox.is_stream_active());
                 continue;
             }
             Err(e) => return Err(e),
@@ -312,11 +389,12 @@ fn run_tcp_decode_loop(src_addr: &str, mailbox: &SharedMailbox) -> io::Result<()
     }
 }
 
-fn run_bt_worker(cfg: Arc<Config>, mailbox: Arc<SharedMailbox>) {
+fn run_bt_worker(cfg: Arc<Config>, mailbox: Arc<SharedMailbox>, metrics: Arc<SharedMetrics>) {
     let mut last_attempt = Instant::now() - BT_RETRY_BACKOFF;
 
     while !mailbox.shutdown.load(Ordering::Relaxed) {
         if !mailbox.is_stream_active() {
+            metrics.update_stream_active(false);
             let guard = mailbox.latest.lock().unwrap();
             let _ = mailbox
                 .cv
@@ -334,7 +412,9 @@ fn run_bt_worker(cfg: Arc<Config>, mailbox: Arc<SharedMailbox>) {
         match open_rfcomm_session(&cfg) {
             Ok((fd, ch)) => {
                 log_msg(&format!("BT RFCOMM connected (ch={}, proto=RXFD v2)", ch));
-                run_bt_session(fd, &mailbox);
+                metrics.update_bt_connected(true);
+                run_bt_session(fd, &mailbox, &metrics);
+                metrics.update_bt_connected(false);
                 log_msg("BT RFCOMM session closed");
             }
             Err(e) => {
@@ -367,7 +447,7 @@ fn open_rfcomm_session(cfg: &Config) -> io::Result<(RawFd, u8)> {
     Ok((fd, ch))
 }
 
-fn run_bt_session(fd: RawFd, mailbox: &Arc<SharedMailbox>) {
+fn run_bt_session(fd: RawFd, mailbox: &Arc<SharedMailbox>, metrics: &SharedMetrics) {
     let session_closed = Arc::new(AtomicBool::new(false));
 
     // Spawn lightweight RFCOMM CMD back-channel reader thread
@@ -597,10 +677,20 @@ fn run_bt_session(fd: RawFd, mailbox: &Arc<SharedMailbox>) {
             let secs = win_start.elapsed().as_secs_f64().max(0.1);
             let fps = (win_frames as f64) / secs;
             let kbps = ((win_bytes as f64) * 8.0) / (secs * 1000.0);
+            let fps_x10 = (fps * 10.0).round().min(600.0) as u16;
+            let kbps_u16 = kbps.round().min(u16::MAX as f64) as u16;
+            metrics.update_stats(
+                cur_cmd.mode,
+                cur_cmd.bitrate_kbps,
+                fps_x10,
+                kbps_u16,
+                win_drops.min(u32::MAX as u64) as u32,
+                jpeg_enc.quality(),
+            );
             let payload = encode_stats_payload(
-                (fps * 10.0).round().min(600.0) as u16,
+                fps_x10,
                 win_drops.min(u16::MAX as u64) as u16,
-                kbps.round().min(u16::MAX as f64) as u16,
+                kbps_u16,
                 cur_cmd.mode,
             );
             encode_frame_into(&mut wire_buf, FrameType::Stats, 0, &payload);

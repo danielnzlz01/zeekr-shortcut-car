@@ -84,6 +84,7 @@ public final class DiagnosticsCollector {
         timings.run("vehicle signals", () -> appendVehicleSignals(sb));
         timings.run("remote bridge", () -> appendRemoteBridge(sb, context));
         timings.run("ihvac seat/vent", () -> appendHvacSeatVentProbe(sb));
+        timings.run("rear proximity", () -> appendRearProximityProbe(sb, context));
         timings.run("lane transforms", () -> appendLaneTransforms(sb, context));
         timings.run("share", () -> com.kooo.evcam.share.ShareDiagnostics.appendTo(sb, context));
         timings.run("recordings", () -> RecentRecordings.appendTo(sb, context));
@@ -1405,6 +1406,14 @@ public final class DiagnosticsCollector {
     private static void appendHvacSeatVentProbe(StringBuilder sb) {
         sb.append("## IHvac SEAT/VENT Constants & Live Driver Readback").append('\n');
         sb.append(com.kooo.evcam.button.CarMoves.hvacSeatVentDiagnostics(
+                com.kooo.evcam.telemetry.Telemetry.get().carAccess()));
+        sb.append('\n');
+    }
+
+    private static void appendRearProximityProbe(StringBuilder sb, Context context) {
+        sb.append("## Rear Proximity / PDC Probe (Read-Only)").append('\n');
+        sb.append(com.kooo.evcam.telemetry.RearProximityProbe.collect(
+                context,
                 com.kooo.evcam.telemetry.Telemetry.get().carAccess()));
         sb.append('\n');
     }

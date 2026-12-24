@@ -92,12 +92,16 @@ jobs:
 
       - name: Test & cross-compile static ARM64 radxa-bt-hud-arm64
         working-directory: tools/radxa-bt-hud
+        env:
+          RADXA_GIT_SHA: ${{ steps.meta.outputs.short_sha }}
         run: |
           set -euo pipefail
           cargo test -- --nocapture
           cargo build --release --target aarch64-unknown-linux-musl
           cp target/aarch64-unknown-linux-musl/release/radxa-bt-hud ../../radxa-bt-hud-arm64
           chmod +x ../../radxa-bt-hud-arm64
+          (cd ../.. && sha256sum radxa-bt-hud-arm64 > radxa-bt-hud-arm64.sha256)
+          cat ../../radxa-bt-hud-arm64.sha256
           file ../../radxa-bt-hud-arm64
           ls -lh ../../radxa-bt-hud-arm64
 
@@ -111,6 +115,7 @@ jobs:
           files: |
             ZeekrShortcut-dev.apk
             radxa-bt-hud-arm64
+            radxa-bt-hud-arm64.sha256
           prerelease: true
           make_latest: false
           draft: false

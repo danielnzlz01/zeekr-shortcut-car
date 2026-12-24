@@ -1,8 +1,8 @@
 [package]
 name = "radxa-bt-hud"
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
-description = "Dual-mode JPEG/H.264 Bluetooth RFCOMM AR-HUD bridge for Radxa Zero 3W + aa-proxy-rs"
+description = "Dual-mode JPEG/H.264 Bluetooth RFCOMM AR-HUD bridge + Wi-Fi management/OTA for Radxa Zero 3W"
 
 [dependencies]
 # Disable default features to exclude rusty_alloc (global-alloc reserves a 1 GiB arena,
