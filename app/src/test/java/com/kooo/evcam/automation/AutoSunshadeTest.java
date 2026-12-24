@@ -344,4 +344,44 @@ public class AutoSunshadeTest {
         assertEquals("2026-12-14", AutoSunshade.nightKeyAfterDaytimeClose("2026-12-14", "2026-12-15"));
         assertEquals("", AutoSunshade.nightKeyAfterDaytimeClose("", "2026-12-15"));
     }
+
+    @Test
+    public void sustainedDriveDepartureAndRainProvenanceBehaveCleanly() {
+        long t0 = 500_000L;
+        // Parked / crawling inside covered garage (< 15 km/h or gear != D) -> never fires drive_departed
+        assertFalse(AutoSunshade.isSustainedDriveDeparture("P", 0f, t0, t0 + 20_000L, 10_000L, false));
+        assertFalse(AutoSunshade.isSustainedDriveDeparture("R", 18f, t0, t0 + 20_000L, 10_000L, false));
+        assertFalse(AutoSunshade.isSustainedDriveDeparture("D", 10f, t0, t0 + 20_000L, 10_000L, false));
+        assertFalse(AutoSunshade.isSustainedDriveDeparture("D", 20f, t0, t0 + 9_000L, 10_000L, false));
+        // Sustained >= 15 km/h in D for >= 10 s -> fires once!
+        assertTrue(AutoSunshade.isSustainedDriveDeparture("D", 15f, t0, t0 + 10_000L, 10_000L, false));
+        assertTrue(AutoSunshade.isSustainedDriveDeparture("D", 32f, t0, t0 + 12_000L, 10_000L, false));
+        // Already notified this drive session -> does not spam
+        assertFalse(AutoSunshade.isSustainedDriveDeparture("D", 32f, t0, t0 + 20_000L, 10_000L, true));
+
+        // Rain-opened provenance matches only daytime of the same dayKey
+        SolarTimes.Evaluation day = SolarTimes.evaluateByElevation(
+                at(2026, 12, 23, 11, 20), LAT, LON, CDMX, 12, 22);
+        SolarTimes.Evaluation night = SolarTimes.evaluateByElevation(
+                at(2026, 12, 23, 21, 0), LAT, LON, CDMX, 12, 22);
+        assertTrue(AutoSunshade.isRainOpenedForDay(day, "2026-12-23"));
+        assertFalse(AutoSunshade.isRainOpenedForDay(day, "2026-12-22"));
+        assertFalse(AutoSunshade.isRainOpenedForDay(day, ""));
+        assertFalse(AutoSunshade.isRainOpenedForDay(night, "2026-12-23"));
+
+        // Live status JSON includes rainOpenedToday only when true
+        com.kooo.evcam.alarm.SnapshotCommands.ExtraTelemetry extraTrue =
+                new com.kooo.evcam.alarm.SnapshotCommands.ExtraTelemetry();
+        extraTrue.rainOpenedToday = true;
+        String jsonTrue = com.kooo.evcam.alarm.SnapshotCommands.buildLiveStatusJson(
+                null, null, 26, null, false, 1L, 1_796_150_000L, extraTrue);
+        assertTrue(jsonTrue.contains("\"rainOpenedToday\":true"));
+
+        com.kooo.evcam.alarm.SnapshotCommands.ExtraTelemetry extraFalse =
+                new com.kooo.evcam.alarm.SnapshotCommands.ExtraTelemetry();
+        extraFalse.rainOpenedToday = false;
+        String jsonFalse = com.kooo.evcam.alarm.SnapshotCommands.buildLiveStatusJson(
+                null, null, 26, null, false, 1L, 1_796_150_000L, extraFalse);
+        assertFalse(jsonFalse.contains("rainOpenedToday"));
+    }
 }

@@ -1003,6 +1003,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public Integer circ;
         /** Runtime status of the local Bluetooth RFCOMM bridge (`listening`, `stopped`, `unsupported:...`). */
         public String btBridge;
+        /** True when the car's ECARX rain/wiper watcher opened the sunshade offline today. */
+        public Boolean rainOpenedToday;
     }
 
     /**
@@ -1150,6 +1152,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             if (extra.btBridge != null && !extra.btBridge.trim().isEmpty()) {
                 o.addProperty("btBridge", extra.btBridge.trim());
+            }
+            if (Boolean.TRUE.equals(extra.rainOpenedToday)) {
+                o.addProperty("rainOpenedToday", true);
             }
         }
         return o.toString();
@@ -2576,6 +2581,19 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 com.kooo.evcam.automation.AutoSunshade.clearManualOverride();
             }
             boolean open = "open".equals(spec.sunshadeAction);
+            if (spec.sunshadeAuto) {
+                Integer curStep = com.kooo.evcam.automation.AutoSunshade.readLiveSunshadeStepNow();
+                com.kooo.evcam.automation.AutoSunshade.Action act = open
+                        ? com.kooo.evcam.automation.AutoSunshade.Action.OPEN
+                        : com.kooo.evcam.automation.AutoSunshade.Action.CLOSE;
+                if (com.kooo.evcam.automation.AutoSunshade.isShadeAlreadyInTargetState(act, curStep)) {
+                    com.kooo.evcam.automation.AutoSunshade.recordRemoteResult(app, open);
+                    BlackBox.note("Auto-Sunshade: remote auto " + spec.sunshadeAction
+                            + " already at target (step=" + curStep + "), synced state with 0 motor cycles");
+                    sendSunshadeAck(spec, CarMoves.Result.DONE, "already at target", sink);
+                    return;
+                }
+            }
             CarMoves.runRemote(app, "sunshade_" + spec.sunshadeAction, CarMoves.sunshade(open),
                     (res, detail) -> {
                         if (res == CarMoves.Result.DONE) {
@@ -3273,6 +3291,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             // ignore
         }
         extra.btBridge = CarBtBridgeServer.status();
+        extra.rainOpenedToday = com.kooo.evcam.automation.AutoSunshade.isRainOpenedToday(app);
         return extra;
     }
 

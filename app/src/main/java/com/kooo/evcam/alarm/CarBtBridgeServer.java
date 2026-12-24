@@ -356,9 +356,15 @@ public final class CarBtBridgeServer {
         return o.toString() + "\n";
     }
 
+    /** True when an authenticated OpenZeekr BT event-stream client is currently connected. */
+    public static boolean hasEventClient() {
+        return activeEventClientSocket != null;
+    }
+
     /**
-     * Pushes a lightweight event (e.g. {@code "park_photo_ready"}) over the dedicated Classic BT
-     * event channel to OpenZeekr. Safe no-op when no phone event listener is connected.
+     * Pushes a lightweight event (e.g. {@code "park_photo_ready"}, {@code "drive_departed"}) over
+     * the dedicated Classic BT event channel to OpenZeekr. Safe no-op when no phone event listener
+     * is connected.
      */
     public static boolean broadcastEvent(String eventName, long tsSec) {
         BluetoothSocket sock = activeEventClientSocket;
