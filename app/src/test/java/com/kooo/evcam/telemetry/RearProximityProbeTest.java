@@ -37,4 +37,11 @@ public class RearProximityProbeTest {
         assertTrue(out.contains("ECARX classes available: 0/"));
         assertTrue(out.contains("setting_zeekr: skipped"));
     }
+
+    @Test
+    public void formatValueHandlesPrimitiveArrays() {
+        assertTrue(RearProximityProbe.formatValue(new int[]{1, 2, 3}).equals("[1, 2, 3]"));
+        assertTrue(RearProximityProbe.formatValue(new float[]{0.4f, 0.8f}).contains("0.4"));
+        assertTrue(RearProximityProbe.formatValue(null).equals("null"));
+    }
 }

@@ -1412,7 +1412,7 @@ public final class DiagnosticsCollector {
 
     private static void appendRearProximityProbe(StringBuilder sb, Context context) {
         sb.append("## Rear Proximity / PDC Probe (Read-Only)").append('\n');
-        sb.append(com.kooo.evcam.telemetry.RearProximityProbe.collect(
+        sb.append(com.kooo.evcam.telemetry.RearProximityProbe.collectWithReverseHistory(
                 context,
                 com.kooo.evcam.telemetry.Telemetry.get().carAccess()));
         sb.append('\n');
