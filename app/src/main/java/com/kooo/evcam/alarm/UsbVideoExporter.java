@@ -816,14 +816,12 @@ public final class UsbVideoExporter {
 
             if (winner != null) {
                 int durSec = durationResolver != null ? Math.max(0, durationResolver.resolveDurationSec(winner.file)) : 0;
-                long clipStartSec = parseTimestampSecFromFileName(winner.file.getName());
-                if (clipStartSec <= 0L) {
-                    clipStartSec = durSec > 0 ? Math.max(0L, winner.tsSec - durSec) : winner.tsSec;
-                }
-                long offsetSec = Math.max(0L, (eventTimeSec - clipStartSec) - 15L);
-                if (durSec > 15 && offsetSec > (durSec - 15L)) {
-                    offsetSec = Math.max(0L, durSec - 15L);
-                }
+                long clipStartSec = resolveClipStartSec(
+                        winner.file.getName(),
+                        winner.file.lastModified(),
+                        winner.source,
+                        durSec);
+                long eventOffsetSec = computeEventOffsetSec(eventTimeSec, clipStartSec, durSec);
                 root.addProperty("found", true);
                 root.addProperty("source", winner.source);
                 root.addProperty("name", winner.wireRef);
@@ -832,7 +830,8 @@ public final class UsbVideoExporter {
                 root.addProperty("bytes", winner.file.length());
                 root.addProperty("durationSec", durSec);
                 root.addProperty("locked", winner.locked);
-                root.addProperty("suggestedPosMs", offsetSec * 1000L);
+                root.addProperty("eventPosMs", eventOffsetSec * 1000L);
+                root.addProperty("suggestedPosMs", eventOffsetSec * 1000L);
 
                 // Include up to 4 sibling camera files recorded for the same event (e.g. front/rear/left/right).
                 JsonArray siblings = new JsonArray();
@@ -859,6 +858,50 @@ public final class UsbVideoExporter {
             root.add("scan", scanUsbTreeSummary(usbRoot));
         }
         return root.toString();
+    }
+
+    /**
+     * Pure helper resolving a video clip's actual recording start timestamp (epoch seconds):
+     * <ul>
+     *   <li><b>Factory Zeekr Sentry</b> ({@code source == "factory_sentry"}): Zeekr OS names
+     *       {@code DVR/APARK/.../*_alert_360.mp4} after the <i>event trigger time</i> (~60 s pre-roll
+     *       + ~60 s post-roll). When {@code lastModifiedMs} looks like the live recording end time
+     *       ({@code [nameTs + 15s, nameTs + dur + 30s]}), uses {@code lastModSec - durationSec};
+     *       otherwise falls back to {@code nameTs - min(60, durationSec / 2)}.</li>
+     *   <li><b>EVCam continuous recording</b> ({@code source == "evcam"}): filename timestamp is
+     *       anchored at clip start.</li>
+     * </ul>
+     */
+    static long resolveClipStartSec(String fileName, long lastModifiedMs, String source, int durationSec) {
+        long nameTs = parseTimestampSecFromFileName(fileName);
+        long lastModSec = lastModifiedMs > 0L ? (lastModifiedMs / 1000L) : 0L;
+        if ("factory_sentry".equals(source)) {
+            if (nameTs > 0L && durationSec > 0) {
+                if (lastModSec >= nameTs + 15L && lastModSec <= nameTs + durationSec + 30L) {
+                    long fromMtime = Math.max(0L, lastModSec - durationSec);
+                    return Math.min(fromMtime, nameTs);
+                }
+                long preRollSec = Math.min(60L, Math.max(1L, durationSec / 2L));
+                return Math.max(0L, nameTs - preRollSec);
+            }
+            if (nameTs > 0L) {
+                return Math.max(0L, nameTs - 60L);
+            }
+            return durationSec > 0 ? Math.max(0L, lastModSec - durationSec) : lastModSec;
+        }
+        if (nameTs > 0L) {
+            return nameTs;
+        }
+        return durationSec > 0 ? Math.max(0L, lastModSec - durationSec) : lastModSec;
+    }
+
+    /** Pure helper clamping the event offset within {@code [0, durationSec]}. */
+    static long computeEventOffsetSec(long eventTimeSec, long clipStartSec, int durationSec) {
+        long offset = Math.max(0L, eventTimeSec - clipStartSec);
+        if (durationSec > 0 && offset > durationSec) {
+            return durationSec;
+        }
+        return offset;
     }
 
     private static void collectFactoryCandidates(File usbRoot, File dir, String relPrefix, int depth,
@@ -899,14 +942,8 @@ public final class UsbVideoExporter {
         long bestScore = Long.MAX_VALUE;
         for (VideoCandidate c : candidates) {
             int durSec = durationResolver != null ? Math.max(0, durationResolver.resolveDurationSec(c.file)) : 0;
-            long startSec = parseTimestampSecFromFileName(c.file.getName());
-            long endSec;
-            if (startSec > 0L) {
-                endSec = startSec + (durSec > 0 ? durSec : 60L);
-            } else {
-                endSec = c.tsSec;
-                startSec = Math.max(0L, endSec - (durSec > 0 ? durSec : 60L));
-            }
+            long startSec = resolveClipStartSec(c.file.getName(), c.file.lastModified(), c.source, durSec);
+            long endSec = startSec + (durSec > 0 ? durSec : 120L);
             long distSec;
             if (eventTimeSec >= startSec - 10L && eventTimeSec <= endSec + 10L) {
                 distSec = 0L;
@@ -915,10 +952,11 @@ public final class UsbVideoExporter {
             }
             if (distSec > windowSec) continue;
             // Lower score wins: prioritize covering clips, factory Sentry paths, and locked clips.
+            long anchorSec = "factory_sentry".equals(c.source) ? c.tsSec : startSec;
             long score = distSec * 10L
                     + (c.sentryHint ? 0L : 25L)
                     + (c.locked ? 0L : 15L)
-                    + Math.min(9L, Math.abs(eventTimeSec - startSec) / 10L);
+                    + Math.min(9L, Math.abs(eventTimeSec - anchorSec) / 10L);
             if (score < bestScore) {
                 bestScore = score;
                 best = c;
