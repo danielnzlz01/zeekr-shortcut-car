@@ -13,6 +13,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import static org.junit.Assert.assertNull;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
@@ -387,55 +388,14 @@ public class HudNavTest {
     }
 
     @Test
-    public void telemetryParserAndDistanceFormatterWork() {
-        String json = "{\"navActive\":true,\"arrSoc\":44,\"lowArr\":false,\"eta\":\"18:42\","
-                + "\"remM\":12400,\"nextRoad\":\"Av. Reforma\",\"nextTurnM\":350,\"speedKmh\":86,"
-                + "\"alertKind\":\"CAMERA\",\"alertSpeed\":80,\"alertDistM\":320,\"overspeed\":true,\"src\":\"main\"}";
-        HudNavTelemetry t = HudNavTelemetry.fromJson(json);
-        assertTrue(t.navActive);
-        assertTrue(t.hasArrivalSoc());
-        assertEquals(44, t.arrSoc);
-        assertEquals("18:42", t.eta);
-        assertEquals(12400, t.remM);
-        assertTrue(t.hasAlert());
-        assertEquals(HudNavTelemetry.ALERT_CAMERA, t.alertKind);
-        assertEquals(80, t.alertSpeed);
-        assertTrue(t.overspeed);
-        assertFalse(t.isFromCluster());
-        assertEquals("12.4 km", HudNavTelemetry.formatDist(12400));
-        assertEquals("350 m", HudNavTelemetry.formatDist(340));
-    }
+    public void radxaCodecAndBitrateExtractCleanlyFromHudCfgJson() {
+        String btCfg = "{\"profile\":\"bt_hud\",\"posXPct\":50,\"radxaCodec\":\"h264\",\"radxaBitrateKbps\":450}";
+        assertEquals("h264", HudNavServer.extractRadxaCodec(btCfg));
+        assertEquals(Integer.valueOf(450), HudNavServer.extractRadxaBitrateKbps(btCfg));
 
-    @Test
-    public void protocolPreambleAndPacketsRoundTripIncludingTypeStopAndRejectBadMagic() throws Exception {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        DataOutputStream dos = new DataOutputStream(baos);
-        HudNavProtocol.writePreamble(dos);
-        byte[] auth = "{\"token\":\"0123456789abcdef0123456789abcdef\"}".getBytes(StandardCharsets.UTF_8);
-        HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_AUTH, auth);
-        byte[] frame = new byte[]{0, 0, 0, 1, 0x65, 0x42};
-        HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_VIDEO_FRAME, frame);
-        HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_STOP, new byte[0]);
-
-        DataInputStream dis = new DataInputStream(new ByteArrayInputStream(baos.toByteArray()));
-        HudNavProtocol.readAndVerifyPreamble(dis);
-        HudNavProtocol.Packet p1 = HudNavProtocol.readPacket(dis);
-        assertEquals(HudNavProtocol.TYPE_AUTH, p1.type);
-        assertEquals("0123456789abcdef0123456789abcdef", HudNavServer.extractAuthToken(p1.payloadUtf8()));
-        HudNavProtocol.Packet p2 = HudNavProtocol.readPacket(dis);
-        assertEquals(HudNavProtocol.TYPE_VIDEO_FRAME, p2.type);
-        assertArrayEquals(frame, p2.payload);
-        HudNavProtocol.Packet p3 = HudNavProtocol.readPacket(dis);
-        assertEquals(HudNavProtocol.TYPE_STOP, p3.type);
-        assertEquals(0, p3.payload.length);
-
-        try {
-            HudNavProtocol.readAndVerifyPreamble(
-                    new DataInputStream(new ByteArrayInputStream(new byte[]{'B', 'A', 'D', '!', 1})));
-            fail("Expected IOException for invalid magic");
-        } catch (IOException expected) {
-            // ok
-        }
+        String mirrorCfg = "{\"profile\":\"mirror_hud\",\"posXPct\":50}";
+        assertNull(HudNavServer.extractRadxaCodec(mirrorCfg));
+        assertNull(HudNavServer.extractRadxaBitrateKbps(mirrorCfg));
     }
 
     @Test
@@ -448,19 +408,6 @@ public class HudNavTest {
         assertEquals(0, HudNavWindow.findAnnexBStartOffset(new byte[]{0, 0, 1, 0x65}));
         assertEquals(2, HudNavWindow.findAnnexBStartOffset(new byte[]{0x11, 0x22, 0, 0, 0, 1, 0x65}));
         assertEquals(-1, HudNavWindow.findAnnexBStartOffset(new byte[]{0x01, 0x02, 0x03, 0x04}));
-    }
-
-    @Test
-    public void statusPacketRoundTripsUtf8Diagnostics() throws Exception {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        DataOutputStream dos = new DataOutputStream(baos);
-        byte[] msg = "attached Display 3 (default)".getBytes(StandardCharsets.UTF_8);
-        HudNavProtocol.writePacket(dos, HudNavProtocol.TYPE_STATUS, msg);
-
-        DataInputStream dis = new DataInputStream(new ByteArrayInputStream(baos.toByteArray()));
-        HudNavProtocol.Packet p = HudNavProtocol.readPacket(dis);
-        assertEquals(HudNavProtocol.TYPE_STATUS, p.type);
-        assertEquals("attached Display 3 (default)", p.payloadUtf8());
     }
 
     @Test

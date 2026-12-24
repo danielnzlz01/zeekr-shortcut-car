@@ -5,7 +5,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.kooo.evcam.alarm.SnapshotCommands;
 import com.kooo.evcam.alarm.UsbVideoExporter;
-import com.kooo.evcam.hudnav.HudNavProtocol;
 import com.kooo.evcam.telemetry.Signal;
 
 import org.junit.Rule;
@@ -162,6 +161,5 @@ public final class FactorySentryAndGuestDriveTest {
         SnapshotCommands.CommandSpec spec = SnapshotCommands.CommandSpec.parseDirectJson(json, now, false);
         assertNotNull(spec);
         assertEquals(SnapshotCommands.CommandKind.USB_VIDEO_FIND, spec.kind);
-        assertEquals(8, HudNavProtocol.TYPE_PING);
     }
 }

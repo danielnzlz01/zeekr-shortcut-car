@@ -4278,16 +4278,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     lastParkPhoto = new ParkPhotoSnapshot(jpeg, nowElapsed, nowEpochSec, lat, lon);
                     scheduleParkPhotoCacheEviction();
                     if (autoSilent) {
-                        boolean hudSent = false;
-                        try {
-                            com.kooo.evcam.hudnav.HudNavServer.pushStatus("park_photo_ready=" + nowEpochSec);
-                            hudSent = true;
-                        } catch (Throwable ignored) {
-                        }
                         boolean btEventSent = CarBtBridgeServer.broadcastEvent("park_photo_ready", nowEpochSec);
                         BlackBox.note("Park spot photo: auto-captured HIGH 4-cam surround ("
                                 + PictureBudget.size(jpeg.length)
-                                + ", hudPush=" + hudSent + ", btEvent=" + btEventSent + ")");
+                                + ", btEvent=" + btEventSent + ")");
                     } else if (spec != null) {
                         if (sink != null) {
                             deliverParkPhotoReplySync(spec, jpeg, nowElapsed, nowEpochSec, lat, lon, false, sink);

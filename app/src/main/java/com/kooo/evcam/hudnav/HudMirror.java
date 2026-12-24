@@ -131,7 +131,7 @@ public final class HudMirror {
                     exited,
                     isActive(),
                     HudMirrorConsentActivity.isLaunching(),
-                    HudNavServer.hasActiveTcpClient(),
+                    false,
                     now,
                     lastBtAutoAttemptMs,
                     BT_AUTO_COOLDOWN_MS
@@ -192,8 +192,7 @@ public final class HudMirror {
                 || UserExit.isExited(app)
                 || ScreenState.dark()
                 || isActive()
-                || HudMirrorConsentActivity.isLaunching()
-                || HudNavServer.hasActiveTcpClient()) {
+                || HudMirrorConsentActivity.isLaunching()) {
             return;
         }
         if (HudScreen.find(app) == null) {

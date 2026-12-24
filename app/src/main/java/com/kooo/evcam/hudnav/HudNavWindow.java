@@ -118,7 +118,6 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private volatile boolean released;
 
     private HudNavConfig config = HudNavConfig.defaults();
-    private HudNavTelemetry telemetry = HudNavTelemetry.empty();
 
     private Paint crushPaint;
     private int lastCrushStrength = -1;
@@ -282,32 +281,6 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             requestLayout();
             applyCropTransform();
             applyVisibilityAndAlpha();
-            invalidate();
-        });
-    }
-
-    public void updateTelemetry(HudNavTelemetry tel) {
-        if (tel == null) return;
-        mainHandler.post(() -> {
-            if (released) return;
-            boolean prevCluster = isClusterVideoSource();
-            boolean navChanged = this.telemetry.navActive != tel.navActive;
-            this.telemetry = tel;
-            this.hasTelemetry = true;
-            // Live telemetry heartbeats confirm AA projection is still alive even when Waze's
-            // VFR encoder sends zero delta frames while parked or stopped at a red light.
-            if (hasVideoFrames) {
-                armVideoSilenceWatchdogOnMain();
-            }
-            if (prevCluster != isClusterVideoSource()) {
-                frameBoundsSampledForSource = false;
-                requestLayout();
-                applyCropTransform();
-                scheduleFrameBoundsSampleOnMain();
-            }
-            if (navChanged || !hasVideoFrames) {
-                applyVisibilityAndAlpha();
-            }
             invalidate();
         });
     }
@@ -1097,9 +1070,6 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         }
         if (radxaClusterMode) {
             return true;
-        }
-        if (hasTelemetry) {
-            return telemetry.isFromCluster();
         }
         return (cachedWidth <= 960 && cachedHeight <= 600)
                 || (cachedWidth >= 1200 && cachedHeight >= 700 && cachedHeight <= 768);

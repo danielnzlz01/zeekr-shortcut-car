@@ -83,13 +83,15 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
     /** 同一页上的「地点」那一组；别的页是 null。 */
     private PlaceRows placeRows;
     private AutoSunshadeRows autoSunshadeRows;
-    /** Fork: keeps Experimental HUD Screen Mirror switch synced with live MediaProjection service state. */
-    private final com.kooo.evcam.hudnav.HudMirror.StateListener hudMirrorListener = active -> {
+    private HudMirrorRows hudMirrorRows;
+    /** Fork: keeps AR-HUD & Mirror switches/summaries synced with live MediaProjection & OpenZeekr hud_cfg state. */
+    private final Runnable hudMirrorRefresh = () -> {
         android.view.View v = getView();
         if (v != null) {
             v.post(this::syncHudMirrorSwitch);
         }
     };
+    private final com.kooo.evcam.hudnav.HudMirror.StateListener hudMirrorListener = active -> hudMirrorRefresh.run();
     /** 绑定前要「附近的设备」权限（扫描、连接），结果交给那几组。登记规矩同上。 */
     private final androidx.activity.result.ActivityResultLauncher<String[]> bluetoothPermissions =
             registerForActivityResult(
@@ -283,12 +285,14 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
         }
         syncHudMirrorSwitch();
         com.kooo.evcam.hudnav.HudMirror.addListener(hudMirrorListener);
+        com.kooo.evcam.hudnav.HudNavServer.setConfigAppliedListener(hudMirrorRefresh);
     }
 
     @Override
     public void onPause() {
         super.onPause();
         com.kooo.evcam.hudnav.HudMirror.removeListener(hudMirrorListener);
+        com.kooo.evcam.hudnav.HudNavServer.setConfigAppliedListener(null);
         // 「所在地点」只在这一页看得见时读定位
         if (placeRows != null) {
             placeRows.pause();
@@ -1298,180 +1302,14 @@ public class SettingsPreferenceFragment extends PreferenceFragmentCompat {
         bindHudScreenMirror();
     }
 
-    private String formatRadxaBitrateSummary(int kbps) {
-        int pctOfLink = Math.max(1, Math.min(100, Math.round((kbps * 100f) / 950f)));
-        return getString(R.string.set_radxa_hud_bitrate_summary, kbps, pctOfLink);
-    }
-
     private void bindHudScreenMirror() {
-        SwitchPreferenceCompat radxaPref = findPreference("pref_radxa_hud_enabled");
-        ListPreference radxaCodecPref = findPreference("pref_radxa_hud_codec");
-        SeekBarPreference radxaBitratePref = findPreference("pref_radxa_hud_bitrate_kbps");
-        final boolean radxaEnabled = appConfig.isRadxaHudEnabled();
-
-        if (radxaCodecPref != null) {
-            String[] entries = new String[]{
-                    getString(R.string.set_radxa_hud_codec_jpeg),
-                    getString(R.string.set_radxa_hud_codec_h264)
-            };
-            String[] values = new String[]{
-                    AppConfig.RADXA_HUD_CODEC_JPEG,
-                    AppConfig.RADXA_HUD_CODEC_H264
-            };
-            radxaCodecPref.setEntries(entries);
-            radxaCodecPref.setEntryValues(values);
-            String curCodec = appConfig.getRadxaHudCodec();
-            radxaCodecPref.setValue(curCodec);
-            radxaCodecPref.setSummary(AppConfig.RADXA_HUD_CODEC_H264.equals(curCodec) ? entries[1] : entries[0]);
-            radxaCodecPref.setEnabled(radxaEnabled);
-            radxaCodecPref.setOnPreferenceChangeListener((p, newValue) -> {
-                android.content.Context ctx = getContext();
-                if (ctx == null) return false;
-                String chosen = String.valueOf(newValue);
-                com.kooo.evcam.hudnav.RadxaHudClient.setCodec(ctx, chosen);
-                radxaCodecPref.setValue(appConfig.getRadxaHudCodec());
-                radxaCodecPref.setSummary(AppConfig.RADXA_HUD_CODEC_H264.equals(appConfig.getRadxaHudCodec())
-                        ? entries[1] : entries[0]);
-                if (radxaPref != null) {
-                    radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
-                }
-                return false;
-            });
-        }
-
-        if (radxaBitratePref != null) {
-            radxaBitratePref.setMin(AppConfig.RADXA_HUD_BITRATE_MIN_KBPS);
-            radxaBitratePref.setMax(AppConfig.RADXA_HUD_BITRATE_MAX_KBPS);
-            radxaBitratePref.setSeekBarIncrement(AppConfig.RADXA_HUD_BITRATE_STEP_KBPS);
-            radxaBitratePref.setUpdatesContinuously(false);
-            int curKbps = appConfig.getRadxaHudBitrateKbps();
-            radxaBitratePref.setValue(curKbps);
-            radxaBitratePref.setSummary(formatRadxaBitrateSummary(curKbps));
-            radxaBitratePref.setEnabled(radxaEnabled);
-            radxaBitratePref.setOnPreferenceChangeListener((p, newValue) -> {
-                android.content.Context ctx = getContext();
-                if (ctx == null || !(newValue instanceof Integer)) return false;
-                int snapped = AppConfig.snapRadxaHudBitrateKbps((Integer) newValue);
-                com.kooo.evcam.hudnav.RadxaHudClient.setBitrateKbps(ctx, snapped);
-                radxaBitratePref.setValue(snapped);
-                radxaBitratePref.setSummary(formatRadxaBitrateSummary(snapped));
-                if (radxaPref != null) {
-                    radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
-                }
-                return false;
-            });
-        }
-
-        if (radxaPref != null) {
-            radxaPref.setChecked(radxaEnabled);
-            radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
-            radxaPref.setOnPreferenceChangeListener((p, newValue) -> {
-                android.content.Context ctx = getContext();
-                if (ctx == null) return false;
-                boolean want = Boolean.TRUE.equals(newValue);
-                com.kooo.evcam.hudnav.RadxaHudClient.setEnabled(ctx, want);
-                radxaPref.setSummary(com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
-                if (radxaCodecPref != null) radxaCodecPref.setEnabled(want);
-                if (radxaBitratePref != null) radxaBitratePref.setEnabled(want);
-                return true;
-            });
-        }
-        SwitchPreferenceCompat pref = findPreference("pref_hud_screen_mirror");
-        if (pref != null) {
-            pref.setChecked(com.kooo.evcam.hudnav.HudMirror.isActive());
-            pref.setOnPreferenceChangeListener((p, newValue) -> {
-                android.content.Context ctx = getContext();
-                if (ctx == null) {
-                    return false;
-                }
-                boolean want = Boolean.TRUE.equals(newValue);
-                if (want) {
-                    com.kooo.evcam.hudnav.HudMirror.start(ctx);
-                    // Keep unchecked until MediaProjection consent succeeds and HudMirror notifies state=true.
-                    return false;
-                } else {
-                    com.kooo.evcam.hudnav.HudMirror.stop(ctx);
-                    return true;
-                }
-            });
-        }
-        bindSwitch("pref_hud_mirror_auto_bt", appConfig.isHudMirrorAutoBt(), value -> {
-            appConfig.setHudMirrorAutoBt(value);
-        });
-        bindSwitch("pref_hud_reverse_cam", appConfig.isHudReverseCamEnabled(), value -> {
-            android.content.Context ctx = getContext();
-            if (ctx != null) {
-                com.kooo.evcam.overlay.OverlayCoordinator.setHudReverseCamEnabled(ctx, value);
-            } else {
-                appConfig.setHudReverseCamEnabled(value);
-            }
-        });
-        ValueActionPreference canvasPref = findPreference("pref_hud_mirror_canvas");
-        if (canvasPref != null) {
-            showHudMirrorCanvas(canvasPref);
-            canvasPref.setOnPreferenceClickListener(p -> {
-                android.content.Context ctx = getContext();
-                if (ctx != null) {
-                    boolean opened = com.kooo.evcam.hudnav.HudMirrorCanvasEditor.show(ctx, () -> {
-                        if (isAdded()) {
-                            showHudMirrorCanvas(canvasPref);
-                        }
-                    });
-                    if (opened) {
-                        androidx.fragment.app.FragmentActivity act = getActivity();
-                        if (act != null) {
-                            // Move settings behind so Waze / native Android Auto is visible live under the drag box.
-                            act.moveTaskToBack(true);
-                        }
-                    } else {
-                        android.widget.Toast.makeText(ctx, R.string.msg_need_overlay, android.widget.Toast.LENGTH_SHORT).show();
-                    }
-                }
-                return true;
-            });
-            canvasPref.setAction(getString(R.string.action_reset), () -> {
-                android.content.Context ctx = getContext();
-                if (ctx == null) {
-                    return;
-                }
-                com.kooo.evcam.hudnav.HudNavConfig reset = com.kooo.evcam.hudnav.HudNavConfig.loadForMirrorHud(ctx)
-                        .withMirrorCanvas(
-                                com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_X_PCT,
-                                com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_Y_PCT,
-                                com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
-                                com.kooo.evcam.hudnav.HudNavConfig.DEFAULT_MIRROR_CANVAS_HEIGHT_PCT);
-                com.kooo.evcam.hudnav.HudNavServer.applyExternalConfig(
-                        ctx, reset, com.kooo.evcam.hudnav.HudNavConfig.PROFILE_MIRROR_HUD);
-                showHudMirrorCanvas(canvasPref);
-            });
-        }
-    }
-
-    private void showHudMirrorCanvas(ValueActionPreference pref) {
-        android.content.Context ctx = getContext();
-        if (ctx == null || pref == null) {
-            return;
-        }
-        com.kooo.evcam.hudnav.HudNavConfig cfg = com.kooo.evcam.hudnav.HudNavConfig.loadForMirrorHud(ctx);
-        if (cfg.mirrorCanvasWidthPct >= 100 && cfg.mirrorCanvasHeightPct >= 100) {
-            pref.setValue(getString(R.string.set_hud_mirror_canvas_full_value));
-        } else {
-            pref.setValue(getString(R.string.set_hud_mirror_canvas_value,
-                    cfg.mirrorCanvasWidthPct, cfg.mirrorCanvasHeightPct));
-        }
+        hudMirrorRows = new HudMirrorRows(this, appConfig);
+        hudMirrorRows.bind();
     }
 
     private void syncHudMirrorSwitch() {
-        SwitchPreferenceCompat pref = findPreference("pref_hud_screen_mirror");
-        if (pref != null) {
-            boolean active = com.kooo.evcam.hudnav.HudMirror.isActive();
-            if (pref.isChecked() != active) {
-                pref.setChecked(active);
-            }
-        }
-        ValueActionPreference canvasPref = findPreference("pref_hud_mirror_canvas");
-        if (canvasPref != null) {
-            showHudMirrorCanvas(canvasPref);
+        if (hudMirrorRows != null) {
+            hudMirrorRows.refresh();
         }
     }
 

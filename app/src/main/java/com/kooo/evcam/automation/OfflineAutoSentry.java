@@ -15,7 +15,6 @@ import android.os.SystemClock;
 import com.kooo.evcam.UserExit;
 import com.kooo.evcam.blackbox.BlackBox;
 import com.kooo.evcam.button.CarMoves;
-import com.kooo.evcam.hudnav.HudNavServer;
 import com.kooo.evcam.screen.ScreenState;
 import com.kooo.evcam.telemetry.Readings;
 import com.kooo.evcam.telemetry.Sentry;
@@ -324,7 +323,6 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
                     manualOffThisPark = true;
                     armedThisPark = false;
                     BlackBox.noteImportant("OfflineAutoSentry: driver manually turned Sentry OFF in P -> respecting override");
-                    HudNavServer.pushStatus("auto_sentry=manual_off");
                 }
             }
         });
@@ -374,11 +372,9 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
                 armedThisPark = true;
                 armedAtElapsedMs = nowElapsed;
                 BlackBox.note("OfflineAutoSentry: already armed on P (" + d.detail + ")");
-                HudNavServer.pushStatus("auto_sentry=standby");
                 return;
             case SKIP_TRUSTED_ZONE:
                 BlackBox.noteImportant("OfflineAutoSentry: skipped on P — " + d.detail);
-                HudNavServer.pushStatus("auto_sentry=trusted_skip");
                 return;
             case SKIP_NO_GPS:
                 if (!isGpsRetry) {
@@ -396,7 +392,6 @@ public final class OfflineAutoSentry implements ScreenState.Listener, Telemetry.
                         armedThisPark = true;
                         armedAtElapsedMs = SystemClock.elapsedRealtime();
                         BlackBox.noteImportant("OfflineAutoSentry: Sentry Standby (1) armed instantly on P (" + detail + ")");
-                        HudNavServer.pushStatus("auto_sentry=standby");
                     } else {
                         BlackBox.noteImportant("OfflineAutoSentry: arm on P returned " + res + " (" + detail + ")");
                     }

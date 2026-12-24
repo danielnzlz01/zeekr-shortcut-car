@@ -256,15 +256,14 @@
                 android:summary="@string/set_radxa_hud_summary"
                 app:persistent="false" />
 
-            <ListPreference
+            <Preference
                 android:key="pref_radxa_hud_codec"
                 android:title="@string/set_radxa_hud_codec_title"
                 app:persistent="false" />
 
-            <SeekBarPreference
+            <Preference
                 android:key="pref_radxa_hud_bitrate_kbps"
                 android:title="@string/set_radxa_hud_bitrate_title"
-                app:showSeekBarValue="true"
                 app:persistent="false" />
 
             <SwitchPreferenceCompat

@@ -69,12 +69,8 @@ public final class RadxaHudClient implements ScreenState.Listener {
     /** 6-byte v2 full-duplex framed stream header sent by Rust {@code radxa-bt-hud}. */
     public static final byte[] STREAM_PREAMBLE_RXFD = new byte[]{'R', 'X', 'F', 'D', 0x02, 0x00};
 
-    /** Legacy 6-byte v1 raw MPEG-TS stream header kept for backwards compatibility. */
-    public static final byte[] STREAM_PREAMBLE = new byte[]{'R', 'X', 'T', 'S', 0x01, 0x00};
-
     /** Stream protocol discriminator returned by {@link #detectStreamProtocol(byte[])}. */
     public static final int PROTO_UNKNOWN = 0;
-    public static final int PROTO_LEGACY_RXTS = 1;
     public static final int PROTO_FRAMED_RXFD = 2;
 
     /** RXFD v2 Radxa -> Car frame types. */
@@ -92,14 +88,9 @@ public final class RadxaHudClient implements ScreenState.Listener {
     /** Max RXFD frame payload accepted (512 KB guards against corrupted headers). */
     static final int MAX_RXFD_FRAME_BYTES = 512 * 1024;
 
-    /** Zeekr 7X native cluster SDR right margin ({@code widthMargin=167} of {@code 800 px}). */
-    public static final float ZEEKR_CLUSTER_RIGHT_TRIM_FRAC = 167f / 800f;
-
     /** RXFD v2 streams are pre-cropped & downscaled on Radxa to 480x368. */
     static final int RXFD_DEFAULT_WIDTH = 480;
     static final int RXFD_DEFAULT_HEIGHT = 368;
-    private static final int LEGACY_DEFAULT_WIDTH = 800;
-    private static final int LEGACY_DEFAULT_HEIGHT = 480;
 
     private static final long PREAMBLE_TIMEOUT_MS = 5_000L;
     private static final long IDLE_WATCHDOG_MS = 10_000L;
@@ -262,18 +253,15 @@ public final class RadxaHudClient implements ScreenState.Listener {
 
     // ------------------------------------------------------------------ Pure Protocol & Yield Helpers
 
-    /** Detects whether a 6-byte stream header is RXFD v2, legacy RXTS v1, or unknown. */
+    /** Detects whether a 6-byte stream header is RXFD v2 or unknown. */
     static int detectStreamProtocol(byte[] hdr) {
         if (matchesPrefix(hdr, STREAM_PREAMBLE_RXFD)) {
             return PROTO_FRAMED_RXFD;
         }
-        if (matchesPrefix(hdr, STREAM_PREAMBLE)) {
-            return PROTO_LEGACY_RXTS;
-        }
         return PROTO_UNKNOWN;
     }
 
-    /** Verifies either legacy {@code "RXTS\x01\x00"} or v2 {@code "RXFD\x02\x00"} stream preamble. */
+    /** Verifies the {@code "RXFD\x02\x00"} v2 stream preamble. */
     static boolean verifyPreamble(byte[] hdr) {
         return detectStreamProtocol(hdr) != PROTO_UNKNOWN;
     }
@@ -650,12 +638,12 @@ public final class RadxaHudClient implements ScreenState.Listener {
         try {
             BufferedInputStream rawIn = new BufferedInputStream(socket.getInputStream(), 8192);
             DataInputStream dis = new DataInputStream(rawIn);
-            byte[] hdr = new byte[STREAM_PREAMBLE.length];
+            byte[] hdr = new byte[STREAM_PREAMBLE_RXFD.length];
             dis.readFully(hdr);
             preambleGuard.cancel(false);
 
             final int proto = detectStreamProtocol(hdr);
-            if (proto == PROTO_UNKNOWN) {
+            if (proto != PROTO_FRAMED_RXFD) {
                 AppLog.w(TAG, "Radxa BT HUD rejected bad preamble from " + peer);
                 diagDetail = "bt=bad_preamble peer=" + peer;
                 return;
@@ -663,15 +651,12 @@ public final class RadxaHudClient implements ScreenState.Listener {
             activeProto = proto;
             lastDataAtMs = SystemClock.elapsedRealtime();
 
-            final String protoName = (proto == PROTO_FRAMED_RXFD) ? "RXFD" : "RXTS";
             statusSummary = "Connected (" + peer + ") · waiting for Waze";
-            diagDetail = "bt=connected proto=" + protoName + " peer=" + peer;
-            BlackBox.note("Radxa BT HUD: connected peer=" + peer + " proto=" + protoName);
+            diagDetail = "bt=connected proto=RXFD peer=" + peer;
+            BlackBox.note("Radxa BT HUD: connected peer=" + peer + " proto=RXFD");
 
             // Immediately send initial 5-byte CMD so Radxa starts in the user's chosen codec & bitrate cap.
-            if (proto == PROTO_FRAMED_RXFD) {
-                sendCurrentControlAsync();
-            }
+            sendCurrentControlAsync();
 
             idleGuard = WATCHDOG.scheduleAtFixedRate(() -> {
                 if (BT_YIELD.isPaused()) {
@@ -684,11 +669,7 @@ public final class RadxaHudClient implements ScreenState.Listener {
                 }
             }, 2_000L, 2_000L, TimeUnit.MILLISECONDS);
 
-            if (proto == PROTO_FRAMED_RXFD) {
-                pumpRxfdStream(dis, gen, peer, framesRx, lastKbps, loggedActive);
-            } else {
-                pumpLegacyRxtsStream(rawIn, gen, peer, framesRx, lastKbps, loggedActive);
-            }
+            pumpRxfdStream(dis, gen, peer, framesRx, lastKbps, loggedActive);
         } catch (EOFException ignored) {
             AppLog.i(TAG, "Radxa BT HUD stream closed cleanly (" + peer + ")");
         } catch (IOException e) {
@@ -757,7 +738,7 @@ public final class RadxaHudClient implements ScreenState.Listener {
 
             if (ftype == FRAME_TYPE_JPEG) {
                 lastModeShown = CMD_MODE_JPEG;
-                if (!HudNavServer.hasActiveTcpClient() && len > 0) {
+                if (len > 0) {
                     framesRx[0]++;
                     framesWindow++;
                     HudNavWindow w = ensureWindowAttached(
@@ -784,7 +765,7 @@ public final class RadxaHudClient implements ScreenState.Listener {
                 }
             } else if (ftype == FRAME_TYPE_H264_AU) {
                 lastModeShown = CMD_MODE_H264;
-                if (!HudNavServer.hasActiveTcpClient() && len > 0) {
+                if (len > 0) {
                     framesRx[0]++;
                     framesWindow++;
                     ptsCounterUs += 66_667L; // ~15 fps monotonic PTS
@@ -838,79 +819,6 @@ public final class RadxaHudClient implements ScreenState.Listener {
         }
     }
 
-    private void pumpLegacyRxtsStream(
-            InputStream rawIn,
-            long gen,
-            String peer,
-            long[] framesRx,
-            int[] lastKbps,
-            boolean[] loggedActive) throws IOException {
-        final byte[][] latestCsd = new byte[1][];
-        final int[] latestDims = new int[]{LEGACY_DEFAULT_WIDTH, LEGACY_DEFAULT_HEIGHT};
-        long bytesWindow = 0L;
-        long windowStartMs = SystemClock.elapsedRealtime();
-
-        MpegTsH264Demuxer demuxer = new MpegTsH264Demuxer(new MpegTsH264Demuxer.Listener() {
-            @Override
-            public void onVideoConfig(int width, int height, byte[] spsPps) {
-                latestDims[0] = width;
-                latestDims[1] = height;
-                latestCsd[0] = spsPps;
-                HudNavWindow w = activeWindow;
-                if (w != null) {
-                    w.onVideoConfig(width, height, spsPps);
-                }
-            }
-
-            @Override
-            public void onVideoFrame(long ptsUs, byte[] accessUnit) {
-                if (!running || gen != generation || HudNavServer.hasActiveTcpClient()) {
-                    return;
-                }
-                framesRx[0]++;
-                HudNavWindow w = ensureWindowAttached(
-                        gen, latestDims[0], latestDims[1], latestCsd[0], ZEEKR_CLUSTER_RIGHT_TRIM_FRAC);
-                if (w != null) {
-                    if (!loggedActive[0]) {
-                        loggedActive[0] = true;
-                        statusSummary = "Streaming via BT (" + peer + ")";
-                        BlackBox.note("Radxa BT HUD: legacy RXTS cluster stream active ("
-                                + latestDims[0] + "x" + latestDims[1] + ")");
-                    }
-                    w.onVideoFrame(ptsUs, accessUnit);
-                }
-            }
-        }, LEGACY_DEFAULT_WIDTH, LEGACY_DEFAULT_HEIGHT);
-
-        byte[] buf = new byte[188 * 16];
-        while (running && gen == generation) {
-            int n = rawIn.read(buf);
-            if (n < 0) {
-                break;
-            }
-            if (n > 0) {
-                long now = SystemClock.elapsedRealtime();
-                lastDataAtMs = now;
-                bytesWindow += n;
-                demuxer.feed(buf, 0, n);
-                long elapsed = now - windowStartMs;
-                if (elapsed >= 2_000L) {
-                    lastKbps[0] = (int) Math.round((bytesWindow * 8.0) / elapsed);
-                    bytesWindow = 0L;
-                    windowStartMs = now;
-                    diagDetail = String.format(Locale.US,
-                            "bt=streaming proto=RXTS peer=%s frames=%d kbps=%d",
-                            peer, framesRx[0], lastKbps[0]);
-                    if (loggedActive[0]) {
-                        statusSummary = String.format(Locale.US,
-                                "Streaming via BT (legacy) · %d kbps", lastKbps[0]);
-                    }
-                }
-            }
-        }
-        demuxer.flush();
-    }
-
     private HudNavWindow ensureWindowAttached(
             long gen, int width, int height, byte[] csd, float rightTrimFrac) {
         HudNavWindow existing = activeWindow;
@@ -930,7 +838,7 @@ public final class RadxaHudClient implements ScreenState.Listener {
         created.setRadxaClusterMode(true, rightTrimFrac);
         created.updateConfig(HudNavConfig.loadForBtHud(appCtx));
         synchronized (LOCK) {
-            if (!running || gen != generation || HudNavServer.hasActiveTcpClient()) {
+            if (!running || gen != generation) {
                 created.detach();
                 return null;
             }

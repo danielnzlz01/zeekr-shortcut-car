@@ -47,13 +47,13 @@ public class HudNavWindowLifecycleTest {
         w.triggerVideoFrameReceivedForTest();
         assertTrue(w.hasVideoFramesForTest());
 
-        // Telemetry heartbeats keep parked VFR maps alive past 6s
+        // Incoming frames reset the 6 s silence watchdog
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(4_000, TimeUnit.MILLISECONDS);
-        w.updateTelemetry(HudNavTelemetry.empty());
+        w.triggerVideoFrameReceivedForTest();
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(4_000, TimeUnit.MILLISECONDS);
         assertTrue(w.hasVideoFramesForTest());
 
-        // True silence (no frames AND no heartbeats) hides after 6.0 s so ghost maps never linger
+        // True silence hides after 6.0 s so ghost maps never linger
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(2_200, TimeUnit.MILLISECONDS);
         assertFalse(w.hasVideoFramesForTest());
         w.detachSync(500);
