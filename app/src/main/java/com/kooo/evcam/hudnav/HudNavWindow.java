@@ -10,6 +10,7 @@ package com.kooo.evcam.hudnav;
 import android.app.Presentation;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
@@ -19,6 +20,7 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
@@ -90,6 +92,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     private final Paint fadePaint = new Paint();
     private final Paint cutoutPaint = new Paint();
+    private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Rect jpegSrcRect = new Rect();
+    private final Rect jpegDstRect = new Rect();
     private final Matrix cropMatrix = new Matrix();
 
     private Presentation presentation;
@@ -104,6 +109,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private boolean hasVideoFrames;
     private boolean hasTelemetry;
     private volatile boolean mirrorMode;
+    private volatile boolean radxaClusterMode;
+    private volatile float radxaRightTrimFrac;
+    private volatile boolean jpegRenderMode;
+    private volatile Bitmap activeJpegBitmap;
     private volatile MirrorSurfaceListener mirrorSurfaceListener;
     private volatile Surface mirrorSurface;
     private volatile boolean released;
@@ -140,6 +149,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private byte[] cachedCodecConfig;
     private byte[] cachedKeyframeAu;
     private long cachedKeyframePtsUs;
+    private Bitmap jpegBackBufferA;
+    private Bitmap jpegBackBufferB;
+    private boolean jpegUseSlotA = true;
     private volatile int cachedWidth = 800;
     private volatile int cachedHeight = 480;
     private boolean awaitingSyncFrame = true;
@@ -225,6 +237,8 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             decodeExec.execute(() -> {
                 releaseCodecLocked();
                 releaseSurfaceOnlyLocked();
+                jpegBackBufferA = null;
+                jpegBackBufferB = null;
             });
         } catch (Throwable ignored) {
         }
@@ -255,6 +269,18 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
                     applyCropTransform();
                 }
             }
+            applyVisibilityAndAlpha();
+            invalidate();
+        });
+    }
+
+    public void setRadxaClusterMode(boolean enabled, float rightTrimFrac) {
+        this.radxaClusterMode = enabled;
+        this.radxaRightTrimFrac = Math.max(0f, Math.min(0.45f, rightTrimFrac));
+        mainHandler.post(() -> {
+            if (released) return;
+            requestLayout();
+            applyCropTransform();
             applyVisibilityAndAlpha();
             invalidate();
         });
@@ -437,7 +463,101 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         activeDisplay3Presentation = p;
     }
 
-    /** Feeds H.264 SPS/PPS codec config received from OpenZeekr. */
+    /**
+     * Feeds an independent JPEG frame (e.g. from Radxa {@code RXFD} JPEG mode) decoded on
+     * {@link #decodeExec} with double-buffered {@code inBitmap} reuse so GC stays flat, then
+     * rendered through the exact same black-crush, Day/Night boost, edge-fade, blind-spot cutout,
+     * and OpenZeekr BT HUD geometry pipeline.
+     */
+    public void onJpegFrame(byte[] jpegBytes, int offset, int length) {
+        if (released || jpegBytes == null || length <= 0
+                || offset < 0 || offset + length > jpegBytes.length) {
+            return;
+        }
+        final byte[] copy = new byte[length];
+        System.arraycopy(jpegBytes, offset, copy, 0, length);
+        decodeExec.execute(() -> {
+            if (released) return;
+            if (!jpegRenderMode) {
+                jpegRenderMode = true;
+                // Release hardware H.264 codec immediately and hide TextureView so no frozen
+                // H.264 frame can bleed underneath or linger during live H.264 -> JPEG switch.
+                releaseCodecLocked();
+                cachedKeyframeAu = null;
+                reportedFirstFrame = false;
+                mainHandler.post(() -> {
+                    if (released) return;
+                    textureView.setVisibility(View.INVISIBLE);
+                    invalidate();
+                });
+            }
+
+            Bitmap reusable = jpegUseSlotA ? jpegBackBufferA : jpegBackBufferB;
+            if (reusable != null && (reusable == activeJpegBitmap || reusable.isRecycled())) {
+                reusable = jpegUseSlotA ? jpegBackBufferB : jpegBackBufferA;
+                if (reusable == activeJpegBitmap || (reusable != null && reusable.isRecycled())) {
+                    reusable = null;
+                }
+            }
+
+            Bitmap decoded = decodeJpegWithReuse(copy, reusable);
+            if (decoded == null) {
+                return;
+            }
+            if (jpegUseSlotA) {
+                jpegBackBufferA = decoded;
+            } else {
+                jpegBackBufferB = decoded;
+            }
+            jpegUseSlotA = !jpegUseSlotA;
+
+            final int w = decoded.getWidth();
+            final int h = decoded.getHeight();
+            final boolean dimChanged = (w > 0 && h > 0 && (cachedWidth != w || cachedHeight != h));
+            if (w > 0 && h > 0) {
+                cachedWidth = w;
+                cachedHeight = h;
+            }
+            final Bitmap front = decoded;
+            mainHandler.post(() -> {
+                if (released || !jpegRenderMode) return;
+                activeJpegBitmap = front;
+                if (dimChanged) {
+                    requestLayout();
+                    applyCropTransform();
+                }
+                if (!hasVideoFrames) {
+                    hasVideoFrames = true;
+                    applyVisibilityAndAlpha();
+                }
+                armVideoSilenceWatchdogOnMain();
+                invalidate();
+            });
+        });
+    }
+
+    private static Bitmap decodeJpegWithReuse(byte[] bytes, Bitmap reusable) {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inMutable = true;
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        opts.inSampleSize = 1;
+        if (reusable != null) {
+            opts.inBitmap = reusable;
+            try {
+                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            } catch (IllegalArgumentException ignored) {
+                opts.inBitmap = null;
+            }
+        }
+        try {
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        } catch (Throwable t) {
+            AppLog.w(TAG, "HUD JPEG decode failed: " + t.getMessage());
+            return null;
+        }
+    }
+
+    /** Feeds H.264 SPS/PPS codec config received from OpenZeekr or Radxa. */
     public void onVideoConfig(int width, int height, byte[] spsPps) {
         if (released || spsPps == null || spsPps.length == 0) return;
         final int w = width > 0 ? width : 800;
@@ -452,18 +572,32 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         }
         decodeExec.execute(() -> {
             if (released) return;
+            boolean switchedFromJpeg = jpegRenderMode;
+            if (switchedFromJpeg) {
+                jpegRenderMode = false;
+                reportedFirstFrame = false;
+                cachedKeyframeAu = null;
+            }
             boolean dimChanged = (cachedWidth != w || cachedHeight != h);
             cachedWidth = w;
             cachedHeight = h;
             cachedCodecConfig = copy;
-            if (dimChanged) {
-                cachedKeyframeAu = null;
+            if (dimChanged || switchedFromJpeg) {
+                if (dimChanged) {
+                    cachedKeyframeAu = null;
+                }
                 mainHandler.post(() -> {
                     if (released) return;
+                    if (switchedFromJpeg) {
+                        activeJpegBitmap = null;
+                        textureView.setVisibility(View.VISIBLE);
+                    }
                     frameBoundsSampledForSource = false;
                     requestLayout();
                     applyCropTransform();
+                    applyVisibilityAndAlpha();
                     scheduleFrameBoundsSampleOnMain();
+                    invalidate();
                 });
             }
             emitStatus("video config rx " + w + "x" + h + " (" + copy.length + "B)");
@@ -473,12 +607,25 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         });
     }
 
-    /** Feeds an encoded H.264 access unit received from OpenZeekr. */
+    /** Feeds an encoded H.264 access unit received from OpenZeekr or Radxa. */
     public void onVideoFrame(long ptsUs, byte[] au) {
         if (released || au == null || au.length == 0) return;
         final byte[] copy = au.clone();
         decodeExec.execute(() -> {
             if (released) return;
+            if (jpegRenderMode) {
+                jpegRenderMode = false;
+                reportedFirstFrame = false;
+                mainHandler.post(() -> {
+                    if (released) return;
+                    activeJpegBitmap = null;
+                    textureView.setVisibility(View.VISIBLE);
+                    requestLayout();
+                    applyCropTransform();
+                    applyVisibilityAndAlpha();
+                    invalidate();
+                });
+            }
             int startOff = findAnnexBStartOffset(copy);
             if (startOff < 0) return;
             int len = copy.length - startOff;
@@ -589,6 +736,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
 
     @Override
     public void onSurfaceTextureUpdated(@NonNull SurfaceTexture surface) {
+        if (jpegRenderMode) {
+            return;
+        }
         if (!hasVideoFrames) {
             hasVideoFrames = true;
             applyVisibilityAndAlpha();
@@ -870,6 +1020,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         root = null;
         attached = false;
         hasVideoFrames = false;
+        activeJpegBitmap = null;
         if (p != null) {
             if (activeDisplay3Presentation == p) {
                 activeDisplay3Presentation = null;
@@ -899,7 +1050,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private boolean shouldRenderNow() {
-        if (!mirrorMode && !config.enabled) return false;
+        if (!mirrorMode && !radxaClusterMode && !config.enabled) return false;
         // SideViewHudWindow now projects strictly in front of HudNavWindow on Display 3,
         // so keep the Waze map live underneath rather than hiding it during turn signals.
         return hasVideoFrames;
@@ -914,7 +1065,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
         // creates the SurfaceTexture and fires onSurfaceTextureAvailable immediately.
         if (shouldRenderNow()) {
             attrs.alpha = config.effectiveAlpha(night);
-        } else if ((config.enabled || mirrorMode) && !textureView.isAvailable()) {
+        } else if (!jpegRenderMode && (config.enabled || mirrorMode || radxaClusterMode) && !textureView.isAvailable()) {
             attrs.alpha = 0.01f;
         } else {
             attrs.alpha = 0f;
@@ -943,6 +1094,9 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     private boolean isClusterVideoSource() {
         if (mirrorMode) {
             return false;
+        }
+        if (radxaClusterMode) {
+            return true;
         }
         if (hasTelemetry) {
             return telemetry.isFromCluster();
@@ -1048,7 +1202,13 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             return config.computeMirrorViewportProjection(cachedWidth, cachedHeight, panelW, panelH);
         }
         return config.computeViewportProjection(
-                isClusterVideoSource(), cachedWidth, cachedHeight, panelW, panelH);
+                isClusterVideoSource(),
+                cachedWidth,
+                cachedHeight,
+                panelW,
+                panelH,
+                radxaClusterMode ? radxaRightTrimFrac : 0f
+        );
     }
 
     private HudNavConfig.ViewportProjection computeCurrentProjection(int hudW, int hudH) {
@@ -1160,7 +1320,7 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
             emitStatus("layout " + getWidth() + "x" + getHeight());
         }
         // Kick HWUI immediately if TextureView hasn't initialized its SurfaceTexture yet.
-        if (attached && (config.enabled || mirrorMode) && !textureView.isAvailable()) {
+        if (attached && (config.enabled || mirrorMode || radxaClusterMode) && !textureView.isAvailable()) {
             postInvalidate();
         }
     }
@@ -1171,8 +1331,10 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     protected void dispatchDraw(Canvas canvas) {
         if (getWidth() <= 0 || getHeight() <= 0) return;
         if (!shouldRenderNow()) {
-            // Keep TextureView surface alive even when hidden so frames resume instantaneously.
-            if ((config.enabled || mirrorMode) && (!textureView.isAvailable() || !hasVideoFrames)) {
+            // Keep TextureView surface alive even when hidden so H.264 frames resume instantaneously
+            // (never draw TextureView while JPEG mode is active so no stale H.264 frame can bleed through).
+            if (!jpegRenderMode && (config.enabled || mirrorMode || radxaClusterMode)
+                    && (!textureView.isAvailable() || !hasVideoFrames)) {
                 drawChild(canvas, textureView, getDrawingTime());
             }
             return;
@@ -1215,6 +1377,23 @@ public final class HudNavWindow extends ViewGroup implements TextureView.Surface
     }
 
     private void drawTextureChild(Canvas canvas, int drawW, int drawH, HudNavConfig.CropRectF crop) {
+        if (jpegRenderMode) {
+            Bitmap bmp = activeJpegBitmap;
+            if (bmp != null && !bmp.isRecycled()) {
+                int bw = bmp.getWidth();
+                int bh = bmp.getHeight();
+                if (bw > 0 && bh > 0) {
+                    int sl = crop != null ? Math.max(0, Math.min(bw - 1, Math.round(crop.left * bw))) : 0;
+                    int st = crop != null ? Math.max(0, Math.min(bh - 1, Math.round(crop.top * bh))) : 0;
+                    int sr = crop != null ? Math.max(sl + 1, Math.min(bw, Math.round(crop.right * bw))) : bw;
+                    int sb = crop != null ? Math.max(st + 1, Math.min(bh, Math.round(crop.bottom * bh))) : bh;
+                    jpegSrcRect.set(sl, st, sr, sb);
+                    jpegDstRect.set(0, 0, drawW, drawH);
+                    canvas.drawBitmap(bmp, jpegSrcRect, jpegDstRect, bitmapPaint);
+                }
+            }
+            return;
+        }
         if (mirrorMode) {
             int tvW = textureView.getWidth();
             int tvH = textureView.getHeight();

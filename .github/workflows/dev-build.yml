@@ -80,6 +80,27 @@ jobs:
           cp "$SRC" ZeekrShortcut-dev.apk
           ls -lh ZeekrShortcut-dev.apk
 
+      - name: Set up Rust toolchain for ARM64 static radxa-bt-hud
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/radxa-bt-hud
+
+      - name: Test & cross-compile static ARM64 radxa-bt-hud-arm64
+        working-directory: tools/radxa-bt-hud
+        run: |
+          set -euo pipefail
+          cargo test -- --nocapture
+          cargo build --release --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/radxa-bt-hud ../../radxa-bt-hud-arm64
+          chmod +x ../../radxa-bt-hud-arm64
+          file ../../radxa-bt-hud-arm64
+          ls -lh ../../radxa-bt-hud-arm64
+
       - name: Move dev-latest tag & publish rolling pre-release
         uses: softprops/action-gh-release@v2
         with:
@@ -87,7 +108,9 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: "Dev Build (${{ steps.meta.outputs.dev_ver }})"
           body_path: DEV_NOTES.md
-          files: ZeekrShortcut-dev.apk
+          files: |
+            ZeekrShortcut-dev.apk
+            radxa-bt-hud-arm64
           prerelease: true
           make_latest: false
           draft: false

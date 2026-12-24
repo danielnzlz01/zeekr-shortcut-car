@@ -42,10 +42,17 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
 
     public static final class Plan {
         public final boolean applyComfort;
+        /** Target ECARX {@link Signal} drive mode code to apply once per trip, or {@code null} when none. */
+        public final Integer targetDriveMode;
         public final Float climateHandoffTempC;
 
         public Plan(boolean applyComfort, Float climateHandoffTempC) {
-            this.applyComfort = applyComfort;
+            this(applyComfort ? Integer.valueOf(Signal.DRIVE_MODE_COMFORT) : null, climateHandoffTempC);
+        }
+
+        public Plan(Integer targetDriveMode, Float climateHandoffTempC) {
+            this.targetDriveMode = targetDriveMode;
+            this.applyComfort = targetDriveMode != null && targetDriveMode == Signal.DRIVE_MODE_COMFORT;
             this.climateHandoffTempC = climateHandoffTempC;
         }
     }
@@ -139,16 +146,40 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             float handoffTempC,
             boolean valetActive
     ) {
+        return evaluateWithMode(
+                awakeInCar,
+                defaultComfortEnabled ? Signal.DRIVE_MODE_COMFORT : 0,
+                alreadyAppliedComfortThisTrip,
+                currentDriveMode,
+                hasActiveClimateHandoff,
+                handoffTempC,
+                valetActive
+        );
+    }
+
+    /** Pure decision function supporting Comfort, Standard, and Sport defaults (Valet always overrides to Comfort). */
+    public static Plan evaluateWithMode(
+            boolean awakeInCar,
+            int preferredDriveModeCode,
+            boolean alreadyAppliedModeThisTrip,
+            Integer currentDriveMode,
+            boolean hasActiveClimateHandoff,
+            float handoffTempC,
+            boolean valetActive
+    ) {
         if (!awakeInCar) {
-            return new Plan(false, null);
+            return new Plan((Integer) null, null);
         }
-        boolean wantComfort = (defaultComfortEnabled || valetActive)
-                && !alreadyAppliedComfortThisTrip
-                && (currentDriveMode == null || currentDriveMode != Signal.DRIVE_MODE_COMFORT);
+        int desired = valetActive ? Signal.DRIVE_MODE_COMFORT : preferredDriveModeCode;
+        Integer targetMode = (desired != 0
+                && !alreadyAppliedModeThisTrip
+                && (currentDriveMode == null || currentDriveMode != desired))
+                ? Integer.valueOf(desired)
+                : null;
         Float climateTemp = (hasActiveClimateHandoff && handoffTempC >= 15.5f && handoffTempC <= 28.5f)
                 ? Float.valueOf(handoffTempC)
                 : null;
-        return new Plan(wantComfort, climateTemp);
+        return new Plan(targetMode, climateTemp);
     }
 
     /** Pure decision function for Smart Seat & Cabin Comfort on entry (backwards-compatible defaults). */
@@ -295,12 +326,12 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             if (!ScreenState.dark() && app != null) {
                 updateDriveStartAnchor(readings);
                 CarConfigStore store = CarConfigStore.of(app);
-                boolean needComfort = store.defaultComfortOnConnect() && !appliedComfortThisTrip && !comfortInFlight;
+                boolean needDriveMode = store.defaultDriveModeCode() != 0 && !appliedComfortThisTrip && !comfortInFlight;
                 boolean needSeat = (store.autoSeatVentEnabled() || store.autoSeatHeatEnabled()
                         || store.autoSteerHeatEnabled()) && !appliedSeatComfortThisTrip;
                 boolean needHandoff = !handoffInFlight
                         && store.hasActiveClimateHandoff(System.currentTimeMillis() / 1000L);
-                if (needComfort || needSeat || needHandoff) {
+                if (needDriveMode || needSeat || needHandoff) {
                     scheduleCheckIfIdle(1_200L);
                 }
             }
@@ -420,9 +451,9 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         Integer curMode = r == null ? null : r.code(Signal.DRIVE_MODE);
         boolean valet = store.valetActive(nowSec);
 
-        Plan plan = evaluate(
+        Plan plan = evaluateWithMode(
                 true,
-                store.defaultComfortOnConnect(),
+                store.defaultDriveModeCode(),
                 appliedComfortThisTrip,
                 curMode,
                 store.hasActiveClimateHandoff(nowSec),
@@ -430,20 +461,22 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
                 valet
         );
 
-        if (plan.applyComfort && !comfortInFlight) {
+        if (plan.targetDriveMode != null && !comfortInFlight) {
             long nowElapsed = SystemClock.elapsedRealtime();
             if (lastComfortAttemptElapsedMs == 0L || (nowElapsed - lastComfortAttemptElapsedMs) >= MIN_RETRY_GAP_MS) {
                 lastComfortAttemptElapsedMs = nowElapsed;
                 comfortInFlight = true;
-                BlackBox.note("ReadyToDrive: switching Drive Mode to Comfort");
-                CarMoves.runRemote(app, "rtd_comfort", CarMoves.driveModeComfort(), (res, detail) ->
+                final int targetCode = plan.targetDriveMode;
+                final String modeLabel = driveModeLabel(targetCode);
+                BlackBox.note("ReadyToDrive: switching Drive Mode to " + modeLabel);
+                CarMoves.runRemote(app, "rtd_drive_mode", CarMoves.driveMode(targetCode), (res, detail) ->
                         main.post(() -> {
                             comfortInFlight = false;
                             if (res == CarMoves.Result.DONE || ++comfortFailCount >= 2) {
                                 appliedComfortThisTrip = true;
                             }
                             if (res != CarMoves.Result.DONE) {
-                                BlackBox.note("ReadyToDrive Comfort result=" + res + " (" + detail + ")");
+                                BlackBox.note("ReadyToDrive " + modeLabel + " result=" + res + " (" + detail + ")");
                                 if (!appliedComfortThisTrip) {
                                     scheduleCheck(MIN_RETRY_GAP_MS);
                                 }
@@ -533,5 +566,12 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         if (store.autoDriverMassageEnabled() && !appliedMassageThisTrip) {
             scheduleMassageCheckIfNeeded();
         }
+    }
+
+    private static String driveModeLabel(int modeCode) {
+        if (modeCode == Signal.DRIVE_MODE_COMFORT) return "Comfort";
+        if (modeCode == Signal.DRIVE_MODE_STANDARD) return "Standard";
+        if (modeCode == Signal.DRIVE_MODE_SPORT) return "Sport";
+        return "0x" + Integer.toHexString(modeCode);
     }
 }

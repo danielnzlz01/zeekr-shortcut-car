@@ -198,6 +198,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         USB_LIST("usb_list"),
         USB_PHOTO("usb_photo"),
         USB_VIDEO_LIST("usb_video_list"),
+        USB_VIDEO_FIND("usb_video_find"),
         USB_VIDEO_THUMB("usb_video_thumb"),
         USB_VIDEO_CLIP("usb_video_clip"),
         USB_VIDEO_CHUNK("usb_video_chunk"),
@@ -234,6 +235,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "usb_list": return USB_LIST;
                 case "usb_photo": return USB_PHOTO;
                 case "usb_video_list": return USB_VIDEO_LIST;
+                case "usb_video_find": return USB_VIDEO_FIND;
                 case "usb_video_thumb": return USB_VIDEO_THUMB;
                 case "usb_video_clip": return USB_VIDEO_CLIP;
                 case "usb_video_chunk": return USB_VIDEO_CHUNK;
@@ -399,15 +401,19 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                     }
                 }
                 if (kind == CommandKind.USB_VIDEO_THUMB || kind == CommandKind.USB_VIDEO_CLIP) {
-                    String safeVideo = UsbVideoExporter.sanitizeVideoName(getString(payload, "file"));
-                    if (safeVideo.isEmpty()) {
+                    String rawFile = getString(payload, "file");
+                    String safeVideo = UsbVideoExporter.sanitizeVideoName(rawFile);
+                    String safeUsb = UsbVideoExporter.sanitizeUsbRelPath(rawFile);
+                    if (safeVideo.isEmpty() && safeUsb.isEmpty()) {
                         return null;
                     }
                 }
                 if (kind == CommandKind.USB_VIDEO_CHUNK) {
-                    String safeVideo = UsbVideoExporter.sanitizeVideoName(getString(payload, "file"));
+                    String rawFile = getString(payload, "file");
+                    String safeVideo = UsbVideoExporter.sanitizeVideoName(rawFile);
+                    String safeUsb = UsbVideoExporter.sanitizeUsbRelPath(rawFile);
                     String safeClip = UsbVideoExporter.sanitizeClipId(getString(payload, "clipId"));
-                    if (safeVideo.isEmpty() && safeClip.isEmpty()) {
+                    if (safeVideo.isEmpty() && safeUsb.isEmpty() && safeClip.isEmpty()) {
                         return null;
                     }
                 }
@@ -997,6 +1003,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         public Integer circ;
         /** Runtime status of the local Bluetooth RFCOMM bridge (`listening`, `stopped`, `unsupported:...`). */
         public String btBridge;
+        /** True when the car's ECARX rain/wiper watcher opened the sunshade offline today. */
+        public Boolean rainOpenedToday;
     }
 
     /**
@@ -1144,6 +1152,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             if (extra.btBridge != null && !extra.btBridge.trim().isEmpty()) {
                 o.addProperty("btBridge", extra.btBridge.trim());
+            }
+            if (Boolean.TRUE.equals(extra.rainOpenedToday)) {
+                o.addProperty("rainOpenedToday", true);
             }
         }
         return o.toString();
@@ -1982,6 +1993,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 || kind == CommandKind.USB_LIST
                 || kind == CommandKind.USB_PHOTO
                 || kind == CommandKind.USB_VIDEO_LIST
+                || kind == CommandKind.USB_VIDEO_FIND
                 || kind == CommandKind.USB_VIDEO_THUMB
                 || kind == CommandKind.USB_VIDEO_CLIP
                 || kind == CommandKind.USB_VIDEO_CHUNK;
@@ -1990,6 +2002,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     /** True for commands that may ONLY execute over local Bluetooth RFCOMM (never over ntfy). */
     static boolean isBluetoothOnlyCommand(CommandKind kind) {
         return kind == CommandKind.USB_VIDEO_LIST
+                || kind == CommandKind.USB_VIDEO_FIND
                 || kind == CommandKind.USB_VIDEO_THUMB
                 || kind == CommandKind.USB_VIDEO_CLIP
                 || kind == CommandKind.USB_VIDEO_CHUNK;
@@ -2509,6 +2522,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             }
             if (spec.kind == CommandKind.USB_VIDEO_LIST) {
                 handleUsbVideoListCommand(spec, sink);
+            } else if (spec.kind == CommandKind.USB_VIDEO_FIND) {
+                handleUsbVideoFindCommand(spec, sink);
             } else if (spec.kind == CommandKind.USB_VIDEO_THUMB) {
                 handleUsbVideoThumbCommand(spec, sink);
             } else if (spec.kind == CommandKind.USB_VIDEO_CLIP) {
@@ -2566,6 +2581,19 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 com.kooo.evcam.automation.AutoSunshade.clearManualOverride();
             }
             boolean open = "open".equals(spec.sunshadeAction);
+            if (spec.sunshadeAuto) {
+                Integer curStep = com.kooo.evcam.automation.AutoSunshade.readLiveSunshadeStepNow();
+                com.kooo.evcam.automation.AutoSunshade.Action act = open
+                        ? com.kooo.evcam.automation.AutoSunshade.Action.OPEN
+                        : com.kooo.evcam.automation.AutoSunshade.Action.CLOSE;
+                if (com.kooo.evcam.automation.AutoSunshade.isShadeAlreadyInTargetState(act, curStep)) {
+                    com.kooo.evcam.automation.AutoSunshade.recordRemoteResult(app, open);
+                    BlackBox.note("Auto-Sunshade: remote auto " + spec.sunshadeAction
+                            + " already at target (step=" + curStep + "), synced state with 0 motor cycles");
+                    sendSunshadeAck(spec, CarMoves.Result.DONE, "already at target", sink);
+                    return;
+                }
+            }
             CarMoves.runRemote(app, "sunshade_" + spec.sunshadeAction, CarMoves.sunshade(open),
                     (res, detail) -> {
                         if (res == CarMoves.Result.DONE) {
@@ -3017,6 +3045,26 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         }
 
         try {
+            AppConfig radxaCfg = new AppConfig(ctx);
+            JsonObject radxa = new JsonObject();
+            radxa.addProperty("enabled", radxaCfg.isRadxaHudEnabled());
+            radxa.addProperty("codec", radxaCfg.getRadxaHudCodec());
+            radxa.addProperty("bitrate_kbps", radxaCfg.getRadxaHudBitrateKbps());
+            radxa.addProperty("bt_yield_active", com.kooo.evcam.hudnav.RadxaHudClient.isBtYieldActive());
+            radxa.addProperty("status", com.kooo.evcam.hudnav.RadxaHudClient.getStatusSummary());
+            radxa.addProperty("host", com.kooo.evcam.hudnav.RadxaHudClient.getConnectedHost());
+            radxa.addProperty("scan", com.kooo.evcam.hudnav.RadxaHudClient.getScanDebug());
+            root.add("radxa_hud", radxa);
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            File usbRoot = UsbVideoExporter.resolveUsbRootFromVideoDir(StorageHelper.getVideoDir(ctx));
+            root.add("usb_sentry_scan", UsbVideoExporter.scanUsbTreeSummary(usbRoot));
+        } catch (Throwable ignored) {
+        }
+
+        try {
             String bb = BlackBox.export(ctx, 1600);
             if (bb != null && !bb.isEmpty()) {
                 root.addProperty("blackbox_tail", com.kooo.evcam.zeekr.DiagEnglishTranslator.translate(bb));
@@ -3243,6 +3291,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             // ignore
         }
         extra.btBridge = CarBtBridgeServer.status();
+        extra.rainOpenedToday = com.kooo.evcam.automation.AutoSunshade.isRainOpenedToday(app);
         return extra;
     }
 
@@ -3657,6 +3706,45 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         });
     }
 
+    private void handleUsbVideoFindCommand(CommandSpec spec, ReplySink sink) {
+        long eventTsSec = 0L;
+        int windowSec = 180;
+        boolean includeScan = false;
+        if (spec.rawPayload != null) {
+            if (spec.rawPayload.has("eventTsSec") && spec.rawPayload.get("eventTsSec").isJsonPrimitive()) {
+                try {
+                    eventTsSec = Math.max(0L, spec.rawPayload.get("eventTsSec").getAsLong());
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (spec.rawPayload.has("windowSec") && spec.rawPayload.get("windowSec").isJsonPrimitive()) {
+                try {
+                    windowSec = spec.rawPayload.get("windowSec").getAsInt();
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (spec.rawPayload.has("includeScan") && spec.rawPayload.get("includeScan").isJsonPrimitive()) {
+                try {
+                    includeScan = spec.rawPayload.get("includeScan").getAsBoolean();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        final long finalEventTs = eventTsSec;
+        final int finalWindow = windowSec;
+        final boolean finalIncludeScan = includeScan;
+        File videoDir = StorageHelper.getVideoDir(app);
+        File usbRoot = UsbVideoExporter.resolveUsbRootFromVideoDir(videoDir);
+        worker.execute(() -> {
+            java.util.Set<String> locked = com.kooo.evcam.storage.FootageLocks.read(videoDir);
+            String json = UsbVideoExporter.findEventVideoJson(
+                    usbRoot, videoDir, locked, finalEventTs, finalWindow, finalIncludeScan,
+                    UsbVideoExporter::resolveDurationSecCached);
+            sink.onReply(true, spec.reqId, "car,usb,video_find,req_" + spec.reqId + ",ok",
+                    "USB event video", json, 0L, null);
+        });
+    }
+
     private void handleUsbVideoThumbCommand(CommandSpec spec, ReplySink sink) {
         String rawName = "";
         long posMs = 0L;
@@ -3671,11 +3759,12 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
             }
         }
-        final String safeName = UsbVideoExporter.sanitizeVideoName(rawName);
+        final String requestedRef = rawName == null ? "" : rawName.trim();
         final long finalPosMs = posMs;
         File videoDir = StorageHelper.getVideoDir(app);
+        File usbRoot = UsbVideoExporter.resolveUsbRootFromVideoDir(videoDir);
         worker.execute(() -> {
-            File target = UsbVideoExporter.resolveVideoFile(videoDir, safeName);
+            File target = UsbVideoExporter.resolveUsbVideoFile(usbRoot, videoDir, requestedRef);
             if (target == null) {
                 sink.onReply(false, spec.reqId, "car,usb,video_thumb,req_" + spec.reqId + ",error",
                         "USB video not found", "Video file not found on car USB", 0L, null);
@@ -3696,7 +3785,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 return;
             }
             sink.onReply(true, spec.reqId, "car,usb,video_thumb,req_" + spec.reqId + ",ok",
-                    "USB Video Frame · " + safeName,
+                    "USB Video Frame · " + target.getName(),
                     (finalPosMs / 1000L) + "s · " + PictureBudget.size(jpeg.length),
                     0L, jpeg);
         });
@@ -3723,12 +3812,13 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
             }
         }
-        final String safeName = UsbVideoExporter.sanitizeVideoName(rawName);
+        final String requestedRef = rawName == null ? "" : rawName.trim();
         final long finalStartMs = startMs;
         final long finalDurationMs = durationMs;
         File videoDir = StorageHelper.getVideoDir(app);
+        File usbRoot = UsbVideoExporter.resolveUsbRootFromVideoDir(videoDir);
         worker.execute(() -> {
-            File target = UsbVideoExporter.resolveVideoFile(videoDir, safeName);
+            File target = UsbVideoExporter.resolveUsbVideoFile(usbRoot, videoDir, requestedRef);
             if (target == null) {
                 sink.onReply(false, spec.reqId, "car,usb,video_clip,req_" + spec.reqId + ",error",
                         "USB video not found", "Video file not found on car USB", 0L, null);
@@ -3748,7 +3838,7 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
             meta.addProperty("durationSec", clip.durationSec);
             sink.onReply(true, spec.reqId, "car,usb,video_clip,req_" + spec.reqId + ",ok",
                     "USB video clip ready", meta.toString(), 0L, null);
-            BlackBox.note("USB video trim: " + safeName + " @" + (finalStartMs / 1000L) + "s -> "
+            BlackBox.note("USB video trim: " + target.getName() + " @" + (finalStartMs / 1000L) + "s -> "
                     + clip.clipId + " (" + (clip.totalBytes / 1024L) + " KB)");
         });
     }
@@ -3778,15 +3868,16 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 }
             }
         }
-        final String safeName = UsbVideoExporter.sanitizeVideoName(rawName);
+        final String requestedRef = rawName == null ? "" : rawName.trim();
         final String safeClipId = UsbVideoExporter.sanitizeClipId(rawClipId);
         final long finalOffset = offset;
         final int finalLen = length;
         File videoDir = StorageHelper.getVideoDir(app);
+        File usbRoot = UsbVideoExporter.resolveUsbRootFromVideoDir(videoDir);
         worker.execute(() -> {
             File target = !safeClipId.isEmpty()
                     ? UsbVideoExporter.resolveClipFile(app, safeClipId)
-                    : UsbVideoExporter.resolveVideoFile(videoDir, safeName);
+                    : UsbVideoExporter.resolveUsbVideoFile(usbRoot, videoDir, requestedRef);
             if (target == null) {
                 sink.onReply(false, spec.reqId, "car,usb,video_chunk,req_" + spec.reqId + ",error",
                         "USB video not found", "Video or clip expired/not found", 0L, null);

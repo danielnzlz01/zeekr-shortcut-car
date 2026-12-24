@@ -26,6 +26,7 @@ public final class AutoSunshadeStore {
     private static final String K_LAST_OPENED_NIGHT = "last_opened_night";
     private static final String K_LAST_CLOSED_DAY = "last_closed_day";
     private static final String K_LAST_PARKED_SKIPPED_DAY = "last_parked_skipped_day";
+    private static final String K_LAST_RAIN_OPENED_DAY = "last_rain_opened_day";
     private static final String K_LAST_STATUS = "last_status";
 
     private final SharedPreferences prefs;
@@ -123,6 +124,15 @@ public final class AutoSunshadeStore {
 
     public void markParkedDaySkipped(String dayKey) {
         prefs.edit().putString(K_LAST_PARKED_SKIPPED_DAY, dayKey == null ? "" : dayKey).apply();
+    }
+
+    /** Day key ("YYYY-MM-DD") when the car's ECARX rain/wiper watcher opened the sunshade offline. */
+    public String lastRainOpenedDayKey() {
+        return prefs.getString(K_LAST_RAIN_OPENED_DAY, "");
+    }
+
+    public void markRainOpenedDay(String dayKey) {
+        prefs.edit().putString(K_LAST_RAIN_OPENED_DAY, dayKey == null ? "" : dayKey).apply();
     }
 
     public String lastStatus() {

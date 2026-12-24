@@ -240,4 +240,48 @@ public class UsbVideoExporterTest {
         assertNull(UsbVideoExporter.readChunk(newer, 1000L, 400));
         assertNull(UsbVideoExporter.readChunk(newer, -1L, 400));
     }
+
+    @Test
+    public void factorySentryEventOffsetAccountsForPreRollAndEvcamUsesClipStart() throws Exception {
+        File usbRoot = tmp.newFolder("usb_root");
+        File aparkDir = new File(usbRoot, "DVR/APARK/2026-12-17_11_58_43");
+        assertTrue(aparkDir.mkdirs());
+        File alertClip = new File(aparkDir, "2026-12-17_11_58_43_alert_360.mp4");
+        try (FileOutputStream fos = new FileOutputStream(alertClip)) {
+            fos.write(new byte[]{1, 2, 3, 4});
+        }
+        long triggerSec = UsbVideoExporter.parseTimestampSecFromFileName(alertClip.getName());
+        assertTrue(triggerSec > 0L);
+        // Simulate real Zeekr Factory Sentry 121s clip: starts at trigger-61s (11:57:42), ends at trigger+60s (11:59:43).
+        alertClip.setLastModified((triggerSec + 60L) * 1000L);
+
+        String json = UsbVideoExporter.findEventVideoJson(
+                usbRoot, null, Collections.emptySet(), triggerSec, 180, false, f -> 121);
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+        assertTrue(root.get("found").getAsBoolean());
+        assertEquals("factory_sentry", root.get("source").getAsString());
+        assertEquals(61_000L, root.get("eventPosMs").getAsLong());
+        assertEquals(61_000L, root.get("suggestedPosMs").getAsLong());
+
+        // Fallback when file mtime drifted (e.g. copied file): uses min(60, dur/2) = 60s pre-roll!
+        alertClip.setLastModified((triggerSec + 86_400L) * 1000L);
+        String jsonCopied = UsbVideoExporter.findEventVideoJson(
+                usbRoot, null, Collections.emptySet(), triggerSec, 180, false, f -> 121);
+        JsonObject rootCopied = JsonParser.parseString(jsonCopied).getAsJsonObject();
+        assertEquals(60_000L, rootCopied.get("eventPosMs").getAsLong());
+
+        // EVCam continuous clip: filename timestamp is clip START, so event +45s lands at 45_000 ms!
+        File evcamDir = tmp.newFolder("evcam_videos");
+        File evClip = new File(evcamDir, "20261217_115800_surround.mp4");
+        try (FileOutputStream fos = new FileOutputStream(evClip)) {
+            fos.write(new byte[]{1, 2, 3, 4});
+        }
+        long evStart = UsbVideoExporter.parseTimestampSecFromFileName(evClip.getName());
+        String evJson = UsbVideoExporter.findEventVideoJson(
+                null, evcamDir, Collections.emptySet(), evStart + 45L, 180, false, f -> 180);
+        JsonObject evRoot = JsonParser.parseString(evJson).getAsJsonObject();
+        assertTrue(evRoot.get("found").getAsBoolean());
+        assertEquals("evcam", evRoot.get("source").getAsString());
+        assertEquals(45_000L, evRoot.get("eventPosMs").getAsLong());
+    }
 }

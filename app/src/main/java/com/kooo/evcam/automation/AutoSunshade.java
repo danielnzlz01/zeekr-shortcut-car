@@ -74,6 +74,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     static final long DRIVING_CACHED_GPS_MAX_AGE_MS = 3 * 60_000L;
     /** Speed threshold (km/h) indicating the car is actively driving away from a garage. */
     static final float DRIVING_MOVING_SPEED_KMH = 15.0f;
+    /** Continuous forward driving duration before pushing {@code drive_departed} over BT. */
+    static final long DEPARTURE_SUSTAIN_MS = 10_000L;
     /** Grace period after an automated open/close while the shade motor finishes moving. */
     static final long MANUAL_OVERRIDE_GRACE_MS = 15_000L;
     /** Continuous active rain/wiper duration required before auto-opening the sunshade (ignores washer bursts). */
@@ -128,6 +130,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private long lastRainPollElapsedMs;
     private long rainWiperActiveSinceElapsedMs;
     private boolean rainCheckInFlight;
+    private long driveMovingSinceElapsedMs;
+    private boolean driveDepartedNotifiedThisSession;
 
     private AutoSunshade() {
     }
@@ -141,6 +145,50 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     public static void clearManualOverride() {
         INSTANCE.manualOverrideActive = false;
         INSTANCE.lastAutoShadeActuatedElapsedMs = SystemClock.elapsedRealtime();
+    }
+
+    /** Pure provenance helper: true when the offline rain/wiper watcher opened the shade today. */
+    static boolean isRainOpenedForDay(SolarTimes.Evaluation solar, String lastRainOpenedDayKey) {
+        if (solar == null || solar.isNight) {
+            return false;
+        }
+        String rainDay = lastRainOpenedDayKey == null ? "" : lastRainOpenedDayKey.trim();
+        return !rainDay.isEmpty() && rainDay.equals(solar.dayKey);
+    }
+
+    /** True when the car's ECARX rain/wiper watcher opened the sunshade during today's daytime. */
+    public static boolean isRainOpenedToday(Context context) {
+        if (context == null) {
+            return false;
+        }
+        AutoSunshadeStore store = AutoSunshadeStore.of(context);
+        String rainDay = store.lastRainOpenedDayKey();
+        if (rainDay == null || rainDay.trim().isEmpty()) {
+            return false;
+        }
+        SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
+                System.currentTimeMillis(), store.lat(), store.lon(), TimeZone.getDefault(),
+                store.amCloseElevDeg(), store.pmOpenElevDeg());
+        return isRainOpenedForDay(solar, rainDay);
+    }
+
+    /**
+     * Pure gate for emitting the once-per-drive {@code drive_departed} BT push event so OpenZeekr
+     * can run an immediate sky/sunshade check (~10-15 s after leaving a covered home garage).
+     */
+    static boolean isSustainedDriveDeparture(String gear, Float speedKmh,
+                                             long movingSinceElapsedMs, long nowElapsedMs,
+                                             long sustainMs, boolean alreadyNotified) {
+        if (alreadyNotified || !"D".equals(gear) || speedKmh == null || Float.isNaN(speedKmh)
+                || speedKmh < DRIVING_MOVING_SPEED_KMH) {
+            return false;
+        }
+        return movingSinceElapsedMs > 0L && (nowElapsedMs - movingSinceElapsedMs) >= sustainMs;
+    }
+
+    /** Reads the live ECARX sunshade step ({@code 1..26}) if available, or {@code null}. */
+    public static Integer readLiveSunshadeStepNow() {
+        return readLiveSunshadeStep();
     }
 
     /** Pure detector: true when the sunshade moved meaningfully outside our own automation grace window. */
@@ -224,6 +272,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             String nowClock = SolarTimes.formatTime(nowMs, TimeZone.getDefault());
             if (!open && !solar.isNight) {
                 store.markDayClosed(solar.dayKey);
+                if (solar.dayKey.equals(store.lastRainOpenedDayKey())) {
+                    store.markRainOpenedDay("");
+                }
                 String updatedNightKey = nightKeyAfterDaytimeClose(store.lastOpenedNightKey(), solar.dayKey);
                 if (!updatedNightKey.equals(store.lastOpenedNightKey())) {
                     store.markNightOpened(updatedNightKey);
@@ -364,7 +415,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     }
 
     /** Pure check: true when the live ECARX sunshade step already matches the desired open/close state. */
-    static boolean isShadeAlreadyInTargetState(Action action, Integer liveShadeStep) {
+    public static boolean isShadeAlreadyInTargetState(Action action, Integer liveShadeStep) {
         if (action == null || liveShadeStep == null || liveShadeStep < 1 || liveShadeStep > 26) {
             return false;
         }
@@ -462,6 +513,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             nightHandledThisSession = false;
             retryCycleKey = "";
             retryCount = 0;
+            driveMovingSinceElapsedMs = 0L;
+            driveDepartedNotifiedThisSession = false;
             BlackBox.note("自动遮阳帘：已停止");
         }
     }
@@ -488,6 +541,8 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 retryCount = 0;
                 lastObservedShadeStep = null;
                 rainWiperActiveSinceElapsedMs = 0L;
+                driveMovingSinceElapsedMs = 0L;
+                driveDepartedNotifiedThisSession = false;
                 if (watching) {
                     scheduleParkedSunriseIfNeeded();
                 }
@@ -638,6 +693,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         if (isShadeAlreadyInTargetState(decision.action, readLiveSunshadeStep())) {
             String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
             store.markDayClosed(decision.cycleKey);
+            if (decision.cycleKey.equals(store.lastRainOpenedDayKey())) {
+                store.markRainOpenedDay("");
+            }
             store.setLastStatus("Already closed " + nowClock);
             BlackBox.note("自动遮阳帘：停车日出检查发现已关闭，跳过动作 (" + decision.cycleKey + ")");
             return;
@@ -666,6 +724,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             if (res == CarMoves.Result.DONE) {
                 retryCount = 0;
                 store.markDayClosed(decision.cycleKey);
+                if (decision.cycleKey.equals(store.lastRainOpenedDayKey())) {
+                    store.markRainOpenedDay("");
+                }
                 store.setLastStatus("Closed (parked) " + nowClock);
                 BlackBox.noteImportant("自动遮阳帘：停车离线已关闭 (" + decision.cycleKey + ") "
                         + (detail == null ? "" : detail));
@@ -785,7 +846,54 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 : null;
         evaluateAndAct(solar, liveStep);
         maybeCheckRainWiperOpen(solar, liveStep);
+        maybeNotifyDriveDeparture();
         main.postDelayed(pollTask, POLL_MS);
+    }
+
+    /**
+     * Broadcasts {@code drive_departed} over the Classic BT event stream once per awake drive
+     * session once the vehicle has been moving forward ({@code gear == "D"} and
+     * {@code speed >= 15 km/h}) continuously for {@value #DEPARTURE_SUSTAIN_MS} ms, so OpenZeekr
+     * can run an immediate sky/sunshade check (~10-15 s after leaving a covered home garage).
+     */
+    private void maybeNotifyDriveDeparture() {
+        if (!watching || app == null || driveDepartedNotifiedThisSession || !isAwakeInCar()) {
+            return;
+        }
+        Readings r = Telemetry.get().readings();
+        String gear = r != null ? r.text(Signal.GEAR) : null;
+        Float speedKmh = r != null ? r.number(Signal.SPEED) : null;
+        if (speedKmh == null) {
+            VehicleState st = Telemetry.get().latest();
+            speedKmh = st != null ? st.speedKmh : null;
+        }
+        long nowElapsed = SystemClock.elapsedRealtime();
+        boolean movingForward = "D".equals(gear)
+                && speedKmh != null && !Float.isNaN(speedKmh)
+                && speedKmh >= DRIVING_MOVING_SPEED_KMH;
+        if (!movingForward) {
+            driveMovingSinceElapsedMs = 0L;
+            return;
+        }
+        if (driveMovingSinceElapsedMs <= 0L) {
+            driveMovingSinceElapsedMs = nowElapsed;
+        }
+        if (isSustainedDriveDeparture(gear, speedKmh, driveMovingSinceElapsedMs, nowElapsed,
+                DEPARTURE_SUSTAIN_MS, driveDepartedNotifiedThisSession)
+                && com.kooo.evcam.alarm.CarBtBridgeServer.hasEventClient()) {
+            driveDepartedNotifiedThisSession = true;
+            final long nowSec = System.currentTimeMillis() / 1000L;
+            Thread t = new Thread(() -> {
+                boolean sent = com.kooo.evcam.alarm.CarBtBridgeServer.broadcastEvent("drive_departed", nowSec);
+                if (sent) {
+                    BlackBox.note("Auto-Sunshade: sustained drive departure (>=15 km/h for 10s), notified phone via BT");
+                } else {
+                    main.post(() -> driveDepartedNotifiedThisSession = false);
+                }
+            }, "AutoSunshadeDepartBt");
+            t.setDaemon(true);
+            t.start();
+        }
     }
 
     /** Tracks live ECARX sunshade step during the current drive to detect manual driver overrides. */
@@ -874,6 +982,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                     lastObservedShadeStep = 26;
                     liveStore.markDayClosed(dayKey);
                     liveStore.markNightOpened(dayKey);
+                    liveStore.markRainOpenedDay(dayKey);
                     liveStore.setLastStatus("Opened (rain/wipers) " + nowClock);
                     cancelParkedSunrise();
                     BlackBox.noteImportant("自动遮阳帘：雨天已自动打开 (" + dayKey + ") "
@@ -944,6 +1053,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 store.setLastStatus("Already open " + nowClock);
             } else {
                 store.markDayClosed(decision.cycleKey);
+                if (decision.cycleKey.equals(store.lastRainOpenedDayKey())) {
+                    store.markRainOpenedDay("");
+                }
                 store.setLastStatus("Already closed " + nowClock);
             }
             BlackBox.note("Auto-Sunshade: already at target position (" + (open ? "fully open" : "fully closed") + "), skipping (" + decision.cycleKey + ")");
@@ -983,6 +1095,9 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                     store.setLastStatus("Opened " + nowClock);
                 } else {
                     store.markDayClosed(cycleKey);
+                    if (cycleKey.equals(store.lastRainOpenedDayKey())) {
+                        store.markRainOpenedDay("");
+                    }
                     store.setLastStatus("Closed " + nowClock);
                 }
                 BlackBox.noteImportant("自动遮阳帘：" + (open ? "已打开" : "已关闭")

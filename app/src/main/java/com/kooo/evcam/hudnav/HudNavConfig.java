@@ -22,6 +22,12 @@ public final class HudNavConfig {
 
     private static final String PREFS = "hud_nav_prefs";
     private static final String KEY_JSON = "config_json";
+    private static final String KEY_JSON_BT_HUD = "config_bt_hud_json";
+    private static final String KEY_JSON_MIRROR_HUD = "config_mirror_hud_json";
+
+    /** Independent HUD geometry/visual preset profiles auto-loaded by Radxa BT HUD vs Mirror HUD. */
+    public static final String PROFILE_BT_HUD = "bt_hud";
+    public static final String PROFILE_MIRROR_HUD = "mirror_hud";
 
     /** Crop presets for Android Auto {@code DISPLAY_TYPE_MAIN} (or full frame for cluster). */
     public static final String CROP_SPLIT_LEFT_RAIL = "split_left_rail";
@@ -720,6 +726,82 @@ public final class HudNavConfig {
         );
     }
 
+    /** Tuned factory preset for Radxa BT HUD (480x368 cluster minimap on Display 3). */
+    public static HudNavConfig defaultsForBtHud() {
+        return new HudNavConfig(
+                false,
+                CROP_SPLIT_LEFT_RAIL,
+                POS_CENTER,
+                SIZE_MEDIUM,
+                VERT_MIDDLE,
+                50,     // Horizontal position (X)
+                -27,    // Vertical position (Y)
+                100,    // Projection width
+                100,    // Projection height
+                100,    // Map zoom
+                72,     // Vertical map pan (car arrow)
+                50,     // Main pan X
+                100,    // Day opacity
+                100,    // Night brightness
+                38,     // Dark background transparency (Waze Dark black crush)
+                100,    // Day brightness boost
+                109,    // Night brightness boost
+                0,      // Edge feather fade
+                false,
+                false,
+                false,
+                false,
+                false,
+                DEFAULT_WIDESCREEN_MARGIN_H,
+                DEFAULT_MIRROR_CANVAS_X_PCT,
+                DEFAULT_MIRROR_CANVAS_Y_PCT,
+                DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                DEFAULT_MIRROR_CANVAS_HEIGHT_PCT,
+                DEFAULT_MIRROR_CANVAS_X_PCT,
+                DEFAULT_MIRROR_CANVAS_Y_PCT,
+                DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                DEFAULT_MIRROR_CANVAS_HEIGHT_PCT
+        );
+    }
+
+    /** Tuned factory preset for Experimental HUD Screen Mirror (Display 0 -> Display 3). */
+    public static HudNavConfig defaultsForMirrorHud() {
+        return new HudNavConfig(
+                false,
+                CROP_SPLIT_LEFT_RAIL,
+                POS_CENTER,
+                SIZE_MEDIUM,
+                VERT_MIDDLE,
+                50,     // Horizontal position (X)
+                -23,    // Vertical position (Y)
+                91,     // Projection width
+                70,     // Projection height
+                97,     // Map zoom
+                100,    // Vertical map pan (car arrow)
+                50,     // Main pan X
+                100,    // Day opacity
+                100,    // Night brightness
+                19,     // Dark background transparency (Waze Dark black crush)
+                100,    // Day brightness boost
+                158,    // Night brightness boost
+                0,      // Edge feather fade
+                false,
+                false,
+                false,
+                false,
+                false,
+                DEFAULT_WIDESCREEN_MARGIN_H,
+                DEFAULT_MIRROR_CANVAS_X_PCT,
+                DEFAULT_MIRROR_CANVAS_Y_PCT,
+                DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                DEFAULT_MIRROR_CANVAS_HEIGHT_PCT,
+                DEFAULT_MIRROR_CANVAS_X_PCT,
+                DEFAULT_MIRROR_CANVAS_Y_PCT,
+                DEFAULT_MIRROR_CANVAS_WIDTH_PCT,
+                DEFAULT_MIRROR_CANVAS_HEIGHT_PCT
+        );
+    }
+
     public static HudNavConfig load(Context ctx) {
         SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String raw = prefs.getString(KEY_JSON, "");
@@ -730,6 +812,78 @@ public final class HudNavConfig {
         if (cfg == null) return;
         SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         prefs.edit().putString(KEY_JSON, cfg.toJson()).apply();
+    }
+
+    /** Loads the independent Radxa BT HUD preset profile (defaults to tuned BT HUD values). */
+    public static HudNavConfig loadForBtHud(Context ctx) {
+        SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String raw = prefs.getString(KEY_JSON_BT_HUD, "");
+        return fromJson(raw, defaultsForBtHud());
+    }
+
+    /** Saves the independent Radxa BT HUD preset profile without altering Mirror HUD settings. */
+    public static void saveForBtHud(Context ctx, HudNavConfig cfg) {
+        if (cfg == null) return;
+        SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        prefs.edit().putString(KEY_JSON_BT_HUD, cfg.toJson()).apply();
+    }
+
+    /**
+     * Loads the independent Mirror HUD preset profile (defaults to tuned Mirror HUD values).
+     * On first load after upgrade, preserves any custom Display 0 capture crop from legacy {@code KEY_JSON}.
+     */
+    public static HudNavConfig loadForMirrorHud(Context ctx) {
+        SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String raw = prefs.getString(KEY_JSON_MIRROR_HUD, "");
+        if (raw != null && !raw.trim().isEmpty()) {
+            return fromJson(raw, defaultsForMirrorHud());
+        }
+        HudNavConfig base = defaultsForMirrorHud();
+        String legacyRaw = prefs.getString(KEY_JSON, "");
+        if (legacyRaw != null && !legacyRaw.trim().isEmpty()) {
+            HudNavConfig legacy = fromJson(legacyRaw, base);
+            if (legacy.mirrorCanvasWidthPct < 100 || legacy.mirrorCanvasHeightPct < 100
+                    || legacy.hasSavedMirrorCanvas()) {
+                return new HudNavConfig(
+                        base.enabled, base.cropPreset, base.position, base.size, base.vertical,
+                        base.posXPct, base.posYPct, base.widthPct, base.heightPct,
+                        base.mapZoomPct, base.cropFocusYPct, base.mainPanXPct,
+                        base.opacityPct, base.nightBrightnessPct, base.blackCrush,
+                        base.brightnessBoostDayPct, base.brightnessBoostNightPct, base.edgeFadePct,
+                        base.autoFadeOnBlindSpot, base.onlyWhileNavigating,
+                        base.showArrivalPill, base.showCameraAlerts, base.previewPills, base.widescreenMarginH,
+                        legacy.mirrorCanvasXPct, legacy.mirrorCanvasYPct,
+                        legacy.mirrorCanvasWidthPct, legacy.mirrorCanvasHeightPct,
+                        legacy.savedMirrorCanvasXPct, legacy.savedMirrorCanvasYPct,
+                        legacy.savedMirrorCanvasWidthPct, legacy.savedMirrorCanvasHeightPct
+                );
+            }
+        }
+        return base;
+    }
+
+    /** Saves the independent Mirror HUD preset profile without altering BT HUD settings. */
+    public static void saveForMirrorHud(Context ctx, HudNavConfig cfg) {
+        if (cfg == null) return;
+        SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        prefs.edit().putString(KEY_JSON_MIRROR_HUD, cfg.toJson()).apply();
+    }
+
+    /** Extracts optional {@code "profile"} ({@link #PROFILE_BT_HUD} / {@link #PROFILE_MIRROR_HUD}) from JSON, or {@code null}. */
+    public static String extractProfile(String json) {
+        if (json == null || json.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            JsonElement el = JsonParser.parseString(json);
+            if (!el.isJsonObject()) return null;
+            String raw = optStr(el.getAsJsonObject(), "profile", "");
+            if (PROFILE_BT_HUD.equalsIgnoreCase(raw)) return PROFILE_BT_HUD;
+            if (PROFILE_MIRROR_HUD.equalsIgnoreCase(raw)) return PROFILE_MIRROR_HUD;
+            return null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     public static HudNavConfig fromJson(String json) {
@@ -1009,26 +1163,46 @@ public final class HudNavConfig {
             int panelWidth,
             int panelHeight
     ) {
+        return computeViewportProjection(fromCluster, srcWidth, srcHeight, panelWidth, panelHeight, 0f);
+    }
+
+    /**
+     * Variant of {@link #computeViewportProjection(boolean, int, int, int, int)} that trims a
+     * fixed fraction of unused right-hand black margin (e.g. {@code 167/800} from Zeekr 7X's
+     * native {@code DISPLAY_TYPE_CLUSTER} SDR) before fitting and zooming into Display 3.
+     */
+    public ViewportProjection computeViewportProjection(
+            boolean fromCluster,
+            int srcWidth,
+            int srcHeight,
+            int panelWidth,
+            int panelHeight,
+            float sourceRightTrimFrac
+    ) {
         int safePanelW = Math.max(1, panelWidth);
         int safePanelH = Math.max(1, panelHeight);
         float zoom = Math.max(0.60f, Math.min(2.20f, mapZoomPct / 100f));
+        float rightTrim = Math.max(0f, Math.min(0.45f, sourceRightTrimFrac));
+        float activeFracW = 1f - rightTrim;
 
         if (fromCluster) {
             if (srcWidth <= 0 || srcHeight <= 0) {
-                return new ViewportProjection(0, 0, safePanelW, safePanelH, new CropRectF(0f, 0f, 1f, 1f));
+                return new ViewportProjection(0, 0, safePanelW, safePanelH,
+                        new CropRectF(0f, 0f, activeFracW, 1f));
             }
-            float containScale = Math.min((float) safePanelW / srcWidth, (float) safePanelH / srcHeight);
+            float activeSrcW = Math.max(1f, srcWidth * activeFracW);
+            float containScale = Math.min((float) safePanelW / activeSrcW, (float) safePanelH / srcHeight);
             float scale = containScale * zoom;
-            float virtW = srcWidth * scale;
+            float virtW = activeSrcW * scale;
             float virtH = srcHeight * scale;
             int drawW = Math.min(safePanelW, Math.max(1, Math.round(virtW)));
             int drawH = Math.min(safePanelH, Math.max(1, Math.round(virtH)));
             int drawLeft = Math.max(0, (safePanelW - drawW) / 2);
             int drawTop = Math.max(0, (safePanelH - drawH) / 2);
 
-            float visW = Math.min(1f, Math.max(0.05f, (drawW / scale) / srcWidth));
+            float visW = Math.min(activeFracW, Math.max(0.05f, (drawW / scale) / srcWidth));
             float visH = Math.min(1f, Math.max(0.05f, (drawH / scale) / srcHeight));
-            float left = (1f - visW) * 0.5f;
+            float left = (activeFracW - visW) * 0.5f;
             float top = (1f - visH) * (cropFocusYPct / 100f);
             return new ViewportProjection(drawLeft, drawTop, drawW, drawH,
                     new CropRectF(left, top, left + visW, top + visH));

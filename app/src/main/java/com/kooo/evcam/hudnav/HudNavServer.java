@@ -64,6 +64,7 @@ public final class HudNavServer implements ScreenState.Listener {
     private volatile ServerSocket serverSocket;
     private volatile Socket activeClient;
     private volatile HudNavWindow activeWindow;
+    private volatile HudNavWindow radxaWindow;
     private volatile HudNavWindow mirrorWindow;
     private volatile HudNavWindow.StatusCallback activeStatusCallback;
     private volatile boolean sideViewActive;
@@ -82,42 +83,97 @@ public final class HudNavServer implements ScreenState.Listener {
         this.appCtx = appCtx.getApplicationContext();
     }
 
-    /** Returns the currently active HUD window (OpenZeekr AA TCP stream takes priority over Mirror). */
+    /** Returns the highest-priority active HUD window (TCP 19783 > Radxa Cluster > Mirror). */
     private HudNavWindow currentWindow() {
         HudNavWindow w = activeWindow;
+        if (w != null) return w;
+        w = radxaWindow;
         return w != null ? w : mirrorWindow;
     }
 
     /**
      * Persists and live-applies a {@link HudNavConfig} received outside TCP 19783 (e.g. over BT
-     * RFCOMM or {@code ntfy} {@code hud_cfg} while using Native AA + Experimental HUD Mirror).
+     * RFCOMM or {@code ntfy} {@code hud_cfg} while using Radxa HUD or Experimental HUD Mirror).
      */
     public static void applyExternalConfig(Context ctx, HudNavConfig cfg) {
+        applyExternalConfig(ctx, cfg, null);
+    }
+
+    /**
+     * Persists and live-applies a {@link HudNavConfig} to a specific preset profile
+     * ({@link HudNavConfig#PROFILE_BT_HUD} or {@link HudNavConfig#PROFILE_MIRROR_HUD}), or routes
+     * to whichever HUD window is currently active when {@code profile} is {@code null}.
+     */
+    public static void applyExternalConfig(Context ctx, HudNavConfig cfg, String profile) {
         if (ctx == null || cfg == null) return;
-        HudNavConfig.save(ctx, cfg);
         HudNavServer srv = instance;
-        if (srv != null) {
-            HudNavWindow aw = srv.activeWindow;
-            if (aw != null) aw.updateConfig(cfg);
-            HudNavWindow mw = srv.mirrorWindow;
-            if (mw != null) mw.updateConfig(cfg);
+        String target = profile;
+        if (target == null && srv != null) {
+            if (srv.radxaWindow != null) {
+                target = HudNavConfig.PROFILE_BT_HUD;
+            } else if (srv.mirrorWindow != null) {
+                target = HudNavConfig.PROFILE_MIRROR_HUD;
+            }
+        }
+        if (HudNavConfig.PROFILE_BT_HUD.equals(target)) {
+            HudNavConfig.saveForBtHud(ctx, cfg);
+            if (srv != null) {
+                HudNavWindow aw = srv.activeWindow;
+                if (aw != null) aw.updateConfig(cfg);
+                HudNavWindow rw = srv.radxaWindow;
+                if (rw != null) rw.updateConfig(cfg);
+            }
+        } else if (HudNavConfig.PROFILE_MIRROR_HUD.equals(target)) {
+            HudNavConfig.saveForMirrorHud(ctx, cfg);
+            if (srv != null) {
+                HudNavWindow mw = srv.mirrorWindow;
+                if (mw != null) mw.updateConfig(cfg);
+            }
+        } else {
+            HudNavConfig.save(ctx, cfg);
+            if (srv != null) {
+                HudNavWindow aw = srv.activeWindow;
+                if (aw != null) aw.updateConfig(cfg);
+                HudNavWindow rw = srv.radxaWindow;
+                if (rw != null) rw.updateConfig(cfg);
+                HudNavWindow mw = srv.mirrorWindow;
+                if (mw != null) mw.updateConfig(cfg);
+            }
         }
     }
 
     /**
-     * Parses external {@code hud_cfg} JSON using the car's currently saved config as fallback so
-     * custom Display 0 drag-and-pinch {@code mirrorCanvas*} bounds are preserved unless the sender
-     * explicitly specifies new canvas coordinates.
+     * Parses external {@code hud_cfg} JSON using the target profile's currently saved config as
+     * fallback so custom Display 0 drag-and-pinch {@code mirrorCanvas*} bounds are preserved
+     * and BT HUD / Mirror HUD profiles never overwrite each other.
      */
     public static void applyExternalConfigJson(Context ctx, String json) {
         if (ctx == null || json == null || json.trim().isEmpty()) return;
-        HudNavConfig existing = HudNavConfig.load(ctx);
+        String profile = HudNavConfig.extractProfile(json);
+        HudNavServer srv = instance;
+        if (profile == null && srv != null) {
+            if (srv.radxaWindow != null) {
+                profile = HudNavConfig.PROFILE_BT_HUD;
+            } else if (srv.mirrorWindow != null) {
+                profile = HudNavConfig.PROFILE_MIRROR_HUD;
+            }
+        }
+        HudNavConfig existing;
+        if (HudNavConfig.PROFILE_BT_HUD.equals(profile)) {
+            existing = HudNavConfig.loadForBtHud(ctx);
+        } else if (HudNavConfig.PROFILE_MIRROR_HUD.equals(profile)) {
+            existing = HudNavConfig.loadForMirrorHud(ctx);
+        } else {
+            existing = HudNavConfig.load(ctx);
+        }
         HudNavConfig merged = HudNavConfig.fromJson(json, existing);
-        applyExternalConfig(ctx, merged);
-        BlackBox.note("HUD 配置已同步: pos=" + merged.posXPct + "," + merged.posYPct
+        applyExternalConfig(ctx, merged, profile);
+        BlackBox.note("HUD config synced [" + (profile != null ? profile : "default")
+                + "]: pos=" + merged.posXPct + "," + merged.posYPct
                 + " size=" + merged.widthPct + "x" + merged.heightPct
                 + " z=" + merged.mapZoomPct + "% op=" + merged.opacityPct
                 + "% boost=" + merged.brightnessBoostDayPct + "/" + merged.brightnessBoostNightPct
+                + "% crush=" + merged.blackCrush
                 + "% canvas=" + merged.mirrorCanvasWidthPct + "x" + merged.mirrorCanvasHeightPct + "%");
     }
 
@@ -134,19 +190,19 @@ public final class HudNavServer implements ScreenState.Listener {
         if (srv == null) return;
         HudNavWindow mw = srv.mirrorWindow;
         if (mw != null) {
-            HudNavConfig cur = HudNavConfig.load(ctx);
+            HudNavConfig cur = HudNavConfig.loadForMirrorHud(ctx);
             mw.updateConfig(cur.withMirrorCanvas(xPct, yPct, widthPct, heightPct));
         }
     }
 
-    /** Re-applies the persisted {@link HudNavConfig} to the active Mirror HUD (e.g. on editor cancel). */
+    /** Re-applies the persisted Mirror HUD {@link HudNavConfig} to the active Mirror HUD (e.g. on editor cancel). */
     public static void restoreSavedConfigToMirror(Context ctx) {
         if (ctx == null) return;
         HudNavServer srv = instance;
         if (srv == null) return;
         HudNavWindow mw = srv.mirrorWindow;
         if (mw != null) {
-            mw.updateConfig(HudNavConfig.load(ctx));
+            mw.updateConfig(HudNavConfig.loadForMirrorHud(ctx));
         }
     }
 
@@ -181,7 +237,48 @@ public final class HudNavServer implements ScreenState.Listener {
         synchronized (LOCK) {
             if (srv.mirrorWindow == window) {
                 srv.mirrorWindow = null;
-                if (srv.activeWindow == null) {
+                if (srv.activeWindow == null && srv.radxaWindow == null) {
+                    shouldReleaseTel = true;
+                }
+            }
+        }
+        if (shouldReleaseTel) {
+            srv.releaseDayNightTelemetry();
+        }
+    }
+
+    /** Registers the Radxa cluster {@link HudNavWindow} for Day/Night, blind-spot fade, and live BT config. */
+    static void registerRadxaWindow(Context ctx, HudNavWindow window) {
+        if (window == null) return;
+        HudNavServer srv = instance;
+        if (srv == null && ctx != null) {
+            Context app = ctx.getApplicationContext();
+            if (app instanceof Application) {
+                install((Application) app);
+                srv = instance;
+            }
+        }
+        if (srv == null) return;
+        synchronized (LOCK) {
+            srv.radxaWindow = window;
+        }
+        srv.acquireDayNightTelemetry();
+        window.setNight(srv.nightMode);
+        window.setSideViewActive(srv.sideViewActive);
+        window.setSideViewCutoutBounds(
+                srv.sideViewLeftRect, srv.sideViewLeftAlpha,
+                srv.sideViewRightRect, srv.sideViewRightAlpha);
+    }
+
+    /** Unregisters the Radxa cluster {@link HudNavWindow} and releases telemetry if idle. */
+    static void unregisterRadxaWindow(HudNavWindow window) {
+        HudNavServer srv = instance;
+        if (srv == null || window == null) return;
+        boolean shouldReleaseTel = false;
+        synchronized (LOCK) {
+            if (srv.radxaWindow == window) {
+                srv.radxaWindow = null;
+                if (srv.activeWindow == null && srv.mirrorWindow == null) {
                     shouldReleaseTel = true;
                 }
             }
@@ -387,18 +484,6 @@ public final class HudNavServer implements ScreenState.Listener {
     }
 
     private void handleClientReplaced(Socket client, long gen) {
-        Socket prev;
-        HudNavWindow prevWindow;
-        synchronized (LOCK) {
-            prev = activeClient;
-            activeClient = client;
-            prevWindow = activeWindow;
-            activeWindow = null;
-        }
-        closeQuietly(prev);
-        if (prevWindow != null) {
-            prevWindow.detachSync(1_000L);
-        }
         Thread t = new Thread(() -> serveClient(client, gen), "hud-nav-client");
         t.setDaemon(true);
         t.start();
@@ -433,7 +518,9 @@ public final class HudNavServer implements ScreenState.Listener {
                 sendStatus.onStatus("rejected: first packet not AUTH");
                 return;
             }
-            String token = extractAuthToken(authPkt.payloadUtf8());
+            String authUtf8 = authPkt.payloadUtf8();
+            String token = extractAuthToken(authUtf8);
+            boolean isProbe = extractAuthProbe(authUtf8);
             String expectedTopic = AlertStore.of(appCtx).topic();
             if (!CarBtBridgeServer.verifyAuthToken(expectedTopic, token)) {
                 AppLog.w(TAG, "HUD client rejected: auth token mismatch");
@@ -442,10 +529,33 @@ public final class HudNavServer implements ScreenState.Listener {
             }
 
             Display hudDisplay = HudScreen.find(appCtx);
+            if (isProbe) {
+                int displayId = hudDisplay != null ? hudDisplay.getDisplayId() : -1;
+                boolean streaming = hasActiveTcpClient();
+                sendStatus.onStatus("pong:display=" + displayId + ";streaming=" + streaming);
+                return;
+            }
             if (hudDisplay == null) {
                 BlackBox.note("HUD AR导航：未找到 Display 3（HUD 关闭或不可用）");
                 sendStatus.onStatus("Display 3 not found (HUD off)");
                 return;
+            }
+
+            // Authenticated real streaming client: now replace any previous client/window cleanly.
+            Socket prevClient;
+            HudNavWindow prevWindow;
+            synchronized (LOCK) {
+                if (!listening || gen != generation) {
+                    return;
+                }
+                prevClient = activeClient;
+                activeClient = socket;
+                prevWindow = activeWindow;
+                activeWindow = null;
+            }
+            closeQuietly(prevClient);
+            if (prevWindow != null) {
+                prevWindow.detachSync(1_000L);
             }
 
             // Yield Experimental HUD Mirror if running so Display 3 never has two windows stacked.
@@ -495,6 +605,10 @@ public final class HudNavServer implements ScreenState.Listener {
                     case HudNavProtocol.TYPE_STOP: {
                         AppLog.i(TAG, "OpenZeekr HUD stream received TYPE_STOP -> detaching immediately");
                         stoppedCleanly = true;
+                        break;
+                    }
+                    case HudNavProtocol.TYPE_PING: {
+                        sendStatus.onStatus("pong:" + pkt.payloadUtf8());
                         break;
                     }
                     case HudNavProtocol.TYPE_CONFIG: {
@@ -551,7 +665,7 @@ public final class HudNavServer implements ScreenState.Listener {
                 }
                 if (window != null && activeWindow == window) {
                     activeWindow = null;
-                    if (mirrorWindow == null) {
+                    if (mirrorWindow == null && radxaWindow == null) {
                         shouldReleaseTel = true;
                     }
                 }
@@ -566,11 +680,15 @@ public final class HudNavServer implements ScreenState.Listener {
     }
 
     private HudNavWindow createWindowOnMain(Display hudDisplay, HudNavWindow.StatusCallback cb) {
+        return createWindowOnMainStatic(appCtx, hudDisplay, cb);
+    }
+
+    static HudNavWindow createWindowOnMainStatic(Context ctx, Display hudDisplay, HudNavWindow.StatusCallback cb) {
         final java.util.concurrent.atomic.AtomicReference<HudNavWindow> ref = new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             try {
-                ref.set(new HudNavWindow(appCtx, hudDisplay, cb));
+                ref.set(new HudNavWindow(ctx, hudDisplay, cb));
             } catch (Throwable t) {
                 AppLog.e(TAG, "Failed to construct HudNavWindow on main thread", t);
             } finally {
@@ -617,6 +735,8 @@ public final class HudNavServer implements ScreenState.Listener {
             nightMode = night;
             HudNavWindow aw = activeWindow;
             if (aw != null) aw.setNight(night);
+            HudNavWindow rw = radxaWindow;
+            if (rw != null) rw.setNight(night);
             HudNavWindow mw = mirrorWindow;
             if (mw != null) mw.setNight(night);
         }
@@ -634,6 +754,18 @@ public final class HudNavServer implements ScreenState.Listener {
         } catch (Throwable ignored) {
         }
         return "";
+    }
+
+    static boolean extractAuthProbe(String json) {
+        if (json == null || json.trim().isEmpty()) return false;
+        try {
+            JsonElement el = JsonParser.parseString(json);
+            if (!el.isJsonObject()) return false;
+            JsonObject o = el.getAsJsonObject();
+            return o.has("probe") && o.get("probe").isJsonPrimitive() && o.get("probe").getAsBoolean();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void closeQuietly(ServerSocket ss) {

@@ -205,7 +205,7 @@ public class HudMirrorService extends Service {
         ScreenState.addListener(screenListener);
 
         hudWindow = new HudNavWindow(this, hudDisplay, msg -> AppLog.d(TAG, "HUD mirror: " + msg));
-        HudNavConfig persisted = HudNavConfig.load(this);
+        HudNavConfig persisted = HudNavConfig.loadForMirrorHud(this);
         hudWindow.updateConfig(persisted);
         hudWindow.enableMirrorMode(mirrorWidth, mirrorHeight, surfaceListener);
         HudNavServer.registerMirrorWindow(this, hudWindow);
