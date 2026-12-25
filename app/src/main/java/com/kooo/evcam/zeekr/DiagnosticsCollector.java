@@ -84,6 +84,7 @@ public final class DiagnosticsCollector {
         timings.run("vehicle signals", () -> appendVehicleSignals(sb));
         timings.run("remote bridge", () -> appendRemoteBridge(sb, context));
         timings.run("ihvac seat/vent", () -> appendHvacSeatVentProbe(sb));
+        timings.run("rain/wiper probe", () -> appendRainWiperProbe(sb));
         timings.run("lane transforms", () -> appendLaneTransforms(sb, context));
         timings.run("share", () -> com.kooo.evcam.share.ShareDiagnostics.appendTo(sb, context));
         timings.run("recordings", () -> RecentRecordings.appendTo(sb, context));
@@ -1405,6 +1406,13 @@ public final class DiagnosticsCollector {
     private static void appendHvacSeatVentProbe(StringBuilder sb) {
         sb.append("## IHvac SEAT/VENT Constants & Live Driver Readback").append('\n');
         sb.append(com.kooo.evcam.button.CarMoves.hvacSeatVentDiagnostics(
+                com.kooo.evcam.telemetry.Telemetry.get().carAccess()));
+        sb.append('\n');
+    }
+
+    private static void appendRainWiperProbe(StringBuilder sb) {
+        sb.append("## ECARX Rain & Wiper Probe (Calibration)").append('\n');
+        sb.append(com.kooo.evcam.button.CarMoves.rainWiperDiagnostics(
                 com.kooo.evcam.telemetry.Telemetry.get().carAccess()));
         sb.append('\n');
     }

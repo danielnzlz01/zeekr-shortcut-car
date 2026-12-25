@@ -82,12 +82,23 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
      */
     static final float DEPARTURE_DISTANCE_M = 50.0f;
     static final float TRAFFIC_CREEP_MIN_SPEED_KMH = 0.5f;
-    /** Grace period after an automated open/close while the shade motor finishes moving. */
-    static final long MANUAL_OVERRIDE_GRACE_MS = 15_000L;
+    /** Grace period after an automated open/close while the shade motor finishes moving (Zeekr 7X takes ~18-22 s). */
+    static final long MANUAL_OVERRIDE_GRACE_MS = 30_000L;
+    /** Extended directional grace window: ignore steps still moving monotonically toward our commanded target. */
+    static final long MANUAL_OVERRIDE_DIRECTIONAL_GRACE_MS = 45_000L;
+    /** Minimum post-command settle time before opposite-direction movement counts as a manual interruption. */
+    static final long MANUAL_REVERSE_SETTLE_MS = 5_000L;
     /** Continuous active rain/wiper duration required before auto-opening the sunshade (ignores washer bursts). */
     static final long RAIN_SUSTAIN_MS = 25_000L;
     /** Poll interval for best-effort ECARX rain/wiper sensor check while driving in daytime. */
     private static final long RAIN_POLL_INTERVAL_MS = 5_000L;
+    /** Faster passive poll interval while collecting Zeekr 7X wiper/rain calibration transitions. */
+    private static final long RAIN_CALIBRATION_POLL_INTERVAL_MS = 2_000L;
+    /**
+     * Gate for automatic rain/wiper sunshade actuation: temporarily disabled while calibrating the
+     * exact Zeekr 7X ECARX wiper/rain enum values via passive transition logging in DiagnosticsCollector.
+     */
+    static final boolean RAIN_OPEN_CALIBRATED = false;
     /** Default hot-cabin ceiling (°C) above which rain/wiper auto-open is skipped. */
     static final int RAIN_OPEN_MAX_CABIN_C = 30;
     private static final int MAX_RETRIES_PER_CYCLE = 2;
@@ -130,6 +141,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     private int retryCount;
     private String lastDeferredCoveredZone = "";
     private Integer lastObservedShadeStep;
+    private Integer lastAutoShadeTargetStep;
     private volatile boolean manualOverrideActive;
     private boolean nightHandledThisSession;
     private long lastAutoShadeActuatedElapsedMs;
@@ -153,6 +165,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
     public static void clearManualOverride() {
         INSTANCE.manualOverrideActive = false;
         INSTANCE.lastAutoShadeActuatedElapsedMs = SystemClock.elapsedRealtime();
+        INSTANCE.lastAutoShadeTargetStep = null;
     }
 
     /** Pure provenance helper: true when the offline rain/wiper watcher opened the shade today. */
@@ -217,20 +230,49 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         return readLiveSunshadeStep();
     }
 
-    /** Pure detector: true when the sunshade moved meaningfully outside our own automation grace window. */
+    /** Backwards-compatible pure detector without target-step awareness. */
     static boolean detectManualShadeChange(Integer prevStep, Integer curStep, boolean inFlight,
                                            long nowElapsedMs, long lastAutoActuatedElapsedMs) {
+        return detectManualShadeChange(prevStep, curStep, inFlight, nowElapsedMs,
+                lastAutoActuatedElapsedMs, null);
+    }
+
+    /**
+     * Pure detector: true when the sunshade moved meaningfully outside our own automation travel.
+     * Ignores steps moving monotonically toward {@code autoTargetStep} (1 or 26) for up to
+     * {@value #MANUAL_OVERRIDE_DIRECTIONAL_GRACE_MS} ms while still catching a driver who reverses
+     * direction mid-travel after {@value #MANUAL_REVERSE_SETTLE_MS} ms.
+     */
+    static boolean detectManualShadeChange(Integer prevStep, Integer curStep, boolean inFlight,
+                                           long nowElapsedMs, long lastAutoActuatedElapsedMs,
+                                           Integer autoTargetStep) {
         if (prevStep == null || curStep == null || inFlight) {
             return false;
         }
         if (prevStep < 1 || prevStep > 26 || curStep < 1 || curStep > 26) {
             return false;
         }
-        if (lastAutoActuatedElapsedMs > 0L
-                && (nowElapsedMs - lastAutoActuatedElapsedMs) < MANUAL_OVERRIDE_GRACE_MS) {
+        int delta = curStep - prevStep;
+        int absDelta = Math.abs(delta);
+        if (absDelta < 3) {
             return false;
         }
-        return Math.abs(curStep - prevStep) >= 3;
+        if (lastAutoActuatedElapsedMs > 0L) {
+            long sinceAutoMs = nowElapsedMs - lastAutoActuatedElapsedMs;
+            boolean movingTowardTarget = autoTargetStep != null
+                    && ((autoTargetStep <= 1 && delta < 0) || (autoTargetStep >= 26 && delta > 0));
+            boolean movingAwayFromTarget = autoTargetStep != null
+                    && ((autoTargetStep <= 1 && delta > 0) || (autoTargetStep >= 26 && delta < 0));
+            if (sinceAutoMs < MANUAL_OVERRIDE_GRACE_MS) {
+                // Inside 30 s motor-travel grace: only flag a clear opposite-direction driver reversal
+                // after the initial settle window.
+                return movingAwayFromTarget && sinceAutoMs >= MANUAL_REVERSE_SETTLE_MS && absDelta >= 4;
+            }
+            if (sinceAutoMs < MANUAL_OVERRIDE_DIRECTIONAL_GRACE_MS && movingTowardTarget) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Pure gate for opening the sunshade immediately on sustained daytime rain/wiper activity. */
@@ -289,7 +331,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         Context appCtx = context.getApplicationContext();
         INSTANCE.main.post(() -> {
             INSTANCE.lastAutoShadeActuatedElapsedMs = SystemClock.elapsedRealtime();
-            INSTANCE.lastObservedShadeStep = open ? 26 : 1;
+            INSTANCE.lastAutoShadeTargetStep = open ? 26 : 1;
             AutoSunshadeStore store = AutoSunshadeStore.of(appCtx);
             long nowMs = System.currentTimeMillis();
             SolarTimes.Evaluation solar = SolarTimes.evaluateByElevation(
@@ -539,6 +581,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             nightHandledThisSession = false;
             retryCycleKey = "";
             retryCount = 0;
+            lastAutoShadeTargetStep = null;
             driveMovingSinceElapsedMs = 0L;
             lastDriveDistanceSampleElapsedMs = 0L;
             driveForwardDistanceM = 0f;
@@ -568,6 +611,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 retryCycleKey = "";
                 retryCount = 0;
                 lastObservedShadeStep = null;
+                lastAutoShadeTargetStep = null;
                 rainWiperActiveSinceElapsedMs = 0L;
                 driveMovingSinceElapsedMs = 0L;
                 lastDriveDistanceSampleElapsedMs = 0L;
@@ -747,9 +791,12 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
 
         inFlight = true;
         lastAttemptElapsedMs = elapsed;
+        lastAutoShadeActuatedElapsedMs = elapsed;
+        lastAutoShadeTargetStep = 1;
         BlackBox.note("自动遮阳帘：停车哨兵日出到达，离线关闭未关闭的遮阳帘 (" + decision.cycleKey + ")");
         CarMoves.runRemote(app, "auto_sunshade_parked_close", CarMoves.sunshade(false), (res, detail) -> main.post(() -> {
             inFlight = false;
+            lastAutoShadeActuatedElapsedMs = SystemClock.elapsedRealtime();
             String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
             if (res == CarMoves.Result.DONE) {
                 retryCount = 0;
@@ -953,11 +1000,11 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         }
         long nowElapsed = SystemClock.elapsedRealtime();
         if (detectManualShadeChange(lastObservedShadeStep, curStep, inFlight, nowElapsed,
-                lastAutoShadeActuatedElapsedMs)) {
+                lastAutoShadeActuatedElapsedMs, lastAutoShadeTargetStep)) {
             if (!manualOverrideActive) {
                 manualOverrideActive = true;
-                BlackBox.note("自动遮阳帘：检测到车内手动调节遮阳帘（" + lastObservedShadeStep
-                        + " -> " + curStep + "），本行程暂停自动开合");
+                BlackBox.note("Auto-Sunshade: manual shade adjustment detected ("
+                        + lastObservedShadeStep + " -> " + curStep + "), pausing automation for this drive");
             }
         }
         lastObservedShadeStep = curStep;
@@ -967,9 +1014,28 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
      * Best-effort daytime rain/wiper watcher: opens the sunshade offline when ECARX front wipers
      * or rain sensor stay continuously active for {@value #RAIN_SUSTAIN_MS} ms (ignoring short
      * windshield-washer wipes) while the shade is closed and cabin isn't hot.
+     *
+     * <p>While {@link #RAIN_OPEN_CALIBRATED} is {@code false}, runs passive baseline/transition
+     * sampling across all readable ECARX {@code WIPER}/{@code RAIN} properties without actuating
+     * the sunshade so exact Zeekr 7X enum values can be verified in DiagnosticsCollector.</p>
      */
     private void maybeCheckRainWiperOpen(SolarTimes.Evaluation precomputedSolar, Integer precomputedStep) {
-        if (!watching || app == null || inFlight || rainCheckInFlight || manualOverrideActive || !isAwakeInCar()) {
+        if (!watching || app == null || rainCheckInFlight || !isAwakeInCar()) {
+            return;
+        }
+        if (!RAIN_OPEN_CALIBRATED) {
+            rainWiperActiveSinceElapsedMs = 0L;
+            long nowElapsed = SystemClock.elapsedRealtime();
+            if (lastRainPollElapsedMs > 0L
+                    && (nowElapsed - lastRainPollElapsedMs) < RAIN_CALIBRATION_POLL_INTERVAL_MS) {
+                return;
+            }
+            lastRainPollElapsedMs = nowElapsed;
+            rainCheckInFlight = true;
+            CarMoves.sampleAllRainWiperChanges(app, () -> rainCheckInFlight = false);
+            return;
+        }
+        if (inFlight || manualOverrideActive) {
             return;
         }
         AutoSunshadeStore store = AutoSunshadeStore.of(app);
@@ -1022,6 +1088,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             }
             inFlight = true;
             lastAutoShadeActuatedElapsedMs = cbElapsed;
+            lastAutoShadeTargetStep = 26;
             rainWiperActiveSinceElapsedMs = 0L;
             BlackBox.note("自动遮阳帘：持续雨刮/雨量传感器触发（≥25s），行车打开遮阳帘 (" + dayKey + ")");
             CarMoves.runRemote(app, "auto_sunshade_rain_open", CarMoves.sunshade(true), (res, detail) -> main.post(() -> {
@@ -1029,7 +1096,6 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
                 lastAutoShadeActuatedElapsedMs = SystemClock.elapsedRealtime();
                 String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
                 if (res == CarMoves.Result.DONE) {
-                    lastObservedShadeStep = 26;
                     liveStore.markDayClosed(dayKey);
                     liveStore.markNightOpened(dayKey);
                     liveStore.markRainOpenedDay(dayKey);
@@ -1128,6 +1194,7 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
         inFlight = true;
         lastAttemptElapsedMs = elapsed;
         lastAutoShadeActuatedElapsedMs = elapsed;
+        lastAutoShadeTargetStep = open ? 26 : 1;
         final String cycleKey = decision.cycleKey;
         String label = open ? "auto_sunshade_open" : "auto_sunshade_close";
         BlackBox.note("自动遮阳帘：" + (open ? "日落后行车打开遮阳帘" : "日出后关闭遮阳帘")
@@ -1138,7 +1205,6 @@ public final class AutoSunshade implements ScreenState.Listener, Telemetry.Liste
             String nowClock = SolarTimes.formatTime(System.currentTimeMillis(), TimeZone.getDefault());
             if (res == CarMoves.Result.DONE) {
                 retryCount = 0;
-                lastObservedShadeStep = open ? 26 : 1;
                 if (open) {
                     nightHandledThisSession = true;
                     store.markNightOpened(cycleKey);

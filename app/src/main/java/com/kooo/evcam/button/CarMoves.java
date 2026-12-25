@@ -2083,6 +2083,11 @@ public final class CarMoves {
 
     private static volatile java.util.Map<String, Integer> cachedRainWiperFields;
     private static volatile java.util.List<java.util.Map.Entry<String, Integer>> cachedReadableRainWiperIds;
+    private static volatile java.util.List<java.util.Map.Entry<String, Integer>> cachedAllReadableRainWiperIds;
+    private static final Object RAIN_LOG_LOCK = new Object();
+    private static final int RAIN_TRANSITION_LOG_MAX = 80;
+    private static final java.util.Map<String, String> rainLastSeenValues = new java.util.LinkedHashMap<>();
+    private static final java.util.ArrayDeque<String> rainTransitionLog = new java.util.ArrayDeque<>();
 
     /** Reflects {@code public static int} fields containing {@code WIPER} or {@code RAIN} across ECARX car interfaces. */
     static java.util.Map<String, Integer> discoverRainWiperConstants() {
@@ -2093,6 +2098,7 @@ public final class CarMoves {
         java.util.TreeMap<String, Integer> found = new java.util.TreeMap<>();
         String[] classNames = {
                 "com.ecarx.xui.adaptapi.car.sensor.ISensor",
+                "com.ecarx.xui.adaptapi.car.sensor.ISensorEvent",
                 "com.ecarx.xui.adaptapi.car.vehicle.IVehicle",
                 "com.ecarx.xui.adaptapi.car.vehicle.IBcm",
                 "com.ecarx.xui.adaptapi.car.vehicle.IWiper"
@@ -2172,7 +2178,103 @@ public final class CarMoves {
         return false;
     }
 
-    /** Diagnostic dump of all discovered ECARX {@code WIPER}/{@code RAIN} constants and live readbacks. */
+    private static String formatRainWiperSample(Integer rawInt, Float rawFloat) {
+        boolean hasInt = rawInt != null && rawInt != 0xFF && rawInt != -1 && rawInt != Integer.MIN_VALUE;
+        boolean hasFloat = rawFloat != null && !Float.isNaN(rawFloat) && !Float.isInfinite(rawFloat);
+        if (hasInt && hasFloat) {
+            return hex(rawInt) + "(" + rawInt + ")/" + String.format(Locale.US, "%.2f", rawFloat);
+        }
+        if (hasInt) {
+            return hex(rawInt) + "(" + rawInt + ")";
+        }
+        if (hasFloat) {
+            return String.format(Locale.US, "%.2f", rawFloat);
+        }
+        return null;
+    }
+
+    /** Records initial dry baseline and every subsequent value transition in an in-memory ring buffer. */
+    static void recordRainWiperObservation(String qname, String formattedValue) {
+        if (qname == null || formattedValue == null) {
+            return;
+        }
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date());
+        synchronized (RAIN_LOG_LOCK) {
+            String prev = rainLastSeenValues.get(qname);
+            if (prev == null) {
+                rainLastSeenValues.put(qname, formattedValue);
+                if (rainTransitionLog.size() >= RAIN_TRANSITION_LOG_MAX) {
+                    rainTransitionLog.pollFirst();
+                }
+                rainTransitionLog.addLast(ts + "  BASE    " + qname + " = " + formattedValue);
+            } else if (!prev.equals(formattedValue)) {
+                rainLastSeenValues.put(qname, formattedValue);
+                if (rainTransitionLog.size() >= RAIN_TRANSITION_LOG_MAX) {
+                    rainTransitionLog.pollFirst();
+                }
+                rainTransitionLog.addLast(ts + "  CHANGE  " + qname + ": " + prev + " -> " + formattedValue);
+            }
+        }
+    }
+
+    /**
+     * Passive calibration sampler: reads every readable ECARX {@code WIPER}/{@code RAIN}
+     * {@code _FUNC_} / {@code SENSOR_TYPE_} property (without filtering candidates) on the
+     * {@code SmartButtonCar} worker thread and logs any value transitions for DiagnosticsCollector.
+     */
+    public static void sampleAllRainWiperChanges(Context app, Runnable onDone) {
+        Handler h = handler();
+        Handler back = main;
+        h.post(() -> {
+            CarAccess access = Telemetry.get().carAccess();
+            if (access != null && !UserExit.isExited(app)) {
+                int all = CarNames.zone(CarNames.ALL);
+                java.util.List<java.util.Map.Entry<String, Integer>> cachedList = cachedAllReadableRainWiperIds;
+                Iterable<java.util.Map.Entry<String, Integer>> candidates =
+                        cachedList != null ? cachedList : discoverRainWiperConstants().entrySet();
+                java.util.List<java.util.Map.Entry<String, Integer>> discoveredReadable =
+                        cachedList == null ? new ArrayList<>() : null;
+                for (java.util.Map.Entry<String, Integer> e : candidates) {
+                    String qname = e.getKey();
+                    if (cachedList == null
+                            && !qname.contains("SENSOR_TYPE_")
+                            && !qname.contains("_FUNC_")) {
+                        continue;
+                    }
+                    int id = e.getValue();
+                    Integer rawInt = null;
+                    Float rawFloat = null;
+                    try {
+                        if (qname.startsWith("ISensor.")) {
+                            rawInt = access.sensorEvent(id);
+                            rawFloat = access.sensor(id);
+                        } else {
+                            rawInt = access.read(id, all);
+                            if (rawInt == null) {
+                                rawInt = access.read(id);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    String formatted = formatRainWiperSample(rawInt, rawFloat);
+                    if (formatted != null) {
+                        if (discoveredReadable != null) {
+                            discoveredReadable.add(e);
+                        }
+                        recordRainWiperObservation(qname, formatted);
+                    }
+                }
+                if (discoveredReadable != null && !discoveredReadable.isEmpty()) {
+                    cachedAllReadableRainWiperIds = java.util.Collections.unmodifiableList(discoveredReadable);
+                }
+            }
+            if (onDone != null) {
+                back.post(onDone);
+            }
+        });
+    }
+
+    /** Diagnostic dump of all discovered ECARX {@code WIPER}/{@code RAIN} constants, live readbacks, and transitions. */
     public static String rainWiperDiagnostics(CarAccess access) {
         java.util.Map<String, Integer> fields = discoverRainWiperConstants();
         if (fields.isEmpty()) {
@@ -2180,39 +2282,63 @@ public final class CarMoves {
         }
         int all = CarNames.zone(CarNames.ALL);
         StringBuilder sb = new StringBuilder();
-        int count = 0;
+        StringBuilder enumSb = new StringBuilder();
+        int enumCount = 0;
         for (java.util.Map.Entry<String, Integer> e : fields.entrySet()) {
             String qname = e.getKey();
             int id = e.getValue();
             boolean isFuncOrSensor = qname.contains("SENSOR_TYPE_") || qname.contains("_FUNC_");
-            if (!isFuncOrSensor && count > 40) {
+            if (!isFuncOrSensor) {
+                if (enumCount < 120) {
+                    enumCount++;
+                    enumSb.append("  ").append(qname).append(" = ").append(hex(id))
+                            .append(" (").append(id).append(")\n");
+                }
                 continue;
             }
-            count++;
             sb.append("  ").append(qname).append(" = ").append(hex(id));
-            if (access != null && isFuncOrSensor) {
+            if (isWiperOrRainRuntimeCandidate(qname)) {
+                sb.append(" [cand]");
+            }
+            if (access != null) {
+                Integer rawInt = null;
+                Float rawFloat = null;
                 if (qname.startsWith("ISensor.")) {
-                    Integer ev = null;
-                    Float fv = null;
-                    try { ev = access.sensorEvent(id); } catch (Throwable ignored) {}
-                    try { fv = access.sensor(id); } catch (Throwable ignored) {}
-                    if (ev != null || fv != null) {
-                        sb.append("  [ev=").append(ev != null ? hex(ev) + "(" + ev + ")" : "null")
-                                .append(" val=").append(fv != null ? String.format(Locale.US, "%.2f", fv) : "null")
+                    try { rawInt = access.sensorEvent(id); } catch (Throwable ignored) {}
+                    try { rawFloat = access.sensor(id); } catch (Throwable ignored) {}
+                    if (rawInt != null || rawFloat != null) {
+                        sb.append("  [ev=").append(rawInt != null ? hex(rawInt) + "(" + rawInt + ")" : "null")
+                                .append(" val=").append(rawFloat != null ? String.format(Locale.US, "%.2f", rawFloat) : "null")
                                 .append(']');
                     }
                 } else {
-                    Integer v = null;
-                    try { v = access.read(id, all); } catch (Throwable ignored) {}
-                    if (v == null) {
-                        try { v = access.read(id); } catch (Throwable ignored) {}
+                    try { rawInt = access.read(id, all); } catch (Throwable ignored) {}
+                    if (rawInt == null) {
+                        try { rawInt = access.read(id); } catch (Throwable ignored) {}
                     }
-                    if (v != null) {
-                        sb.append("  [val=").append(hex(v)).append(" (").append(v).append(")]");
+                    if (rawInt != null) {
+                        sb.append("  [val=").append(hex(rawInt)).append(" (").append(rawInt).append(")]");
                     }
+                }
+                if (isWiperOrRainRuntimeCandidate(qname) && isWiperOrRainReadingActive(id, rawInt, rawFloat)) {
+                    sb.append("  <-- NAIVE_ACTIVE");
                 }
             }
             sb.append('\n');
+        }
+        if (enumCount > 0) {
+            sb.append("\n  Enum Value Constants (").append(enumCount).append("):\n");
+            sb.append(enumSb);
+        }
+        sb.append("\n  Observed Baseline & Transitions (session ring buffer):\n");
+        synchronized (RAIN_LOG_LOCK) {
+            if (rainTransitionLog.isEmpty()) {
+                sb.append("  (none captured yet)\n");
+            } else {
+                for (String line : rainTransitionLog) {
+                    sb.append("  ").append(line).append('\n');
+                }
+            }
         }
         return sb.toString();
     }
@@ -2268,6 +2394,7 @@ public final class CarMoves {
                         if (discoveredReadable != null) {
                             discoveredReadable.add(e);
                         }
+                        recordRainWiperObservation(qname, formatRainWiperSample(rawInt, rawFloat));
                         if (isWiperOrRainReadingActive(id, rawInt, rawFloat)) {
                             anyActive = true;
                             if (cachedList != null) {

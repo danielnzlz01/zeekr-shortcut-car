@@ -239,19 +239,40 @@ public class AutoSunshadeTest {
 
     @Test
     public void manualOverrideDetectionRespectsGraceWindowAndStepThreshold() {
-        long now = 50_000L;
-        // Outside grace window, moved by >= 3 steps -> manual override detected!
-        assertTrue(AutoSunshade.detectManualShadeChange(26, 1, false, now, now - 20_000L));
+        long now = 100_000L;
+        // Outside 30s grace window (no target), moved by >= 3 steps -> manual override detected!
+        assertTrue(AutoSunshade.detectManualShadeChange(26, 1, false, now, now - 35_000L));
         assertTrue(AutoSunshade.detectManualShadeChange(10, 13, false, now, 0L));
         // Small sensor jitter (< 3 steps) -> ignored
         assertFalse(AutoSunshade.detectManualShadeChange(10, 12, false, now, 0L));
-        // Within 15s post-automation grace window -> ignored (our own motor moving)
+        // Within 30s post-automation grace window -> ignored (our own motor moving)
         assertFalse(AutoSunshade.detectManualShadeChange(26, 1, false, now, now - 10_000L));
+        assertFalse(AutoSunshade.detectManualShadeChange(10, 6, false, now, now - 16_000L));
+        assertFalse(AutoSunshade.detectManualShadeChange(23, 26, false, now, now - 25_000L));
         // While automation is actively in flight -> ignored
         assertFalse(AutoSunshade.detectManualShadeChange(26, 1, true, now, 0L));
         // Out-of-range / null steps -> ignored
         assertFalse(AutoSunshade.detectManualShadeChange(null, 10, false, now, 0L));
         assertFalse(AutoSunshade.detectManualShadeChange(0, 10, false, now, 0L));
+    }
+
+    @Test
+    public void manualOverrideDirectionalTargetDistinguishesSlowMotorFromDriverReversal() {
+        long now = 100_000L;
+        // Slow automated close (target=1): moving 10 -> 6 at 16s or even 35s is STILL our own motor!
+        assertFalse(AutoSunshade.detectManualShadeChange(10, 6, false, now, now - 16_000L, 1));
+        assertFalse(AutoSunshade.detectManualShadeChange(6, 1, false, now, now - 35_000L, 1));
+        // Slow automated open (target=26): moving 23 -> 26 at 18s or 38s is STILL our own motor!
+        assertFalse(AutoSunshade.detectManualShadeChange(23, 26, false, now, now - 18_000L, 26));
+        assertFalse(AutoSunshade.detectManualShadeChange(23, 26, false, now, now - 38_000L, 26));
+        // Driver interrupts an automated close by pressing OPEN after settle window (10 -> 15 at 12s) -> detected!
+        assertTrue(AutoSunshade.detectManualShadeChange(10, 15, false, now, now - 12_000L, 1));
+        // Driver interrupts an automated open by pressing CLOSE after settle window (18 -> 12 at 12s) -> detected!
+        assertTrue(AutoSunshade.detectManualShadeChange(18, 12, false, now, now - 12_000L, 26));
+        // Early CAN settle bounce (< 5s) does NOT false-trip reversal
+        assertFalse(AutoSunshade.detectManualShadeChange(10, 15, false, now, now - 3_000L, 1));
+        // After 45s extended directional grace, any >= 3 step move counts as manual
+        assertTrue(AutoSunshade.detectManualShadeChange(10, 6, false, now, now - 46_000L, 1));
     }
 
     @Test
