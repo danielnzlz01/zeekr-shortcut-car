@@ -566,6 +566,7 @@ public final class CarBtBridgeServer {
                     closeQuietly(prev);
                 }
                 recordOwnerBtAuthenticated();
+                com.kooo.evcam.voice.FloatingVoiceMicOverlay.notifyConnectionChanged();
                 // Trigger auto HUD mirror at most once per event-channel session (not on every RPC).
                 com.kooo.evcam.hudnav.HudMirror.onBluetoothConnected(appCtx);
                 // Block until peer disconnects or server generation advances.
@@ -575,10 +576,15 @@ public final class CarBtBridgeServer {
                 }
             } catch (Throwable ignored) {
             } finally {
+                boolean cleared = false;
                 synchronized (EVENT_WRITE_LOCK) {
                     if (activeEventClientSocket == socket) {
                         activeEventClientSocket = null;
+                        cleared = true;
                     }
+                }
+                if (cleared) {
+                    com.kooo.evcam.voice.FloatingVoiceMicOverlay.notifyConnectionChanged();
                 }
             }
         }, "CarBtEventClient");

@@ -5,8 +5,10 @@ import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
+import android.graphics.SweepGradient;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -77,6 +79,15 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
         syncWithConfig(appCtx);
     }
 
+    /** Repaints the pill ring immediately when OpenZeekr's BT event stream connects or disconnects. */
+    public static void notifyConnectionChanged() {
+        INSTANCE.main.post(() -> {
+            if (INSTANCE.view != null) {
+                INSTANCE.view.invalidate();
+            }
+        });
+    }
+
     private void ensureScreenListener() {
         if (!screenListenerRegistered) {
             ScreenState.addListener(this);
@@ -113,7 +124,7 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
         wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
         if (wm == null) return;
 
-        int sizePx = dp(app, 58);
+        int sizePx = dp(app, 54);
         SharedPreferences sp = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         int savedX = sp.getInt(KEY_X, dp(app, 36));
         int savedY = sp.getInt(KEY_Y, dp(app, 220));
@@ -170,7 +181,7 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
             } else if (ctx != null) {
                 main.post(() -> Toast.makeText(
                         ctx,
-                        "Connect phone Bluetooth to trigger Jarvis",
+                        "Open OpenZeekr on phone (BT) to trigger Jarvis",
                         Toast.LENGTH_SHORT).show());
             }
         }, "JarvisCarMicTrigger");
@@ -234,23 +245,29 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
                 TypedValue.COMPLEX_UNIT_DIP, dp, ctx.getResources().getDisplayMetrics()));
     }
 
-    /** Crisp translucent dark circular pill with drawn microphone glyph and tap pulse. */
+    /**
+     * Sleek dark-glass circular pill with Material-proportioned tall microphone glyph, signature
+     * 4-point AI sparkle accent, and live BT-connected Gemini-style gradient ring.
+     */
     private static final class MicPillView extends View {
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint micPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint sparklePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF arcRect = new RectF();
         private final RectF capsuleRect = new RectF();
+        private final Path sparklePath = new Path();
+        private SweepGradient connectedRingShader;
         private boolean pulsing;
 
         MicPillView(Context context) {
             super(context);
-            bgPaint.setColor(Color.argb(215, 18, 24, 38));
+            bgPaint.setColor(Color.argb(220, 19, 23, 34));
             ringPaint.setStyle(Paint.Style.STROKE);
-            ringPaint.setStrokeWidth(dp(context, 2f));
-            ringPaint.setColor(Color.rgb(79, 172, 254));
-            micPaint.setColor(Color.WHITE);
+            ringPaint.setStrokeWidth(dp(context, 1.6f));
+            micPaint.setColor(Color.rgb(244, 247, 252));
             micPaint.setStrokeCap(Paint.Cap.ROUND);
+            sparklePaint.setStyle(Paint.Style.FILL);
         }
 
         void pulse() {
@@ -263,33 +280,79 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
         }
 
         @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            connectedRingShader = new SweepGradient(
+                    w * 0.5f,
+                    h * 0.5f,
+                    new int[]{
+                            Color.argb(205, 95, 168, 255),
+                            Color.argb(205, 155, 123, 255),
+                            Color.argb(205, 78, 211, 230),
+                            Color.argb(205, 95, 168, 255)
+                    },
+                    null);
+        }
+
+        @Override
         protected void onDraw(Canvas canvas) {
             float cx = getWidth() * 0.5f;
             float cy = getHeight() * 0.5f;
             float r = Math.min(cx, cy) - ringPaint.getStrokeWidth();
+            boolean btLive = CarBtBridgeServer.hasEventClient();
 
-            bgPaint.setColor(pulsing ? Color.argb(235, 29, 98, 178) : Color.argb(215, 18, 24, 38));
+            // Dark-glass pill background + live gradient ring (muted slate when waiting for phone BT)
+            bgPaint.setColor(pulsing ? Color.argb(238, 37, 99, 235) : Color.argb(220, 19, 23, 34));
             canvas.drawCircle(cx, cy, r, bgPaint);
+            if (btLive || pulsing) {
+                ringPaint.setShader(connectedRingShader);
+                ringPaint.setColor(Color.WHITE);
+            } else {
+                ringPaint.setShader(null);
+                ringPaint.setColor(Color.argb(115, 130, 142, 162));
+            }
             canvas.drawCircle(cx, cy, r, ringPaint);
 
-            // Microphone capsule
-            float capW = r * 0.34f;
-            float capH = r * 0.54f;
-            capsuleRect.set(cx - capW, cy - capH * 0.78f, cx + capW, cy + capH * 0.35f);
+            // Tall, crisp Material-style microphone proportions (matches AA's dock mic)
+            float s = r * 0.62f;
+            float capHalfW = s * 0.245f;
+            float capTop = cy - s * 0.72f;
+            float capBot = cy + s * 0.14f;
+            capsuleRect.set(cx - capHalfW, capTop, cx + capHalfW, capBot);
             micPaint.setStyle(Paint.Style.FILL);
-            canvas.drawRoundRect(capsuleRect, capW, capW, micPaint);
+            micPaint.setAlpha(btLive || pulsing ? 248 : 205);
+            canvas.drawRoundRect(capsuleRect, capHalfW, capHalfW, micPaint);
 
-            // Microphone cradle arc + stem
+            // Tight 180-degree semicircular U-cradle
+            float strokeW = Math.max(2f, s * 0.14f);
             micPaint.setStyle(Paint.Style.STROKE);
-            micPaint.setStrokeWidth(Math.max(2f, r * 0.11f));
-            float arcR = capW * 1.6f;
-            arcRect.set(cx - arcR, cy - arcR * 0.45f, cx + arcR, cy + arcR * 0.85f);
-            canvas.drawArc(arcRect, 10f, 160f, false, micPaint);
+            micPaint.setStrokeWidth(strokeW);
+            float arcR = s * 0.47f;
+            float arcCenterY = capBot - capHalfW;
+            arcRect.set(cx - arcR, arcCenterY - arcR, cx + arcR, arcCenterY + arcR);
+            canvas.drawArc(arcRect, 0f, 180f, false, micPaint);
 
+            // Clean short stem (no chunky bottom bar)
             float stemTop = arcRect.bottom;
-            float stemBot = stemTop + r * 0.24f;
+            float stemBot = stemTop + s * 0.24f;
             canvas.drawLine(cx, stemTop, cx, stemBot, micPaint);
-            canvas.drawLine(cx - capW * 0.9f, stemBot, cx + capW * 0.9f, stemBot, micPaint);
+
+            // Signature 4-point Gemini/Jarvis AI sparkle at top-right of capsule
+            float sx = cx + s * 0.52f;
+            float sy = cy - s * 0.54f;
+            float sr = s * 0.24f;
+            float inner = sr * 0.24f;
+            sparklePath.reset();
+            sparklePath.moveTo(sx, sy - sr);
+            sparklePath.quadTo(sx + inner * 0.55f, sy - inner * 0.55f, sx + sr, sy);
+            sparklePath.quadTo(sx + inner * 0.55f, sy + inner * 0.55f, sx, sy + sr);
+            sparklePath.quadTo(sx - inner * 0.55f, sy + inner * 0.55f, sx - sr, sy);
+            sparklePath.quadTo(sx - inner * 0.55f, sy - inner * 0.55f, sx, sy - sr);
+            sparklePath.close();
+            sparklePaint.setColor(btLive || pulsing
+                    ? Color.rgb(124, 196, 255)
+                    : Color.argb(150, 148, 163, 184));
+            canvas.drawPath(sparklePath, sparklePaint);
         }
     }
 }

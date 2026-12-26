@@ -1906,4 +1906,26 @@ public class CarMovesTest {
         assertFalse(CarMoves.isWiperOrRainReadingActive(funcId, null, 0.0f));
         assertFalse(CarMoves.isWiperOrRainReadingActive(funcId, null, Float.NaN));
     }
+
+    @Test
+    public void motorizedDoorFrunkAndDriveModeQuickActionsAreRegistered() {
+        assertTrue(CarMoves.isKnownQuickAction("open_driver_door"));
+        assertTrue(CarMoves.isKnownQuickAction("open_passenger_door"));
+        assertTrue(CarMoves.isKnownQuickAction("open_rear_left_door"));
+        assertTrue(CarMoves.isKnownQuickAction("open_rear_right_door"));
+        assertTrue(CarMoves.isKnownQuickAction("open_doors"));
+        assertTrue(CarMoves.isKnownQuickAction("close_driver_door"));
+        assertTrue(CarMoves.isKnownQuickAction("open_frunk"));
+        assertTrue(CarMoves.isKnownQuickAction("charge_port"));
+        assertTrue(CarMoves.isKnownQuickAction("drive_mode_comfort"));
+        assertTrue(CarMoves.isKnownQuickAction("drive_mode_standard"));
+        assertTrue(CarMoves.isKnownQuickAction("drive_mode_sport"));
+        assertTrue(CarMoves.isKnownQuickAction("drive_mode_snow"));
+        assertTrue(CarMoves.isKnownQuickAction("massage_driver_off"));
+        assertTrue(CarMoves.isKnownQuickAction("massage_driver_1"));
+        assertTrue(CarMoves.isKnownQuickAction("massage_driver_2"));
+        assertTrue(CarMoves.isKnownQuickAction("massage_driver_3"));
+        assertTrue(CarMoves.isKnownQuickAction("massage_passenger_off"));
+        assertTrue(CarMoves.isKnownQuickAction("massage_passenger_3"));
+    }
 }

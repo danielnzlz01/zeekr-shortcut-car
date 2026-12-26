@@ -899,6 +899,45 @@ public final class CarMoves {
             return true;
         }
 
+        /**
+         * Waits up to 5 s for motorized door(s) to confirm opening ({@code 1} = opening/open,
+         * {@code id + 1} = stopped halfway by factory obstacle detection).
+         */
+        Result opened(List<Signal> doors) {
+            final long maxWaitMs = 5_000L;
+            for (long waited = DOOR_STEP_MS; waited <= maxWaitMs; waited += DOOR_STEP_MS) {
+                sleeper.sleep(DOOR_STEP_MS);
+                if (allOpened(doors)) {
+                    boolean obstructed = false;
+                    for (Signal door : doors) {
+                        Integer v = read(door.id, door.zone);
+                        if (v != null && v == door.id + 1) {
+                            obstructed = true;
+                        }
+                    }
+                    note((obstructed ? "opened (obstacle stop) after " : "opened after ") + waited + " ms");
+                    return Result.DONE;
+                }
+            }
+            StringBuilder still = new StringBuilder();
+            for (Signal door : doors) {
+                Integer v = read(door.id, door.zone);
+                still.append(' ').append(hex(door.zone)).append('=').append(hex(v));
+            }
+            note("not opened after " + maxWaitMs + " ms:" + still);
+            return Result.NO_CHANGE;
+        }
+
+        private boolean allOpened(List<Signal> doors) {
+            for (Signal door : doors) {
+                Integer v = read(door.id, door.zone);
+                if (v == null || (v != 1 && v != door.id + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /** 超级省电开着（读不到当没开：这台车机没有这个号，就没有这件事）。 */
         boolean powerSaving() {
             Integer id = names.function("IVehicle", "SETTING_FUNC_POWER_SAVING_MODE");
@@ -1107,6 +1146,54 @@ public final class CarMoves {
                 return Result.UNAVAILABLE;
             }
             return c.closed(closing);
+        };
+    }
+
+    /**
+     * Opens one or more motorized doors / frunk via ECARX ({@code 0x21020100}, write {@code 1}).
+     * Uses the same BCM/door-controller path as Zeekr's own touchscreen door button so factory
+     * ultrasonic/radar obstacle detection and anti-pinch remain fully active.
+     */
+    static Job openDoors(Signal... doors) {
+        return c -> {
+            List<Signal> opening = new ArrayList<>();
+            int known = 0;
+            int closed = 0;
+            for (Signal door : doors) {
+                String which = "door " + hex(door.zone);
+                Integer cur = c.read(door.id, door.zone);
+                if (cur == null || (cur != 0 && cur != 1 && cur != door.id + 1)) {
+                    c.note(which + " read " + hex(cur));
+                    continue;
+                }
+                known++;
+                if (cur == 1) {
+                    c.note(which + " already open");
+                    continue;
+                }
+                closed++;
+                String status = c.access.status(door.id, door.zone);
+                if (status != null && !active(status)) {
+                    c.note(which + " " + status);
+                    continue;
+                }
+                if (!opening.isEmpty()) {
+                    c.sleeper.sleep(DOOR_GAP_MS);
+                }
+                if (c.write(door.id, door.zone, 1)) {
+                    opening.add(door);
+                }
+            }
+            if (known == 0) {
+                return Result.UNAVAILABLE;
+            }
+            if (closed == 0) {
+                return Result.DONE;
+            }
+            if (opening.isEmpty()) {
+                return Result.UNAVAILABLE;
+            }
+            return c.opened(opening);
         };
     }
 
@@ -2410,58 +2497,241 @@ public final class CarMoves {
                 recordRainWiperObservation("IVehicle.SETTING_FUNC_RAIN_SNSR_TO_HMI_STS",
                         formatRainWiperSample(rawStalk, null));
 
-                // Passively sample any readable WASH/SPRAY/FLUID properties (cached once; 0 calls if none exist)
-                java.util.List<java.util.Map.Entry<String, Integer>> washList = cachedReadableWashIds;
-                if (washList == null) {
-                    java.util.List<java.util.Map.Entry<String, Integer>> found = new ArrayList<>();
-                    for (java.util.Map.Entry<String, Integer> e : discoverRainWiperConstants().entrySet()) {
-                        String qname = e.getKey();
-                        String upper = qname.toUpperCase(Locale.US);
-                        if (!(qname.contains("SENSOR_TYPE_") || qname.contains("_FUNC_"))) {
-                            continue;
-                        }
-                        if (!(upper.contains("WASH") || upper.contains("SPRAY") || upper.contains("FLUID"))) {
-                            continue;
-                        }
-                        int id = e.getValue();
-                        Integer rawInt = null;
-                        Float rawFloat = null;
-                        try {
-                            if (qname.startsWith("ISensor.")) {
-                                rawInt = access.sensorEvent(id);
-                                rawFloat = access.sensor(id);
-                            } else {
-                                rawInt = readFuncWithFallback(access, id, all);
-                            }
-                        } catch (Throwable ignored) {}
-                        String formatted = formatRainWiperSample(rawInt, rawFloat);
-                        if (formatted != null) {
-                            found.add(e);
-                            recordRainWiperObservation(qname, formatted);
-                        }
-                    }
-                    cachedReadableWashIds = java.util.Collections.unmodifiableList(found);
-                } else {
-                    for (java.util.Map.Entry<String, Integer> e : washList) {
-                        String qname = e.getKey();
-                        int id = e.getValue();
-                        Integer rawInt = null;
-                        Float rawFloat = null;
-                        try {
-                            if (qname.startsWith("ISensor.")) {
-                                rawInt = access.sensorEvent(id);
-                                rawFloat = access.sensor(id);
-                            } else {
-                                rawInt = readFuncWithFallback(access, id, all);
-                            }
-                        } catch (Throwable ignored) {}
-                        recordRainWiperObservation(qname, formatRainWiperSample(rawInt, rawFloat));
-                    }
-                }
+                sampleChassisDriveModeTick(access, all);
             }
             RainSensorReading out = new RainSensorReading(rainActive, autoStalkOn);
             back.post(() -> seen.accept(out));
         });
+    }
+
+    private static volatile java.util.Map<String, Integer> cachedChassisDriveFields;
+    private static volatile java.util.List<java.util.Map.Entry<String, Integer>> cachedReadableChassisDriveIds;
+    private static final Object CHASSIS_LOG_LOCK = new Object();
+    private static final int CHASSIS_TRANSITION_LOG_MAX = 120;
+    private static final java.util.Map<String, String> chassisLastSeenValues = new java.util.LinkedHashMap<>();
+    private static final java.util.ArrayDeque<String> chassisTransitionLog = new java.util.ArrayDeque<>();
+
+    /** Reflects ECARX constants for drive modes, custom profiles, suspension height, brake feel, one-pedal, and power doors. */
+    static java.util.Map<String, Integer> discoverChassisDriveConstants() {
+        java.util.Map<String, Integer> cached = cachedChassisDriveFields;
+        if (cached != null) {
+            return cached;
+        }
+        java.util.TreeMap<String, Integer> found = new java.util.TreeMap<>();
+        String[] classNames = {
+                "com.ecarx.xui.adaptapi.car.vehicle.IDriveMode",
+                "com.ecarx.xui.adaptapi.car.vehicle.IVehicle",
+                "com.ecarx.xui.adaptapi.car.vehicle.IBcm",
+                "com.ecarx.xui.adaptapi.car.vehicle.ISafety",
+                "com.ecarx.xui.adaptapi.car.vehicle.IPas",
+                "com.ecarx.xui.adaptapi.car.vehicle.IAdas",
+                "com.ecarx.xui.adaptapi.car.vehicle.IChassis",
+                "com.ecarx.xui.adaptapi.car.vehicle.ISuspension"
+        };
+        for (String fqcn : classNames) {
+            try {
+                Class<?> cls = Class.forName(fqcn);
+                String simple = cls.getSimpleName();
+                boolean isDriveModeCls = "IDriveMode".equals(simple);
+                for (java.lang.reflect.Field f : cls.getFields()) {
+                    int mod = f.getModifiers();
+                    if (!java.lang.reflect.Modifier.isStatic(mod) || f.getType() != int.class) {
+                        continue;
+                    }
+                    String name = f.getName();
+                    boolean match = isDriveModeCls
+                            || name.contains("DRIVE_MODE")
+                            || name.contains("CUSTOM_")
+                            || name.contains("ACCEL")
+                            || name.contains("STEER")
+                            || name.contains("EPS_")
+                            || name.contains("SUSP")
+                            || name.contains("DAMP")
+                            || name.contains("CDC_")
+                            || name.contains("HEIGHT")
+                            || name.contains("CHASSIS")
+                            || name.contains("BRAKE")
+                            || name.contains("PEDAL")
+                            || name.contains("REGEN")
+                            || name.contains("CREEP")
+                            || name.contains("POWER_DOOR")
+                            || name.contains("AUTO_DOOR")
+                            || name.contains("ELECTRIC_DOOR")
+                            || name.contains("DOOR_OPEN")
+                            || name.contains("SHADE")
+                            || name.contains("CURTAIN")
+                            || name.contains("SUNCURT")
+                            || name.contains("BLIND");
+                    if (match) {
+                        try {
+                            found.put(simple + "." + name, f.getInt(null));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        cachedChassisDriveFields = found;
+        return found;
+    }
+
+    private static void recordChassisObservation(String qname, String formattedValue) {
+        if (qname == null || formattedValue == null) {
+            return;
+        }
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date());
+        synchronized (CHASSIS_LOG_LOCK) {
+            String prev = chassisLastSeenValues.get(qname);
+            if (prev == null) {
+                chassisLastSeenValues.put(qname, formattedValue);
+                if (chassisTransitionLog.size() >= CHASSIS_TRANSITION_LOG_MAX) {
+                    chassisTransitionLog.pollFirst();
+                }
+                chassisTransitionLog.addLast(ts + "  BASE    " + qname + " = " + formattedValue);
+            } else if (!prev.equals(formattedValue)) {
+                chassisLastSeenValues.put(qname, formattedValue);
+                if (chassisTransitionLog.size() >= CHASSIS_TRANSITION_LOG_MAX) {
+                    chassisTransitionLog.pollFirst();
+                }
+                chassisTransitionLog.addLast(ts + "  CHANGE  " + qname + ": " + prev + " -> " + formattedValue);
+            }
+        }
+    }
+
+    private static boolean isRearShadeCandidate(String qname) {
+        return qname.contains("SHADE") || qname.contains("CURTAIN")
+                || qname.contains("SUNCURT") || qname.contains("BLIND");
+    }
+
+    private static void sampleChassisDriveModeTick(CarAccess access, int allZone) {
+        int winRL = CarNames.window(CarNames.WINDOW_ROW_2_LEFT);
+        int winRR = CarNames.window(CarNames.WINDOW_ROW_2_RIGHT);
+        java.util.List<java.util.Map.Entry<String, Integer>> cachedList = cachedReadableChassisDriveIds;
+        Iterable<java.util.Map.Entry<String, Integer>> candidates =
+                cachedList != null ? cachedList : discoverChassisDriveConstants().entrySet();
+        java.util.List<java.util.Map.Entry<String, Integer>> discovered =
+                cachedList == null ? new ArrayList<>() : null;
+        for (java.util.Map.Entry<String, Integer> e : candidates) {
+            String qname = e.getKey();
+            if (cachedList == null && !qname.contains("_FUNC_")) {
+                continue;
+            }
+            int id = e.getValue();
+            boolean anyReadable = false;
+            Integer raw = readFuncWithFallback(access, id, allZone);
+            String formatted = formatRainWiperSample(raw, null);
+            if (formatted != null) {
+                anyReadable = true;
+                recordChassisObservation(qname, formatted);
+            }
+            if (isRearShadeCandidate(qname)) {
+                Integer rl = null;
+                Integer rr = null;
+                try { rl = access.read(id, winRL); } catch (Throwable ignored) {}
+                try { rr = access.read(id, winRR); } catch (Throwable ignored) {}
+                String fRl = formatRainWiperSample(rl, null);
+                String fRr = formatRainWiperSample(rr, null);
+                if (fRl != null) {
+                    anyReadable = true;
+                    recordChassisObservation(qname + "@winRL", fRl);
+                }
+                if (fRr != null) {
+                    anyReadable = true;
+                    recordChassisObservation(qname + "@winRR", fRr);
+                }
+            }
+            if (anyReadable && discovered != null) {
+                discovered.add(e);
+            }
+        }
+        if (discovered != null) {
+            cachedReadableChassisDriveIds = java.util.Collections.unmodifiableList(discovered);
+        }
+    }
+
+    /** Diagnostic dump for air suspension height, custom drive profiles, one-pedal driving, rear shades, and motorized doors. */
+    public static String chassisDriveModeDiagnostics(CarAccess access) {
+        StringBuilder sb = new StringBuilder();
+        int winRL = CarNames.window(CarNames.WINDOW_ROW_2_LEFT);
+        int winRR = CarNames.window(CarNames.WINDOW_ROW_2_RIGHT);
+        if (access != null) {
+            sb.append("  Motorized Doors (0x21020100) live value & status:\n");
+            Signal[] doors = {
+                    Signal.DOOR_DRIVER, Signal.DOOR_PASSENGER,
+                    Signal.DOOR_REAR_LEFT, Signal.DOOR_REAR_RIGHT,
+                    Signal.DOOR_FRUNK, Signal.DOOR_TRUNK
+            };
+            for (Signal d : doors) {
+                Integer v = null;
+                String st = null;
+                try { v = access.read(d.id, d.zone); } catch (Throwable ignored) {}
+                try { st = access.status(d.id, d.zone); } catch (Throwable ignored) {}
+                sb.append("    ").append(d.name()).append(" (zone=").append(hex(d.zone)).append("): val=")
+                        .append(v != null ? hex(v) + "(" + v + ")" : "null")
+                        .append(" status=").append(st == null ? "null" : st).append('\n');
+            }
+        }
+        java.util.Map<String, Integer> fields = discoverChassisDriveConstants();
+        if (fields.isEmpty()) {
+            sb.append("  (no ECARX chassis/drive-mode constants found)\n");
+            return sb.toString();
+        }
+        int all = CarNames.zone(CarNames.ALL);
+        StringBuilder funcSb = new StringBuilder();
+        StringBuilder enumSb = new StringBuilder();
+        int enumCount = 0;
+        for (java.util.Map.Entry<String, Integer> e : fields.entrySet()) {
+            String qname = e.getKey();
+            int id = e.getValue();
+            if (!qname.contains("_FUNC_")) {
+                if (enumCount < 180) {
+                    enumCount++;
+                    enumSb.append("  ").append(qname).append(" = ").append(hex(id))
+                            .append(" (").append(id).append(")\n");
+                }
+                continue;
+            }
+            Integer raw = access != null ? readFuncWithFallback(access, id, all) : null;
+            Integer rl = null;
+            Integer rr = null;
+            if (access != null && isRearShadeCandidate(qname)) {
+                try { rl = access.read(id, winRL); } catch (Throwable ignored) {}
+                try { rr = access.read(id, winRR); } catch (Throwable ignored) {}
+            }
+            boolean readable = (raw != null && raw != 0xFF && raw != -1 && raw != Integer.MIN_VALUE)
+                    || (rl != null && rl != 0xFF && rl != -1)
+                    || (rr != null && rr != 0xFF && rr != -1);
+            if (readable || qname.startsWith("IDriveMode.") || qname.contains("SUSP")
+                    || qname.contains("HEIGHT") || qname.contains("PEDAL") || qname.contains("REGEN")
+                    || qname.contains("BRAKE") || qname.contains("DAMP") || isRearShadeCandidate(qname)) {
+                funcSb.append("  ").append(qname).append(" = ").append(hex(id));
+                if (raw != null) {
+                    funcSb.append("  [val=").append(hex(raw)).append(" (").append(raw).append(")]");
+                }
+                if (rl != null || rr != null) {
+                    funcSb.append("  [winRL=").append(rl != null ? hex(rl) + "(" + rl + ")" : "null")
+                            .append(" winRR=").append(rr != null ? hex(rr) + "(" + rr + ")" : "null")
+                            .append(']');
+                }
+                funcSb.append('\n');
+            }
+        }
+        sb.append("\n  Functions & Live Readbacks:\n").append(funcSb);
+        if (enumCount > 0) {
+            sb.append("\n  Enum Value Constants (").append(enumCount).append("):\n").append(enumSb);
+        }
+        sb.append("\n  Observed Chassis/Drive Transitions (session ring buffer):\n");
+        synchronized (CHASSIS_LOG_LOCK) {
+            if (chassisTransitionLog.isEmpty()) {
+                sb.append("  (none captured yet)\n");
+            } else {
+                for (String line : chassisTransitionLog) {
+                    sb.append("  ").append(line).append('\n');
+                }
+            }
+        }
+        return sb.toString();
     }
 
     /** Backwards-compatible wrapper delivering only the calibrated optical rain-sensor boolean. */
@@ -2793,6 +3063,39 @@ public final class CarMoves {
                         Signal.DOOR_REAR_RIGHT,
                         Signal.DOOR_TRUNK
                 ));
+            case "open_doors":
+                return standstill(openDoors(
+                        Signal.DOOR_DRIVER,
+                        Signal.DOOR_PASSENGER,
+                        Signal.DOOR_REAR_LEFT,
+                        Signal.DOOR_REAR_RIGHT
+                ));
+            case "open_driver_door":
+                return standstill(openDoors(Signal.DOOR_DRIVER));
+            case "open_passenger_door":
+                return standstill(openDoors(Signal.DOOR_PASSENGER));
+            case "open_rear_left_door":
+                return standstill(openDoors(Signal.DOOR_REAR_LEFT));
+            case "open_rear_right_door":
+                return standstill(openDoors(Signal.DOOR_REAR_RIGHT));
+            case "close_driver_door":
+                return standstill(closeDoors(Signal.DOOR_DRIVER));
+            case "close_passenger_door":
+                return standstill(closeDoors(Signal.DOOR_PASSENGER));
+            case "close_rear_left_door":
+                return standstill(closeDoors(Signal.DOOR_REAR_LEFT));
+            case "close_rear_right_door":
+                return standstill(closeDoors(Signal.DOOR_REAR_RIGHT));
+            case "open_frunk":
+                return standstill(openDoors(Signal.DOOR_FRUNK));
+            case "drive_mode_comfort":
+                return driveMode(Signal.DRIVE_MODE_COMFORT);
+            case "drive_mode_standard":
+                return driveMode(Signal.DRIVE_MODE_STANDARD);
+            case "drive_mode_sport":
+                return driveMode(Signal.DRIVE_MODE_SPORT);
+            case "drive_mode_snow":
+                return driveMode(Signal.DRIVE_MODE_SNOW);
             case "defrost_front":
                 return toggle("IHvac", "HVAC_FUNC_DEFROST_FRONT_MAX", CarNames.ALL);
             case "defrost_rear":
@@ -2801,6 +3104,22 @@ public final class CarMoves {
                 return saving(massage(CarNames.DRIVER));
             case "massage_passenger":
                 return saving(massage(CarNames.PASSENGER));
+            case "massage_driver_off":
+                return saving(setSeatMassage(CarNames.DRIVER, 0));
+            case "massage_driver_1":
+                return saving(setSeatMassage(CarNames.DRIVER, 1));
+            case "massage_driver_2":
+                return saving(setSeatMassage(CarNames.DRIVER, 2));
+            case "massage_driver_3":
+                return saving(setSeatMassage(CarNames.DRIVER, 3));
+            case "massage_passenger_off":
+                return saving(setSeatMassage(CarNames.PASSENGER, 0));
+            case "massage_passenger_1":
+                return saving(setSeatMassage(CarNames.PASSENGER, 1));
+            case "massage_passenger_2":
+                return saving(setSeatMassage(CarNames.PASSENGER, 2));
+            case "massage_passenger_3":
+                return saving(setSeatMassage(CarNames.PASSENGER, 3));
             case "smart_comfort":
                 return saving(smartComfortNow());
             case "recirc_toggle":
@@ -2808,6 +3127,24 @@ public final class CarMoves {
             default:
                 return null;
         }
+    }
+
+    /** Explicitly turns driver or passenger seat massage OFF (0) or ON at level 1..3. */
+    static Job setSeatMassage(String zoneName, int level) {
+        return c -> {
+            Integer sw = c.function("HVAC_FUNC_SEAT_MASSAGE_SWITCH", "IHvac");
+            Integer lvlId = c.function("HVAC_FUNC_SEAT_MASSAGE", "IHvac");
+            if (sw == null || lvlId == null) {
+                return Result.UNAVAILABLE;
+            }
+            int zone = c.zone(zoneName);
+            if (level <= 0) {
+                return c.set(sw, zone, 0);
+            }
+            int clamped = Math.max(1, Math.min(3, level));
+            c.write(sw, zone, 1);
+            return c.set(lvlId, zone, lvlId + clamped);
+        };
     }
 
     public static boolean isKnownQuickAction(String action) {
