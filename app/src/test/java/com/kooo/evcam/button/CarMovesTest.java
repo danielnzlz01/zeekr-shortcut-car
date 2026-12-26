@@ -1957,15 +1957,30 @@ public class CarMovesTest {
         assertEquals(CarMoves.Result.DONE, run(car, CarMoves.quickAction("headlights_off")));
         assertEquals(Integer.valueOf(CarMoves.HEADLIGHTS_OFF), car.get(CarMoves.FUNC_EXTERIOR_LIGHT, ALL));
 
-        // Drive Profile Sport writes Acceleration + Steering + Damping in one job.
+        // Drive Profile Sport writes Acceleration + Steering + Damping + Brake Assistance (when stopped).
         FakeCar sportCar = new FakeCar();
+        sportCar.speed = 0.0f;
         sportCar.values.put(String.valueOf(Signal.DRIVE_MODE.id), Signal.DRIVE_MODE_COMFORT);
         sportCar.set(CarMoves.FUNC_STEERING_FEEL, ALL, CarMoves.STEERING_STANDARD);
         sportCar.set(CarMoves.FUNC_DAMPING_MODE, ALL, 1);
+        sportCar.set(CarMoves.FUNC_BRAKE_ASSIST, ALL, CarMoves.BRAKE_STANDARD);
         assertEquals(CarMoves.Result.DONE, run(sportCar, CarMoves.applyDriveProfile("sport")));
         assertEquals(Integer.valueOf(Signal.DRIVE_MODE_SPORT), sportCar.read(Signal.DRIVE_MODE.id));
         assertEquals(Integer.valueOf(CarMoves.STEERING_SPORT), sportCar.get(CarMoves.FUNC_STEERING_FEEL, ALL));
         assertEquals(Integer.valueOf(2), sportCar.get(CarMoves.FUNC_DAMPING_MODE, ALL));
+        assertEquals(Integer.valueOf(CarMoves.BRAKE_SPORT), sportCar.get(CarMoves.FUNC_BRAKE_ASSIST, ALL));
+
+        // When moving (> 1 km/h), Brake Assistance is NOT written directly (deferred to ReadyToDrive).
+        FakeCar movingSportCar = new FakeCar();
+        movingSportCar.speed = 40.0f;
+        movingSportCar.values.put(String.valueOf(Signal.DRIVE_MODE.id), Signal.DRIVE_MODE_COMFORT);
+        movingSportCar.set(CarMoves.FUNC_STEERING_FEEL, ALL, CarMoves.STEERING_STANDARD);
+        movingSportCar.set(CarMoves.FUNC_DAMPING_MODE, ALL, 1);
+        movingSportCar.set(CarMoves.FUNC_BRAKE_ASSIST, ALL, CarMoves.BRAKE_STANDARD);
+        assertEquals(CarMoves.Result.DONE, run(movingSportCar, CarMoves.applyDriveProfile("sport")));
+        assertEquals(Integer.valueOf(CarMoves.BRAKE_STANDARD), movingSportCar.get(CarMoves.FUNC_BRAKE_ASSIST, ALL));
+
+        assertTrue(CarMoves.isKnownQuickAction("test_rear_shades"));
 
         // CarConfigStore.DriveProfile built-in defaults and JSON override parsing.
         com.kooo.evcam.automation.CarConfigStore.DriveProfile def =

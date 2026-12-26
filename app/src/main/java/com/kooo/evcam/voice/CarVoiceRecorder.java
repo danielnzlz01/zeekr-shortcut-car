@@ -31,11 +31,14 @@ public final class CarVoiceRecorder {
 
     public static final int TARGET_SAMPLE_RATE = 16_000;
     private static final long NOISE_CALIBRATION_MS = 350L;
-    private static final long SILENCE_STOP_MS = 1_150L;
+    private static final long SILENCE_STOP_MS = 1_100L;
     private static final long NO_SPEECH_TIMEOUT_MS = 5_000L;
     private static final long MAX_RECORD_MS = 10_000L;
-    private static final int MIN_SPEECH_RMS = 320;
-    private static final double SPEECH_FLOOR_MULTIPLIER = 2.4;
+    /** Zeekr 7X FootageAudio VOICE_RECOGNITION stream sits at ~-70 dBFS idle (RMS 10-15) and ~130-260 RMS when speaking. */
+    static final int MIN_SPEECH_RMS = 45;
+    private static final double SPEECH_FLOOR_MULTIPLIER = 2.2;
+    private static final int NORMALIZE_TARGET_PEAK = 16_000;
+    private static final float NORMALIZE_MAX_GAIN = 16.0f;
 
     public static final class ClipResult {
         public final byte[] wavBytes;
@@ -139,7 +142,8 @@ public final class CarVoiceRecorder {
             return null;
         }
         long durMs = SystemClock.elapsedRealtime() - startMs;
-        return new ClipResult(encodePcm16ToWav(rawPcm, TARGET_SAMPLE_RATE), durMs, vad.speechDetected, vad.peakRms, "footage_tap");
+        byte[] normalized = normalizePcm16(rawPcm);
+        return new ClipResult(encodePcm16ToWav(normalized, TARGET_SAMPLE_RATE), durMs, vad.speechDetected, vad.peakRms, "footage_tap");
     }
 
     @SuppressLint("MissingPermission")
@@ -208,7 +212,38 @@ public final class CarVoiceRecorder {
             return null;
         }
         long durMs = SystemClock.elapsedRealtime() - startMs;
-        return new ClipResult(encodePcm16ToWav(rawPcm, TARGET_SAMPLE_RATE), durMs, vad.speechDetected, vad.peakRms, "standalone_mic");
+        byte[] normalized = normalizePcm16(rawPcm);
+        return new ClipResult(encodePcm16ToWav(normalized, TARGET_SAMPLE_RATE), durMs, vad.speechDetected, vad.peakRms, "standalone_mic");
+    }
+
+    /** Boosts quiet cabin ceiling-mic 16-bit PCM up to -6 dBFS (capped at +24 dB) for crisp Gemini ASR. */
+    static byte[] normalizePcm16(byte[] pcm) {
+        if (pcm == null || pcm.length < 2) {
+            return pcm == null ? new byte[0] : pcm;
+        }
+        int peak = 0;
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int s = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
+            int a = Math.abs(s);
+            if (a > peak) peak = a;
+        }
+        if (peak < 25 || peak >= NORMALIZE_TARGET_PEAK) {
+            return pcm;
+        }
+        float gain = Math.min(NORMALIZE_MAX_GAIN, (float) NORMALIZE_TARGET_PEAK / (float) peak);
+        if (gain <= 1.15f) {
+            return pcm;
+        }
+        byte[] out = new byte[pcm.length];
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int s = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
+            int scaled = Math.round(s * gain);
+            if (scaled > Short.MAX_VALUE) scaled = Short.MAX_VALUE;
+            else if (scaled < Short.MIN_VALUE) scaled = Short.MIN_VALUE;
+            out[i] = (byte) (scaled & 0xFF);
+            out[i + 1] = (byte) ((scaled >> 8) & 0xFF);
+        }
+        return out;
     }
 
     /** Clean integer-decimation downsampler (48 kHz -&gt; 16 kHz averages 3 samples per output sample). */
@@ -274,7 +309,7 @@ public final class CarVoiceRecorder {
         final long startMs;
         long noiseSum;
         int noiseCount;
-        int noiseFloor = 180;
+        int noiseFloor = 20;
         volatile boolean speechDetected;
         volatile long lastSpeechMs;
         volatile int peakRms;
@@ -289,7 +324,7 @@ public final class CarVoiceRecorder {
             if (elapsed <= NOISE_CALIBRATION_MS) {
                 noiseSum += rms;
                 noiseCount++;
-                noiseFloor = Math.max(80, (int) (noiseSum / Math.max(1, noiseCount)));
+                noiseFloor = Math.max(12, (int) (noiseSum / Math.max(1, noiseCount)));
                 return false;
             }
             int threshold = Math.max(MIN_SPEECH_RMS, (int) (noiseFloor * SPEECH_FLOOR_MULTIPLIER));

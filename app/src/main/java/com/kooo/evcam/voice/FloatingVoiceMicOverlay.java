@@ -57,7 +57,7 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
     private static final String KEY_X = "pos_x";
     private static final String KEY_Y = "pos_y";
     private static final long TRIGGER_DEBOUNCE_MS = 500L;
-    private static final long THINKING_TIMEOUT_MS = 25_000L;
+    private static final long THINKING_TIMEOUT_MS = 35_000L;
 
     private static final FloatingVoiceMicOverlay INSTANCE = new FloatingVoiceMicOverlay();
 
@@ -303,9 +303,12 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
                 });
                 return;
             }
-            if (!clip.speechDetected && !isConfirm && clip.peakRms < 260) {
+            if (!clip.speechDetected && !isConfirm && clip.peakRms < 35) {
                 BlackBox.note("Jarvis car mic: no speech detected (peakRms=" + clip.peakRms + ", src=" + clip.source + ")");
-                main.post(() -> setStateOnMain(PillState.IDLE));
+                main.post(() -> {
+                    setStateOnMain(PillState.IDLE);
+                    Toast.makeText(ctx, "Jarvis didn't hear anything", Toast.LENGTH_SHORT).show();
+                });
                 return;
             }
 

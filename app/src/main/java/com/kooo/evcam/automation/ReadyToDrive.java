@@ -110,8 +110,39 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
     private long driveStartedElapsedMs;
     private boolean handoffInFlight;
     private int handoffFailCount;
+    private Integer pendingBrakeAssistCode;
+    private String pendingBrakeAssistLabel = "";
+    private boolean brakeAssistInFlight;
+    private long lastBrakeAssistAttemptMs;
+    private int brakeAssistFailCount;
 
     private ReadyToDrive() {
+    }
+
+    /** Queues a deferred Brake Assistance target to apply automatically on the next stop (`<= 1 km/h` in `D`). */
+    public static void queuePendingBrakeAssist(Context context, int code, String label) {
+        if (context == null) return;
+        Context appCtx = context.getApplicationContext();
+        INSTANCE.main.post(() -> {
+            if (INSTANCE.app == null) {
+                INSTANCE.app = appCtx;
+            }
+            INSTANCE.pendingBrakeAssistCode = code;
+            INSTANCE.pendingBrakeAssistLabel = label == null ? "" : label.trim();
+            INSTANCE.brakeAssistFailCount = 0;
+            INSTANCE.lastBrakeAssistAttemptMs = 0L;
+            BlackBox.note("ReadyToDrive: deferred Brake Assistance -> " + INSTANCE.pendingBrakeAssistLabel
+                    + " (waiting for 0 km/h in Drive)");
+        });
+    }
+
+    /** Clears any pending deferred Brake Assistance target once applied directly. */
+    public static void clearPendingBrakeAssist() {
+        INSTANCE.main.post(() -> {
+            INSTANCE.pendingBrakeAssistCode = null;
+            INSTANCE.pendingBrakeAssistLabel = "";
+            INSTANCE.brakeAssistFailCount = 0;
+        });
     }
 
     public static void install(Context context) {
@@ -325,6 +356,7 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             }
             if (!ScreenState.dark() && app != null) {
                 updateDriveStartAnchor(readings);
+                tryApplyPendingBrakeAssist(readings);
                 CarConfigStore store = CarConfigStore.of(app);
                 boolean needDriveMode = store.defaultDriveModeCode() != 0 && !appliedComfortThisTrip && !comfortInFlight;
                 boolean needSeat = (store.autoSeatVentEnabled() || store.autoSeatHeatEnabled()
@@ -338,6 +370,47 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         });
     }
 
+    private void tryApplyPendingBrakeAssist(Readings readings) {
+        Integer code = pendingBrakeAssistCode;
+        if (code == null || brakeAssistInFlight || app == null || readings == null) {
+            return;
+        }
+        String gear = readings.text(Signal.GEAR);
+        Float spd = readings.number(Signal.SPEED);
+        // Zeekr 7X unlocks Brake Assistance (0x20317100) when in Drive/Reverse/Neutral at standstill (<= 1 km/h).
+        boolean inDriveReady = "D".equals(gear) || "R".equals(gear) || "N".equals(gear);
+        boolean stopped = spd != null && spd <= 1.0f;
+        if (!inDriveReady || !stopped) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (lastBrakeAssistAttemptMs > 0L && (now - lastBrakeAssistAttemptMs) < 4_000L) {
+            return;
+        }
+        lastBrakeAssistAttemptMs = now;
+        brakeAssistInFlight = true;
+        final int targetCode = code;
+        final String label = pendingBrakeAssistLabel.isEmpty() ? String.valueOf(targetCode) : pendingBrakeAssistLabel;
+        CarMoves.runRemote(app, "rtd_deferred_brake", CarMoves.brakeAssist(targetCode), (res, detail) ->
+                main.post(() -> {
+                    brakeAssistInFlight = false;
+                    if (res == CarMoves.Result.DONE) {
+                        pendingBrakeAssistCode = null;
+                        pendingBrakeAssistLabel = "";
+                        brakeAssistFailCount = 0;
+                        BlackBox.note("ReadyToDrive: applied deferred Brake Assistance -> " + label);
+                        if (app != null) {
+                            android.widget.Toast.makeText(app, "Brake Assistance -> " + label,
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    } else if (++brakeAssistFailCount >= 4) {
+                        BlackBox.note("ReadyToDrive: deferred Brake Assistance gave up (" + res + ": " + detail + ")");
+                        pendingBrakeAssistCode = null;
+                        pendingBrakeAssistLabel = "";
+                    }
+                }));
+    }
+
     private void resetTripFlags() {
         appliedComfortThisTrip = false;
         comfortInFlight = false;
@@ -345,6 +418,10 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         appliedSeatComfortThisTrip = false;
         appliedMassageThisTrip = false;
         driveStartedElapsedMs = 0L;
+        pendingBrakeAssistCode = null;
+        pendingBrakeAssistLabel = "";
+        brakeAssistInFlight = false;
+        brakeAssistFailCount = 0;
     }
 
     private void updateDriveStartAnchor(Readings readings) {
