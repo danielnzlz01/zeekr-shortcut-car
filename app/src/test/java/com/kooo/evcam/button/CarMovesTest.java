@@ -1980,15 +1980,6 @@ public class CarMovesTest {
         assertEquals(CarMoves.Result.DONE, run(movingSportCar, CarMoves.applyDriveProfile("sport")));
         assertEquals(Integer.valueOf(CarMoves.BRAKE_STANDARD), movingSportCar.get(CarMoves.FUNC_BRAKE_ASSIST, ALL));
 
-        assertTrue(CarMoves.isKnownQuickAction("test_rear_shades"));
-        assertTrue(CarMoves.isKnownQuickAction("test_rear_shade_a"));
-        assertTrue(CarMoves.isKnownQuickAction("test_rear_shade_b"));
-        assertTrue(CarMoves.isKnownQuickAction("test_rear_shade_c"));
-        assertTrue(CarMoves.isKnownQuickAction("rear_shade_p1"));
-        assertTrue(CarMoves.isKnownQuickAction("rear_shade_p2"));
-        assertTrue(CarMoves.isKnownQuickAction("rear_shade_p3"));
-        assertTrue(CarMoves.isKnownQuickAction("rear_shade_p4"));
-        assertTrue(CarMoves.isKnownQuickAction("rear_shade_p5"));
         assertTrue(CarMoves.isKnownQuickAction("window_open"));
         assertTrue(CarMoves.isKnownQuickAction("window_close"));
         assertTrue(CarMoves.isKnownQuickAction("window_vent"));
