@@ -2860,11 +2860,11 @@ public final class CarMoves {
             case "charge_port_close":
                 return standstill(chargePort(false));
             case "window_open":
-                return windowsToPos(100f);
+                return windowsToPos(new float[] {100f, 100f, 100f, 100f});
             case "window_close":
-                return windowsToPos(0f);
+                return windowsToPos(new float[] {0f, 0f, 0f, 0f});
             case "window_vent":
-                return windowsToPos(25f);
+                return windowsToPos(new float[] {12f, 12f, 20f, 20f});
             case "close_doors":
                 return standstill(closeDoors(
                         Signal.DOOR_DRIVER,
@@ -2988,6 +2988,16 @@ public final class CarMoves {
                 return standstill(testRearShadeCandidate("B"));
             case "test_rear_shade_c":
                 return standstill(testRearShadeCandidate("C"));
+            case "rear_shade_p1":
+                return standstill(rearShadeProbeStep(1));
+            case "rear_shade_p2":
+                return standstill(rearShadeProbeStep(2));
+            case "rear_shade_p3":
+                return standstill(rearShadeProbeStep(3));
+            case "rear_shade_p4":
+                return standstill(rearShadeProbeStep(4));
+            case "rear_shade_p5":
+                return standstill(rearShadeProbeStep(5));
             default:
                 return null;
         }
@@ -3105,7 +3115,7 @@ public final class CarMoves {
         };
     }
 
-    /** State-aware charge port control: reads current BCM_FUNC_CHARGING_CAP before toggling. */
+    /** State-aware charge port control: reads current BCM_FUNC_CHARGING_CAP and waits up to 4 s for the motorized flap. */
     static Job chargePort(boolean open) {
         return c -> {
             Integer id = c.names.function("IBcm", "BCM_FUNC_CHARGING_CAP");
@@ -3122,14 +3132,32 @@ public final class CarMoves {
                 c.note("charge_port already " + (open ? "open" : "closed"));
                 return Result.DONE;
             }
-            return c.set(id, zone, target);
+            boolean accepted = c.write(id, zone, target);
+            if (!accepted) {
+                return Result.UNAVAILABLE;
+            }
+            for (int elapsed = 0; elapsed < 4_000; elapsed += 250) {
+                c.sleeper.sleep(250L);
+                Integer after = c.access.read(id, zone);
+                if (after == null) {
+                    after = c.access.read(id);
+                }
+                if (after != null && after == target) {
+                    c.note("charge_port " + (open ? "opened" : "closed") + " after " + (elapsed + 250) + " ms");
+                    return Result.DONE;
+                }
+            }
+            c.note("charge_port write accepted (" + (open ? "open" : "closed") + ")");
+            return Result.DONE;
         };
     }
 
-    /** Moves all 4 side windows to an exact percentage (0 = closed, 25 = vent, 100 = fully open). */
-    static Job windowsToPos(float pct) {
+    /** Moves all 4 side windows to exact per-window percentages `{FL, FR, RL, RR}` (`0..100`). */
+    static Job windowsToPos(float[] perWindow) {
         return c -> {
-            float clamped = Math.max(0f, Math.min(100f, pct));
+            if (perWindow == null || perWindow.length < 4) {
+                return Result.UNAVAILABLE;
+            }
             Integer posId = c.names.function("IBcm", "BCM_FUNC_WINDOW_POS");
             Integer winId = c.names.function("IBcm", "BCM_FUNC_WINDOW");
             int[] zones = {
@@ -3140,7 +3168,8 @@ public final class CarMoves {
             };
             int written = 0;
             if (posId != null) {
-                for (int z : zones) {
+                for (int i = 0; i < zones.length; i++) {
+                    int z = zones[i];
                     if (z == 0) continue;
                     String status = c.access.status(posId, z);
                     if (status != null && !active(status)) {
@@ -3149,14 +3178,17 @@ public final class CarMoves {
                     if (written > 0) {
                         c.sleeper.sleep(3L);
                     }
+                    float clamped = Math.max(0f, Math.min(100f, perWindow[i]));
                     if (c.access.writeFloat(posId, z, clamped)) {
                         written++;
                     }
                 }
             }
-            if (written == 0 && winId != null && (clamped == 0f || clamped == 100f)) {
-                Integer cmdVal = c.names.function("IBcm", clamped == 0f ? "WINDOW_CLOSE" : "WINDOW_OPEN");
-                int v = cmdVal != null ? cmdVal : (clamped == 0f ? 0 : 1);
+            boolean allZero = perWindow[0] == 0f && perWindow[1] == 0f && perWindow[2] == 0f && perWindow[3] == 0f;
+            boolean allFull = perWindow[0] == 100f && perWindow[1] == 100f && perWindow[2] == 100f && perWindow[3] == 100f;
+            if (written == 0 && winId != null && (allZero || allFull)) {
+                Integer cmdVal = c.names.function("IBcm", allZero ? "WINDOW_CLOSE" : "WINDOW_OPEN");
+                int v = cmdVal != null ? cmdVal : (allZero ? 0 : 1);
                 for (int z : zones) {
                     if (z == 0) continue;
                     if (c.write(winId, z, v)) {
@@ -3164,9 +3196,82 @@ public final class CarMoves {
                     }
                 }
             }
-            c.note(String.format(Locale.US, "windows_pos=%.0f%% (written=%d)", clamped, written));
+            c.note(String.format(Locale.US, "windows_pos=[%.0f,%.0f,%.0f,%.0f]%% (written=%d)",
+                    perWindow[0], perWindow[1], perWindow[2], perWindow[3], written));
             return written > 0 ? Result.DONE : Result.UNAVAILABLE;
         };
+    }
+
+    /**
+     * Direct 5-step Rear Left sunshade probe (triggered from OpenZeekr Dev Bridge, skipping Jarvis):
+     * shows a live car-screen Toast announcing the exact step right as it fires.
+     */
+    static Job rearShadeProbeStep(int step) {
+        return c -> {
+            int winRL = CarNames.window(CarNames.WINDOW_ROW_2_LEFT);
+            int doorRL = Signal.DOOR_REAR_LEFT.zone;
+            Integer posId = c.names.function("IBcm", "BCM_FUNC_WINDOW_POS");
+            Float curPos = posId != null ? c.access.readFloat(posId, winRL) : null;
+            final String label;
+            final String detail;
+            switch (step) {
+                case 1:
+                    label = "Rear Shade 1/5: OPEN_REQ @ winRL (0x100)";
+                    showCarToast(c.app, label);
+                    boolean p1 = c.write(0x20322200, winRL, 1);
+                    detail = label + " -> ok=" + p1 + " winPos=" + curPos;
+                    break;
+                case 2:
+                    label = "Rear Shade 2/5: OPEN_REQ @ doorRL (0x10)";
+                    showCarToast(c.app, label);
+                    boolean p2 = c.write(0x20322200, doorRL, 1);
+                    detail = label + " -> ok=" + p2 + " winPos=" + curPos;
+                    break;
+                case 3:
+                    label = "Rear Shade 3/5: CLOSE_REQ @ winRL (0x100)";
+                    showCarToast(c.app, label);
+                    boolean p3 = c.write(0x20322300, winRL, 1);
+                    detail = label + " -> ok=" + p3 + " winPos=" + curPos;
+                    break;
+                case 4:
+                    label = "Rear Shade 4/5: CLOSE_REQ @ doorRL (0x10)";
+                    showCarToast(c.app, label);
+                    boolean p4 = c.write(0x20322300, doorRL, 1);
+                    detail = label + " -> ok=" + p4 + " winPos=" + curPos;
+                    break;
+                case 5:
+                default:
+                    label = "Rear Shade 5/5: WinClose HOLD 2.0s @ winRL";
+                    showCarToast(c.app, label);
+                    int okCount = 0;
+                    for (int i = 0; i < 14; i++) {
+                        if (c.write(0x21030100, winRL, 0)) {
+                            okCount++;
+                        }
+                        if (i < 13) {
+                            c.sleeper.sleep(150L);
+                        }
+                    }
+                    detail = label + " -> pulsesOk=" + okCount + "/14 winPos=" + curPos;
+                    break;
+            }
+            c.note(detail);
+            BlackBox.note(detail);
+            return Result.DONE;
+        };
+    }
+
+    private static void showCarToast(Context app, String text) {
+        if (app == null || text == null || text.isEmpty()) return;
+        try {
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    android.widget.Toast.makeText(app.getApplicationContext(), text, android.widget.Toast.LENGTH_LONG).show();
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Isolated single-candidate Rear Left sunshade diagnostic (`"A"`, `"B"`, or `"C"`). */

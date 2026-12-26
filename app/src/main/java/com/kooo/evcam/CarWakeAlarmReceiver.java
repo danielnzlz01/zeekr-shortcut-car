@@ -76,6 +76,9 @@ public final class CarWakeAlarmReceiver extends BroadcastReceiver {
             KeepAliveManager.startKeepAliveWork(app);
         }
 
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+            com.kooo.evcam.alarm.CarBtBridgeServer.delayInitialBindForUpgrade(3_000L);
+        }
         Recovery.restore(app, isWakeTick ? "wake-alarm" : "wake-" + shortAct.toLowerCase(java.util.Locale.US));
         SnapshotCommands.wakeFromKeepAlive(app);
     }

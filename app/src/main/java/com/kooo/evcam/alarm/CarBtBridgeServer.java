@@ -310,12 +310,34 @@ public final class CarBtBridgeServer {
     private static final Object EVENT_WRITE_LOCK = new Object();
     private static volatile String runtimeStatus = "stopped";
     private static volatile String eventRuntimeStatus = "stopped";
+    private static volatile long initialBindDelayUntilElapsedMs;
     private static volatile boolean loggedUnsupported;
     private static volatile boolean loggedListening;
     private static volatile long lastOwnerBtAuthElapsedMs;
     private static final long OWNER_BT_RECENT_WINDOW_MS = 120_000L;
 
     private CarBtBridgeServer() {
+    }
+
+    /**
+     * Requests a short grace period before initial RFCOMM bind (used after {@code MY_PACKAGE_REPLACED})
+     * so the previous process's RFCOMM channel numbers release cleanly in Android's BT stack.
+     */
+    public static void delayInitialBindForUpgrade(long delayMs) {
+        if (delayMs <= 0L) return;
+        long target = android.os.SystemClock.elapsedRealtime() + Math.min(delayMs, 10_000L);
+        if (target > initialBindDelayUntilElapsedMs) {
+            initialBindDelayUntilElapsedMs = target;
+        }
+    }
+
+    private static void awaitUpgradeBindGrace() throws InterruptedException {
+        long until = initialBindDelayUntilElapsedMs;
+        if (until <= 0L) return;
+        long rem = until - android.os.SystemClock.elapsedRealtime();
+        if (rem > 0L && rem <= 10_000L) {
+            Thread.sleep(rem);
+        }
     }
 
     /** Short ASCII runtime status for telemetry diagnostics (`listening`, `stopped`, `unsupported:...`). */
@@ -538,6 +560,7 @@ public final class CarBtBridgeServer {
         while (gen == generation && !loggedUnsupported && !Thread.currentThread().isInterrupted()) {
             BluetoothServerSocket server = null;
             try {
+                awaitUpgradeBindGrace();
                 BluetoothManager mgr = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
                 BluetoothAdapter adapter = mgr != null ? mgr.getAdapter() : null;
                 if (adapter == null || !adapter.isEnabled()) {
@@ -685,6 +708,7 @@ public final class CarBtBridgeServer {
         while (gen == generation && !Thread.currentThread().isInterrupted()) {
             BluetoothServerSocket server = null;
             try {
+                awaitUpgradeBindGrace();
                 BluetoothManager mgr = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
                 BluetoothAdapter adapter = mgr != null ? mgr.getAdapter() : null;
                 if (adapter == null || !adapter.isEnabled()) {

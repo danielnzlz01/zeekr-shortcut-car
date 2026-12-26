@@ -128,7 +128,11 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
             }
             String st = stateRaw == null ? "idle" : stateRaw.trim().toLowerCase(java.util.Locale.US);
             if (caption != null && !caption.trim().isEmpty() && INSTANCE.app != null) {
-                Toast.makeText(INSTANCE.app, caption.trim(), Toast.LENGTH_LONG).show();
+                String clean = caption.trim();
+                String toastText = ("speaking".equals(st) && !clean.toLowerCase(java.util.Locale.US).startsWith("jarvis"))
+                        ? ("Jarvis: " + clean)
+                        : clean;
+                Toast.makeText(INSTANCE.app, toastText, Toast.LENGTH_LONG).show();
             }
             if (expectConfirm || "confirming".equals(st)) {
                 INSTANCE.setStateOnMain(PillState.CONFIRMING);
