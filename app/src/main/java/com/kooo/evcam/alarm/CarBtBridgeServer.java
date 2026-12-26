@@ -309,6 +309,7 @@ public final class CarBtBridgeServer {
     private static volatile BluetoothSocket activeEventClientSocket;
     private static final Object EVENT_WRITE_LOCK = new Object();
     private static volatile String runtimeStatus = "stopped";
+    private static volatile String eventRuntimeStatus = "stopped";
     private static volatile boolean loggedUnsupported;
     private static volatile boolean loggedListening;
     private static volatile long lastOwnerBtAuthElapsedMs;
@@ -320,6 +321,14 @@ public final class CarBtBridgeServer {
     /** Short ASCII runtime status for telemetry diagnostics (`listening`, `stopped`, `unsupported:...`). */
     public static String status() {
         return runtimeStatus;
+    }
+
+    /** Short ASCII runtime status for the dedicated RFCOMM event push channel. */
+    public static String eventStatus() {
+        if (activeEventClientSocket != null) {
+            return "connected";
+        }
+        return eventRuntimeStatus;
     }
 
     /**
@@ -445,26 +454,32 @@ public final class CarBtBridgeServer {
         }
         final Context appCtx = context.getApplicationContext();
         synchronized (LOCK) {
-            if (acceptThread != null && acceptThread.isAlive()) {
-                return;
-            }
             if (!hasBluetoothConnectPermission(appCtx)) {
                 runtimeStatus = "no_permission";
+                eventRuntimeStatus = "no_permission";
                 return;
             }
             if (loggedUnsupported) {
                 return;
             }
-            final long gen = ++generation;
-            Thread t = new Thread(() -> runAcceptLoop(appCtx, gen), "CarBtBridgeAccept");
-            t.setDaemon(true);
-            acceptThread = t;
-            t.start();
-
-            Thread evT = new Thread(() -> runEventAcceptLoop(appCtx, gen), "CarBtEventAccept");
-            evT.setDaemon(true);
-            eventAcceptThread = evT;
-            evT.start();
+            boolean mainAlive = acceptThread != null && acceptThread.isAlive();
+            boolean eventAlive = eventAcceptThread != null && eventAcceptThread.isAlive();
+            if (mainAlive && eventAlive) {
+                return;
+            }
+            final long gen = (!mainAlive && !eventAlive) ? ++generation : generation;
+            if (!mainAlive) {
+                Thread t = new Thread(() -> runAcceptLoop(appCtx, gen), "CarBtBridgeAccept");
+                t.setDaemon(true);
+                acceptThread = t;
+                t.start();
+            }
+            if (!eventAlive) {
+                Thread evT = new Thread(() -> runEventAcceptLoop(appCtx, gen), "CarBtEventAccept");
+                evT.setDaemon(true);
+                eventAcceptThread = evT;
+                evT.start();
+            }
         }
     }
 
@@ -488,6 +503,7 @@ public final class CarBtBridgeServer {
             eventAcceptThread = null;
             if (!loggedUnsupported) {
                 runtimeStatus = "stopped";
+                eventRuntimeStatus = "stopped";
             }
         }
         synchronized (EVENT_WRITE_LOCK) {
@@ -517,14 +533,17 @@ public final class CarBtBridgeServer {
 
     @SuppressLint("MissingPermission")
     private static void runEventAcceptLoop(Context appCtx, long gen) {
-        long backoffMs = 5_000L;
+        long backoffMs = 2_000L;
+        boolean needRecoveredLog = false;
         while (gen == generation && !loggedUnsupported && !Thread.currentThread().isInterrupted()) {
             BluetoothServerSocket server = null;
             try {
                 BluetoothManager mgr = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
                 BluetoothAdapter adapter = mgr != null ? mgr.getAdapter() : null;
                 if (adapter == null || !adapter.isEnabled()) {
-                    Thread.sleep(10_000L);
+                    eventRuntimeStatus = "bt_off";
+                    needRecoveredLog = true;
+                    Thread.sleep(5_000L);
                     continue;
                 }
                 server = adapter.listenUsingRfcommWithServiceRecord(EVENT_SERVICE_NAME, EVENT_STREAM_UUID);
@@ -535,8 +554,13 @@ public final class CarBtBridgeServer {
                     }
                     activeEventServerSocket = server;
                 }
-                loggedEventListening = true;
-                backoffMs = 5_000L;
+                eventRuntimeStatus = "listening";
+                if (!loggedEventListening || needRecoveredLog) {
+                    loggedEventListening = true;
+                    needRecoveredLog = false;
+                    BlackBox.note("BT event bridge: RFCOMM event channel listening");
+                }
+                backoffMs = 2_000L;
                 while (gen == generation && !Thread.currentThread().isInterrupted()) {
                     BluetoothSocket client = server.accept();
                     if (client != null) {
@@ -544,13 +568,17 @@ public final class CarBtBridgeServer {
                     }
                 }
             } catch (SecurityException se) {
+                eventRuntimeStatus = "unsupported:SecurityException";
                 return;
             } catch (IOException | RuntimeException e) {
                 if (gen != generation || loggedUnsupported || Thread.currentThread().isInterrupted()) {
                     return;
                 }
-                if (!loggedEventListening) {
-                    return;
+                String errName = e.getClass().getSimpleName();
+                eventRuntimeStatus = "retrying:" + errName;
+                if (!needRecoveredLog) {
+                    needRecoveredLog = true;
+                    BlackBox.note("BT event bridge: listen error (" + errName + "), retrying in " + backoffMs + "ms");
                 }
                 try {
                     Thread.sleep(backoffMs);
@@ -652,7 +680,8 @@ public final class CarBtBridgeServer {
 
     @SuppressLint("MissingPermission")
     private static void runAcceptLoop(Context appCtx, long gen) {
-        long backoffMs = 5_000L;
+        long backoffMs = 2_000L;
+        int initialFailures = 0;
         while (gen == generation && !Thread.currentThread().isInterrupted()) {
             BluetoothServerSocket server = null;
             try {
@@ -660,7 +689,7 @@ public final class CarBtBridgeServer {
                 BluetoothAdapter adapter = mgr != null ? mgr.getAdapter() : null;
                 if (adapter == null || !adapter.isEnabled()) {
                     runtimeStatus = "bt_off";
-                    Thread.sleep(10_000L);
+                    Thread.sleep(5_000L);
                     continue;
                 }
                 server = adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, BRIDGE_UUID);
@@ -672,7 +701,8 @@ public final class CarBtBridgeServer {
                     activeServerSocket = server;
                 }
                 runtimeStatus = "listening";
-                backoffMs = 5_000L;
+                backoffMs = 2_000L;
+                initialFailures = 0;
                 if (!loggedListening) {
                     loggedListening = true;
                     BlackBox.note("BT bridge: RFCOMM local channel listening");
@@ -691,8 +721,8 @@ public final class CarBtBridgeServer {
                 if (gen != generation || Thread.currentThread().isInterrupted()) {
                     return;
                 }
-                // If listenUsingRfcommWithServiceRecord itself never succeeded, avoid spinning forever
-                if (!loggedListening) {
+                // Allow several transient bind retries right after boot / APK upgrade before giving up
+                if (!loggedListening && ++initialFailures >= 6) {
                     String errName = e.getClass().getSimpleName();
                     runtimeStatus = "unsupported:" + errName;
                     noteUnsupportedOnce(errName);

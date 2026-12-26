@@ -145,6 +145,17 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         });
     }
 
+    /**
+     * Marks the once-per-trip startup default drive mode as satisfied so a manual or Jarvis-applied
+     * drive profile (e.g., Sport) is never immediately overwritten back to Default mid-trip.
+     */
+    public static void markManualDriveProfileApplied() {
+        INSTANCE.main.post(() -> {
+            INSTANCE.appliedComfortThisTrip = true;
+            INSTANCE.comfortInFlight = false;
+        });
+    }
+
     public static void install(Context context) {
         Context appCtx = context.getApplicationContext();
         INSTANCE.main.post(() -> {
@@ -533,6 +544,11 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
             if (profileAccelCode != 0) {
                 preferredModeCode = profileAccelCode;
             }
+        }
+
+        int desiredStartupMode = valet ? Signal.DRIVE_MODE_COMFORT : preferredModeCode;
+        if (!appliedComfortThisTrip && desiredStartupMode != 0 && curMode != null && curMode == desiredStartupMode) {
+            appliedComfortThisTrip = true;
         }
 
         Plan plan = evaluateWithMode(

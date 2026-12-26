@@ -3054,6 +3054,27 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
 
         try {
             root.addProperty("bt_bridge", CarBtBridgeServer.status());
+            root.addProperty("bt_event_bridge", CarBtBridgeServer.eventStatus());
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            CarAccess access = Telemetry.get().carAccess();
+            Integer winPosId = CarNames.function("IBcm", "BCM_FUNC_WINDOW_POS");
+            if (access != null && winPosId != null) {
+                JsonObject wp = new JsonObject();
+                Float fl = access.readFloat(winPosId, CarNames.window(CarNames.WINDOW_ROW_1_LEFT));
+                Float fr = access.readFloat(winPosId, CarNames.window(CarNames.WINDOW_ROW_1_RIGHT));
+                Float rl = access.readFloat(winPosId, CarNames.window(CarNames.WINDOW_ROW_2_LEFT));
+                Float rr = access.readFloat(winPosId, CarNames.window(CarNames.WINDOW_ROW_2_RIGHT));
+                if (fl != null && !Float.isNaN(fl) && !Float.isInfinite(fl)) wp.addProperty("fl", fl);
+                if (fr != null && !Float.isNaN(fr) && !Float.isInfinite(fr)) wp.addProperty("fr", fr);
+                if (rl != null && !Float.isNaN(rl) && !Float.isInfinite(rl)) wp.addProperty("rl", rl);
+                if (rr != null && !Float.isNaN(rr) && !Float.isInfinite(rr)) wp.addProperty("rr", rr);
+                if (wp.size() > 0) {
+                    root.add("windows_pos", wp);
+                }
+            }
         } catch (Throwable ignored) {
         }
 

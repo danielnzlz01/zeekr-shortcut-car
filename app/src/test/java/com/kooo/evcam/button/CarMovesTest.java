@@ -1981,6 +1981,18 @@ public class CarMovesTest {
         assertEquals(Integer.valueOf(CarMoves.BRAKE_STANDARD), movingSportCar.get(CarMoves.FUNC_BRAKE_ASSIST, ALL));
 
         assertTrue(CarMoves.isKnownQuickAction("test_rear_shades"));
+        assertTrue(CarMoves.isKnownQuickAction("test_rear_shade_a"));
+        assertTrue(CarMoves.isKnownQuickAction("test_rear_shade_b"));
+        assertTrue(CarMoves.isKnownQuickAction("test_rear_shade_c"));
+        assertTrue(CarMoves.isKnownQuickAction("window_open"));
+        assertTrue(CarMoves.isKnownQuickAction("window_close"));
+        assertTrue(CarMoves.isKnownQuickAction("window_vent"));
+        assertTrue(CarMoves.isKnownQuickAction("charge_port_open"));
+        assertTrue(CarMoves.isKnownQuickAction("charge_port_close"));
+
+        // Switching back to Default while moving when Brake Assistance is already Standard reports already_set (no redundant write).
+        assertEquals(CarMoves.Result.DONE, run(movingSportCar, CarMoves.applyDriveProfile("default")));
+        assertEquals(Integer.valueOf(CarMoves.BRAKE_STANDARD), movingSportCar.get(CarMoves.FUNC_BRAKE_ASSIST, ALL));
 
         // CarConfigStore.DriveProfile built-in defaults and JSON override parsing.
         com.kooo.evcam.automation.CarConfigStore.DriveProfile def =
