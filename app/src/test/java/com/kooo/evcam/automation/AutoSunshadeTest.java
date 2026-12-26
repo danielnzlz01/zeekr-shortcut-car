@@ -278,27 +278,42 @@ public class AutoSunshadeTest {
     @Test
     public void rainWiperSustainedOpenGateRespectsSustainDurationNightOverrideAndCabinHeat() {
         long t0 = 100_000L;
-        // Sustained >= 25s active wipers, daytime, closed shade (step 1), cool cabin -> OPEN!
-        assertTrue(AutoSunshade.shouldTriggerRainOpen(true, t0 + 25_000L, t0, 25_000L,
-                false, false, false, 1, 23f, 30));
-        // Brief washer burst (< 25s) -> do NOT open
-        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 15_000L, t0, 25_000L,
-                false, false, false, 1, 23f, 30));
+        // Default sustain window is 90s to ignore multi-spray bird-poop washer cleanups
+        assertEquals(90_000L, AutoSunshade.RAIN_SUSTAIN_MS);
+        // Sustained >= 90s active rain in D, daytime, closed shade (step 1), cool cabin -> OPEN!
+        assertTrue(AutoSunshade.shouldTriggerRainOpen(true, t0 + 90_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                false, false, false, 1, 23f, 30, "D"));
+        // Multi-spray washer cleanup (< 90s) -> do NOT open
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 45_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                false, false, false, 1, 23f, 30, "D"));
+        // Parked / Car Wash (P, N, R) -> never open from rain sensor!
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 120_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                false, false, false, 1, 23f, 30, "P"));
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 120_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                false, false, false, 1, 23f, 30, "N"));
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 120_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                false, false, false, 1, 23f, 30, "R"));
         // Nighttime -> handled by night logic, not rain trigger
-        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
-                true, false, false, 1, 23f, 30));
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 120_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                true, false, false, 1, 23f, 30, "D"));
         // Manual override active -> respect driver!
-        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
-                false, true, false, 1, 23f, 30));
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 120_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                false, true, false, 1, 23f, 30, "D"));
         // Already opened today -> do not re-trigger
-        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
-                false, false, true, 1, 23f, 30));
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 120_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                false, false, true, 1, 23f, 30, "D"));
         // Shade already open (> 5) -> no need
-        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
-                false, false, false, 20, 23f, 30));
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 120_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                false, false, false, 20, 23f, 30, "D"));
         // Hot cabin (>= 30C) -> keep shade closed
-        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 30_000L, t0, 25_000L,
-                false, false, false, 1, 31f, 30));
+        assertFalse(AutoSunshade.shouldTriggerRainOpen(true, t0 + 120_000L, t0, AutoSunshade.RAIN_SUSTAIN_MS,
+                false, false, false, 1, 31f, 30, "D"));
+
+        // Wiper-stalk toggle (AUTO <-> OFF/LOW/HIGH) resets the rain sustain timer
+        assertTrue(AutoSunshade.shouldResetRainTimerOnStalkChange(Boolean.TRUE, Boolean.FALSE));
+        assertTrue(AutoSunshade.shouldResetRainTimerOnStalkChange(Boolean.FALSE, Boolean.TRUE));
+        assertFalse(AutoSunshade.shouldResetRainTimerOnStalkChange(Boolean.TRUE, Boolean.TRUE));
+        assertFalse(AutoSunshade.shouldResetRainTimerOnStalkChange(null, Boolean.TRUE));
     }
 
     @Test

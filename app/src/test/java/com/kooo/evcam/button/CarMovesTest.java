@@ -1878,6 +1878,20 @@ public class CarMovesTest {
         assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IBcm.BCM_FUNC_FRONT_WASHER_SWITCH"));
         assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IVehicle.SETTING_FUNC_RAIN_CLOSE_WINDOW"));
         assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IBcm.BCM_FUNC_AUTO_WIPER"));
+        assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IVehicle.SETTING_FUNC_RAIN_SNSR_TO_HMI_STS"));
+        assertFalse(CarMoves.isWiperOrRainRuntimeCandidate("IBcm.BCM_FUNC_WINDSHIELD_SPRAY"));
+
+        // Calibrated Zeekr 7X optical rain sensor (0x20314900) and AUTO-stalk indicator (0x20311C00)
+        assertEquals(Boolean.FALSE, CarMoves.decodeRainFallStatus(0));
+        assertEquals(Boolean.TRUE, CarMoves.decodeRainFallStatus(1));
+        assertEquals(Boolean.TRUE, CarMoves.decodeRainFallStatus(3));
+        assertNull(CarMoves.decodeRainFallStatus(0xFF));
+        assertNull(CarMoves.decodeRainFallStatus(null));
+
+        assertEquals(Boolean.FALSE, CarMoves.decodeAutoWiperStalkOn(0));
+        assertEquals(Boolean.TRUE, CarMoves.decodeAutoWiperStalkOn(1));
+        assertNull(CarMoves.decodeAutoWiperStalkOn(0xFF));
+        assertNull(CarMoves.decodeAutoWiperStalkOn(null));
 
         // Active reading decoder
         int funcId = 0x21050100;

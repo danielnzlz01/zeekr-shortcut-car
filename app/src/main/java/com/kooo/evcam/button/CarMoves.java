@@ -2081,15 +2081,31 @@ public final class CarMoves {
         return sb.toString();
     }
 
+    /** Verified Zeekr 7X optical rainfall sensor ({@code IVehicle.SETTING_FUNC_OMS_DETECTION_RAIN_FALL_STATUS}: 0=dry, 1..10=rain). */
+    static final int RAIN_FALL_STATUS_ID = 0x20314900;
+    /** Verified Zeekr 7X AUTO-wiper stalk indicator ({@code IVehicle.SETTING_FUNC_RAIN_SNSR_TO_HMI_STS}: 1=AUTO, 0=OFF/LOW/HIGH). */
+    static final int RAIN_SENSOR_AUTO_STALK_ID = 0x20311C00;
+
+    /** Snapshot of the calibrated Zeekr 7X optical rainfall sensor and AUTO-wiper stalk state. */
+    public static final class RainSensorReading {
+        public final Boolean rainActive;
+        public final Boolean autoWiperStalkOn;
+
+        public RainSensorReading(Boolean rainActive, Boolean autoWiperStalkOn) {
+            this.rainActive = rainActive;
+            this.autoWiperStalkOn = autoWiperStalkOn;
+        }
+    }
+
     private static volatile java.util.Map<String, Integer> cachedRainWiperFields;
-    private static volatile java.util.List<java.util.Map.Entry<String, Integer>> cachedReadableRainWiperIds;
+    private static volatile java.util.List<java.util.Map.Entry<String, Integer>> cachedReadableWashIds;
     private static volatile java.util.List<java.util.Map.Entry<String, Integer>> cachedAllReadableRainWiperIds;
     private static final Object RAIN_LOG_LOCK = new Object();
     private static final int RAIN_TRANSITION_LOG_MAX = 80;
     private static final java.util.Map<String, String> rainLastSeenValues = new java.util.LinkedHashMap<>();
     private static final java.util.ArrayDeque<String> rainTransitionLog = new java.util.ArrayDeque<>();
 
-    /** Reflects {@code public static int} fields containing {@code WIPER} or {@code RAIN} across ECARX car interfaces. */
+    /** Reflects {@code public static int} fields containing {@code WIPER}, {@code RAIN}, {@code WASH}, {@code SPRAY}, or {@code FLUID}. */
     static java.util.Map<String, Integer> discoverRainWiperConstants() {
         java.util.Map<String, Integer> cached = cachedRainWiperFields;
         if (cached != null) {
@@ -2113,7 +2129,9 @@ public final class CarMoves {
                         continue;
                     }
                     String name = f.getName();
-                    if (name.contains("WIPER") || name.contains("RAIN")) {
+                    if (name.contains("WIPER") || name.contains("RAIN")
+                            || name.contains("WASH") || name.contains("SPRAY")
+                            || name.contains("FLUID")) {
                         try {
                             found.put(simple + "." + name, f.getInt(null));
                         } catch (Throwable ignored) {
@@ -2130,7 +2148,7 @@ public final class CarMoves {
 
     /**
      * Pure filter selecting runtime front-wiper activity / rain-sensor IDs while excluding static
-     * user settings (sensitivity, service mode, auto-wiper enable toggle, rear wiper, washer).
+     * user settings (sensitivity, service mode, auto-wiper enable/HMI indicator, rear wiper, washer).
      */
     static boolean isWiperOrRainRuntimeCandidate(String qualifiedName) {
         if (qualifiedName == null) return false;
@@ -2141,7 +2159,8 @@ public final class CarMoves {
                 || upper.contains("PARK") || upper.contains("FOLD") || upper.contains("MIRROR")
                 || upper.contains("DELAY") || upper.contains("THRESHOLD") || upper.contains("AUTO_WIPER")
                 || upper.contains("OFFSET") || upper.contains("FAULT") || upper.contains("ERROR")
-                || upper.contains("CLOSE_WINDOW") || upper.contains("RAIN_CLOSE")) {
+                || upper.contains("CLOSE_WINDOW") || upper.contains("RAIN_CLOSE")
+                || upper.contains("TO_HMI_STS") || upper.contains("SPRAY") || upper.contains("FLUID")) {
             return false;
         }
         if (upper.startsWith("ISENSOR.SENSOR_TYPE_")) {
@@ -2176,6 +2195,24 @@ public final class CarMoves {
             return rawFloat > 0.5f && rawFloat < 100f;
         }
         return false;
+    }
+
+    /** Pure decoder for calibrated Zeekr 7X {@code SETTING_FUNC_OMS_DETECTION_RAIN_FALL_STATUS} (0=dry, 1..10=wet). */
+    static Boolean decodeRainFallStatus(Integer rawInt) {
+        if (rawInt == null) return null;
+        int v = rawInt;
+        if (v == 0) return Boolean.FALSE;
+        if (v >= 1 && v <= 10) return Boolean.TRUE;
+        return null;
+    }
+
+    /** Pure decoder for calibrated Zeekr 7X {@code SETTING_FUNC_RAIN_SNSR_TO_HMI_STS} (1=AUTO stalk, 0=OFF/LOW/HIGH). */
+    static Boolean decodeAutoWiperStalkOn(Integer rawInt) {
+        if (rawInt == null) return null;
+        int v = rawInt;
+        if (v == 0) return Boolean.FALSE;
+        if (v == 1) return Boolean.TRUE;
+        return null;
     }
 
     private static String formatRainWiperSample(Integer rawInt, Float rawFloat) {
@@ -2217,8 +2254,17 @@ public final class CarMoves {
         }
     }
 
+    private static Integer readFuncWithFallback(CarAccess access, int id, int allZone) {
+        Integer v = null;
+        try { v = access.read(id, allZone); } catch (Throwable ignored) {}
+        if (v == null) {
+            try { v = access.read(id); } catch (Throwable ignored) {}
+        }
+        return v;
+    }
+
     /**
-     * Passive calibration sampler: reads every readable ECARX {@code WIPER}/{@code RAIN}
+     * Passive calibration sampler: reads every readable ECARX {@code WIPER}/{@code RAIN}/{@code WASH}/{@code SPRAY}/{@code FLUID}
      * {@code _FUNC_} / {@code SENSOR_TYPE_} property (without filtering candidates) on the
      * {@code SmartButtonCar} worker thread and logs any value transitions for DiagnosticsCollector.
      */
@@ -2249,10 +2295,7 @@ public final class CarMoves {
                             rawInt = access.sensorEvent(id);
                             rawFloat = access.sensor(id);
                         } else {
-                            rawInt = access.read(id, all);
-                            if (rawInt == null) {
-                                rawInt = access.read(id);
-                            }
+                            rawInt = readFuncWithFallback(access, id, all);
                         }
                     } catch (Throwable ignored) {
                     }
@@ -2274,11 +2317,11 @@ public final class CarMoves {
         });
     }
 
-    /** Diagnostic dump of all discovered ECARX {@code WIPER}/{@code RAIN} constants, live readbacks, and transitions. */
+    /** Diagnostic dump of all discovered ECARX {@code WIPER}/{@code RAIN}/{@code WASH}/{@code SPRAY} constants, live readbacks, and transitions. */
     public static String rainWiperDiagnostics(CarAccess access) {
         java.util.Map<String, Integer> fields = discoverRainWiperConstants();
         if (fields.isEmpty()) {
-            return "  (no ECARX WIPER/RAIN constants found)\n";
+            return "  (no ECARX WIPER/RAIN/WASH constants found)\n";
         }
         int all = CarNames.zone(CarNames.ALL);
         StringBuilder sb = new StringBuilder();
@@ -2297,7 +2340,11 @@ public final class CarMoves {
                 continue;
             }
             sb.append("  ").append(qname).append(" = ").append(hex(id));
-            if (isWiperOrRainRuntimeCandidate(qname)) {
+            if (id == RAIN_FALL_STATUS_ID) {
+                sb.append(" [CALIBRATED_RAIN]");
+            } else if (id == RAIN_SENSOR_AUTO_STALK_ID) {
+                sb.append(" [AUTO_STALK]");
+            } else if (isWiperOrRainRuntimeCandidate(qname)) {
                 sb.append(" [cand]");
             }
             if (access != null) {
@@ -2312,16 +2359,10 @@ public final class CarMoves {
                                 .append(']');
                     }
                 } else {
-                    try { rawInt = access.read(id, all); } catch (Throwable ignored) {}
-                    if (rawInt == null) {
-                        try { rawInt = access.read(id); } catch (Throwable ignored) {}
-                    }
+                    rawInt = readFuncWithFallback(access, id, all);
                     if (rawInt != null) {
                         sb.append("  [val=").append(hex(rawInt)).append(" (").append(rawInt).append(")]");
                     }
-                }
-                if (isWiperOrRainRuntimeCandidate(qname) && isWiperOrRainReadingActive(id, rawInt, rawFloat)) {
-                    sb.append("  <-- NAIVE_ACTIVE");
                 }
             }
             sb.append('\n');
@@ -2344,75 +2385,89 @@ public final class CarMoves {
     }
 
     /**
-     * Best-effort live check for active rain sensor / front automatic wipers on the
-     * {@code SmartButtonCar} worker thread. Delivers {@code true} if active wiping/rain is read,
-     * {@code false} if sensors are readable and currently dry/off, or {@code null} if unavailable.
-     * On first successful probe, caches the subset of ECARX IDs that actually returned readable
-     * values to avoid dozens of failing binder IPC calls every 5 seconds.
+     * Reads the calibrated Zeekr 7X optical rain sensor ({@link #RAIN_FALL_STATUS_ID}) and
+     * AUTO-wiper stalk indicator ({@link #RAIN_SENSOR_AUTO_STALK_ID}) on the {@code SmartButtonCar}
+     * worker thread, and passively logs any readable {@code WASH}/{@code SPRAY}/{@code FLUID}
+     * properties for diagnostics.
      */
-    public static void readRainWiperActive(Context app,
-                                           java.util.function.Consumer<Boolean> seen) {
+    public static void readRainSensorState(Context app,
+                                           java.util.function.Consumer<RainSensorReading> seen) {
         Handler h = handler();
         Handler back = main;
         h.post(() -> {
-            Boolean result = null;
+            Boolean rainActive = null;
+            Boolean autoStalkOn = null;
             CarAccess access = Telemetry.get().carAccess();
             if (access != null && !UserExit.isExited(app)) {
                 int all = CarNames.zone(CarNames.ALL);
-                java.util.List<java.util.Map.Entry<String, Integer>> cachedList = cachedReadableRainWiperIds;
-                Iterable<java.util.Map.Entry<String, Integer>> candidates =
-                        cachedList != null ? cachedList : discoverRainWiperConstants().entrySet();
-                java.util.List<java.util.Map.Entry<String, Integer>> discoveredReadable =
-                        cachedList == null ? new ArrayList<>() : null;
-                boolean anyReadable = false;
-                boolean anyActive = false;
-                for (java.util.Map.Entry<String, Integer> e : candidates) {
-                    String qname = e.getKey();
-                    if (cachedList == null && !isWiperOrRainRuntimeCandidate(qname)) {
-                        continue;
-                    }
-                    int id = e.getValue();
-                    Integer rawInt = null;
-                    Float rawFloat = null;
-                    try {
-                        if (qname.startsWith("ISensor.")) {
-                            rawInt = access.sensorEvent(id);
-                            if (rawInt == null) {
+                Integer rawRain = readFuncWithFallback(access, RAIN_FALL_STATUS_ID, all);
+                rainActive = decodeRainFallStatus(rawRain);
+                recordRainWiperObservation("IVehicle.SETTING_FUNC_OMS_DETECTION_RAIN_FALL_STATUS",
+                        formatRainWiperSample(rawRain, null));
+
+                Integer rawStalk = readFuncWithFallback(access, RAIN_SENSOR_AUTO_STALK_ID, all);
+                autoStalkOn = decodeAutoWiperStalkOn(rawStalk);
+                recordRainWiperObservation("IVehicle.SETTING_FUNC_RAIN_SNSR_TO_HMI_STS",
+                        formatRainWiperSample(rawStalk, null));
+
+                // Passively sample any readable WASH/SPRAY/FLUID properties (cached once; 0 calls if none exist)
+                java.util.List<java.util.Map.Entry<String, Integer>> washList = cachedReadableWashIds;
+                if (washList == null) {
+                    java.util.List<java.util.Map.Entry<String, Integer>> found = new ArrayList<>();
+                    for (java.util.Map.Entry<String, Integer> e : discoverRainWiperConstants().entrySet()) {
+                        String qname = e.getKey();
+                        String upper = qname.toUpperCase(Locale.US);
+                        if (!(qname.contains("SENSOR_TYPE_") || qname.contains("_FUNC_"))) {
+                            continue;
+                        }
+                        if (!(upper.contains("WASH") || upper.contains("SPRAY") || upper.contains("FLUID"))) {
+                            continue;
+                        }
+                        int id = e.getValue();
+                        Integer rawInt = null;
+                        Float rawFloat = null;
+                        try {
+                            if (qname.startsWith("ISensor.")) {
+                                rawInt = access.sensorEvent(id);
                                 rawFloat = access.sensor(id);
+                            } else {
+                                rawInt = readFuncWithFallback(access, id, all);
                             }
-                        } else {
-                            rawInt = access.read(id, all);
-                            if (rawInt == null) {
-                                rawInt = access.read(id);
-                            }
+                        } catch (Throwable ignored) {}
+                        String formatted = formatRainWiperSample(rawInt, rawFloat);
+                        if (formatted != null) {
+                            found.add(e);
+                            recordRainWiperObservation(qname, formatted);
                         }
-                    } catch (Throwable ignored) {
                     }
-                    if ((rawInt != null && rawInt != 0xFF && rawInt != -1 && rawInt != Integer.MIN_VALUE)
-                            || (rawFloat != null && !Float.isNaN(rawFloat))) {
-                        anyReadable = true;
-                        if (discoveredReadable != null) {
-                            discoveredReadable.add(e);
-                        }
+                    cachedReadableWashIds = java.util.Collections.unmodifiableList(found);
+                } else {
+                    for (java.util.Map.Entry<String, Integer> e : washList) {
+                        String qname = e.getKey();
+                        int id = e.getValue();
+                        Integer rawInt = null;
+                        Float rawFloat = null;
+                        try {
+                            if (qname.startsWith("ISensor.")) {
+                                rawInt = access.sensorEvent(id);
+                                rawFloat = access.sensor(id);
+                            } else {
+                                rawInt = readFuncWithFallback(access, id, all);
+                            }
+                        } catch (Throwable ignored) {}
                         recordRainWiperObservation(qname, formatRainWiperSample(rawInt, rawFloat));
-                        if (isWiperOrRainReadingActive(id, rawInt, rawFloat)) {
-                            anyActive = true;
-                            if (cachedList != null) {
-                                break;
-                            }
-                        }
                     }
-                }
-                if (discoveredReadable != null && !discoveredReadable.isEmpty()) {
-                    cachedReadableRainWiperIds = java.util.Collections.unmodifiableList(discoveredReadable);
-                }
-                if (anyReadable) {
-                    result = anyActive;
                 }
             }
-            Boolean out = result;
+            RainSensorReading out = new RainSensorReading(rainActive, autoStalkOn);
             back.post(() -> seen.accept(out));
         });
+    }
+
+    /** Backwards-compatible wrapper delivering only the calibrated optical rain-sensor boolean. */
+    public static void readRainWiperActive(Context app,
+                                           java.util.function.Consumer<Boolean> seen) {
+        readRainSensorState(app, r -> seen.accept(r != null ? r.rainActive : null));
     }
 
     private static Integer firstNonNull(Integer a, Integer b) {
