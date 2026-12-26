@@ -2522,6 +2522,9 @@ public final class CarMoves {
                 "com.ecarx.xui.adaptapi.car.vehicle.IDriveMode",
                 "com.ecarx.xui.adaptapi.car.vehicle.IVehicle",
                 "com.ecarx.xui.adaptapi.car.vehicle.IBcm",
+                "com.ecarx.xui.adaptapi.car.vehicle.ILamp",
+                "com.ecarx.xui.adaptapi.car.vehicle.IAmbienceLight",
+                "com.ecarx.xui.adaptapi.car.vehicle.IDisplay",
                 "com.ecarx.xui.adaptapi.car.vehicle.ISafety",
                 "com.ecarx.xui.adaptapi.car.vehicle.IPas",
                 "com.ecarx.xui.adaptapi.car.vehicle.IAdas",
@@ -2532,14 +2535,16 @@ public final class CarMoves {
             try {
                 Class<?> cls = Class.forName(fqcn);
                 String simple = cls.getSimpleName();
-                boolean isDriveModeCls = "IDriveMode".equals(simple);
+                boolean includeAll = "IDriveMode".equals(simple)
+                        || "IAmbienceLight".equals(simple)
+                        || "IDisplay".equals(simple);
                 for (java.lang.reflect.Field f : cls.getFields()) {
                     int mod = f.getModifiers();
                     if (!java.lang.reflect.Modifier.isStatic(mod) || f.getType() != int.class) {
                         continue;
                     }
                     String name = f.getName();
-                    boolean match = isDriveModeCls
+                    boolean match = includeAll
                             || name.contains("DRIVE_MODE")
                             || name.contains("CUSTOM_")
                             || name.contains("ACCEL")
@@ -2561,7 +2566,18 @@ public final class CarMoves {
                             || name.contains("SHADE")
                             || name.contains("CURTAIN")
                             || name.contains("SUNCURT")
-                            || name.contains("BLIND");
+                            || name.contains("BLIND")
+                            || name.contains("AMBIEN")
+                            || name.contains("ATMOS")
+                            || name.contains("EXTERIOR_LIGHT")
+                            || name.contains("LIGHT_SWITCH")
+                            || name.contains("HEADLIGHT")
+                            || name.contains("SCREEN_OFF")
+                            || name.contains("SCREEN_POWER")
+                            || name.contains("DISPLAY_OFF")
+                            || name.contains("DISPLAY_POWER")
+                            || name.contains("CSD_")
+                            || name.contains("BACKLIGHT");
                     if (match) {
                         try {
                             found.put(simple + "." + name, f.getInt(null));
@@ -2650,13 +2666,13 @@ public final class CarMoves {
         }
     }
 
-    /** Diagnostic dump for air suspension height, custom drive profiles, one-pedal driving, rear shades, and motorized doors. */
+    /** Diagnostic dump for air suspension height, custom drive profiles, one-pedal driving, rear shades, ambient light, display off, and motorized doors. */
     public static String chassisDriveModeDiagnostics(CarAccess access) {
         StringBuilder sb = new StringBuilder();
         int winRL = CarNames.window(CarNames.WINDOW_ROW_2_LEFT);
         int winRR = CarNames.window(CarNames.WINDOW_ROW_2_RIGHT);
         if (access != null) {
-            sb.append("  Motorized Doors (0x21020100) live value & status:\n");
+            sb.append("  Motorized Doors (0x21020100) & Headlights (0x20040E00) live value & status:\n");
             Signal[] doors = {
                     Signal.DOOR_DRIVER, Signal.DOOR_PASSENGER,
                     Signal.DOOR_REAR_LEFT, Signal.DOOR_REAR_RIGHT,
@@ -2671,6 +2687,12 @@ public final class CarMoves {
                         .append(v != null ? hex(v) + "(" + v + ")" : "null")
                         .append(" status=").append(st == null ? "null" : st).append('\n');
             }
+            Integer lsVal = readFuncWithFallback(access, Signal.LIGHT_SWITCH.id, CarNames.zone(CarNames.ALL));
+            String lsSt = null;
+            try { lsSt = access.status(Signal.LIGHT_SWITCH.id, CarNames.zone(CarNames.ALL)); } catch (Throwable ignored) {}
+            sb.append("    LIGHT_SWITCH (0x20040E00): val=")
+                    .append(lsVal != null ? hex(lsVal) + "(" + lsVal + ")" : "null")
+                    .append(" status=").append(lsSt == null ? "null" : lsSt).append('\n');
         }
         java.util.Map<String, Integer> fields = discoverChassisDriveConstants();
         if (fields.isEmpty()) {
@@ -2685,7 +2707,7 @@ public final class CarMoves {
             String qname = e.getKey();
             int id = e.getValue();
             if (!qname.contains("_FUNC_")) {
-                if (enumCount < 180) {
+                if (enumCount < 220) {
                     enumCount++;
                     enumSb.append("  ").append(qname).append(" = ").append(hex(id))
                             .append(" (").append(id).append(")\n");
@@ -2702,9 +2724,11 @@ public final class CarMoves {
             boolean readable = (raw != null && raw != 0xFF && raw != -1 && raw != Integer.MIN_VALUE)
                     || (rl != null && rl != 0xFF && rl != -1)
                     || (rr != null && rr != 0xFF && rr != -1);
-            if (readable || qname.startsWith("IDriveMode.") || qname.contains("SUSP")
+            if (readable || qname.startsWith("IDriveMode.") || qname.startsWith("IAmbienceLight.")
+                    || qname.startsWith("IDisplay.") || qname.contains("SUSP")
                     || qname.contains("HEIGHT") || qname.contains("PEDAL") || qname.contains("REGEN")
-                    || qname.contains("BRAKE") || qname.contains("DAMP") || isRearShadeCandidate(qname)) {
+                    || qname.contains("BRAKE") || qname.contains("DAMP") || qname.contains("AMBIEN")
+                    || qname.contains("CSD_") || qname.contains("SCREEN_") || isRearShadeCandidate(qname)) {
                 funcSb.append("  ").append(qname).append(" = ").append(hex(id));
                 if (raw != null) {
                     funcSb.append("  [val=").append(hex(raw)).append(" (").append(raw).append(")]");
