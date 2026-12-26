@@ -389,6 +389,56 @@ public final class CarBtBridgeServer {
         }
     }
 
+    /** Short-lived staged WAV clip recorded on the car head unit for OpenZeekr headless Jarvis. */
+    public static final class StagedVoiceClip {
+        public final long clipId;
+        public final byte[] wavBytes;
+        public final boolean isConfirm;
+        public final long createdElapsedMs;
+
+        StagedVoiceClip(long clipId, byte[] wavBytes, boolean isConfirm, long createdElapsedMs) {
+            this.clipId = clipId;
+            this.wavBytes = wavBytes;
+            this.isConfirm = isConfirm;
+            this.createdElapsedMs = createdElapsedMs;
+        }
+    }
+
+    private static final Object VOICE_CLIP_LOCK = new Object();
+    private static StagedVoiceClip stagedVoiceClip;
+    private static long nextVoiceClipId = 1L;
+
+    public static long stageVoiceAudioClip(byte[] wavBytes, boolean isConfirm) {
+        if (wavBytes == null || wavBytes.length == 0) {
+            return 0L;
+        }
+        synchronized (VOICE_CLIP_LOCK) {
+            long id = nextVoiceClipId++;
+            stagedVoiceClip = new StagedVoiceClip(id, wavBytes, isConfirm,
+                    android.os.SystemClock.elapsedRealtime());
+            return id;
+        }
+    }
+
+    public static StagedVoiceClip takeVoiceAudioClip(long clipId) {
+        synchronized (VOICE_CLIP_LOCK) {
+            StagedVoiceClip cur = stagedVoiceClip;
+            if (cur == null) {
+                return null;
+            }
+            long ageMs = android.os.SystemClock.elapsedRealtime() - cur.createdElapsedMs;
+            if (ageMs > 45_000L) {
+                stagedVoiceClip = null;
+                return null;
+            }
+            if (clipId > 0L && cur.clipId != clipId) {
+                return null;
+            }
+            stagedVoiceClip = null;
+            return cur;
+        }
+    }
+
     public static void start(Context context) {
         if (context == null) {
             return;
@@ -755,6 +805,7 @@ public final class CarBtBridgeServer {
             case EVENT:
             case SYNC_LOGS:
             case SAVE_DETER_AUDIO:
+            case VOICE_AUDIO_FETCH:
                 return true;
             default:
                 return false;

@@ -450,10 +450,17 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
         updateDriveStartAnchor(r);
         Integer curMode = r == null ? null : r.code(Signal.DRIVE_MODE);
         boolean valet = store.valetActive(nowSec);
+        int preferredModeCode = store.defaultDriveModeCode();
+        if (preferredModeCode != 0 && !valet) {
+            int profileAccelCode = CarConfigStore.driveModeWireToSignalCode(store.driveProfile("default").accel);
+            if (profileAccelCode != 0) {
+                preferredModeCode = profileAccelCode;
+            }
+        }
 
         Plan plan = evaluateWithMode(
                 true,
-                store.defaultDriveModeCode(),
+                preferredModeCode,
                 appliedComfortThisTrip,
                 curMode,
                 store.hasActiveClimateHandoff(nowSec),
@@ -467,9 +474,16 @@ public final class ReadyToDrive implements ScreenState.Listener, Telemetry.Liste
                 lastComfortAttemptElapsedMs = nowElapsed;
                 comfortInFlight = true;
                 final int targetCode = plan.targetDriveMode;
-                final String modeLabel = driveModeLabel(targetCode);
-                BlackBox.note("ReadyToDrive: switching Drive Mode to " + modeLabel);
-                CarMoves.runRemote(app, "rtd_drive_mode", CarMoves.driveMode(targetCode), (res, detail) ->
+                final boolean useDefaultProfile = !valet;
+                final String modeLabel = useDefaultProfile
+                        ? ("Default profile (" + store.driveProfile("default").summary() + ")")
+                        : driveModeLabel(targetCode);
+                BlackBox.note("ReadyToDrive: applying " + modeLabel);
+                CarMoves.runRemote(
+                        app,
+                        "rtd_drive_mode",
+                        useDefaultProfile ? CarMoves.applyDriveProfile("default") : CarMoves.driveMode(targetCode),
+                        (res, detail) ->
                         main.post(() -> {
                             comfortInFlight = false;
                             if (res == CarMoves.Result.DONE || ++comfortFailCount >= 2) {

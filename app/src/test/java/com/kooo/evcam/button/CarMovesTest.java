@@ -1928,4 +1928,59 @@ public class CarMovesTest {
         assertTrue(CarMoves.isKnownQuickAction("massage_passenger_off"));
         assertTrue(CarMoves.isKnownQuickAction("massage_passenger_3"));
     }
+
+    @Test
+    public void batch2QuickActionsAndDriveProfilesWork() {
+        String[] actions = {
+                "camp_on", "camp_off",
+                "drive_profile_default", "drive_profile_sport", "drive_profile_comfort",
+                "suspension_very_high", "suspension_high", "suspension_standard", "suspension_low", "suspension_very_low",
+                "one_pedal_on", "one_pedal_off",
+                "ambient_light_on", "ambient_light_off",
+                "headlights_off", "headlights_position", "headlights_low", "headlights_auto",
+                "display_off", "display_on",
+                "volume_up", "volume_down",
+                "media_play_pause", "media_next", "media_previous"
+        };
+        for (String act : actions) {
+            assertTrue("Expected quick action: " + act, CarMoves.isKnownQuickAction(act));
+        }
+
+        // Headlights OFF must be blocked while moving and succeed at standstill.
+        FakeCar car = new FakeCar();
+        car.speed = 25.0f;
+        car.set(CarMoves.FUNC_EXTERIOR_LIGHT, ALL, CarMoves.HEADLIGHTS_AUTO);
+        assertEquals(CarMoves.Result.MOVING, run(car, CarMoves.quickAction("headlights_off")));
+        assertEquals(Integer.valueOf(CarMoves.HEADLIGHTS_AUTO), car.get(CarMoves.FUNC_EXTERIOR_LIGHT, ALL));
+
+        car.speed = 0.0f;
+        assertEquals(CarMoves.Result.DONE, run(car, CarMoves.quickAction("headlights_off")));
+        assertEquals(Integer.valueOf(CarMoves.HEADLIGHTS_OFF), car.get(CarMoves.FUNC_EXTERIOR_LIGHT, ALL));
+
+        // Drive Profile Sport writes Acceleration + Steering + Damping in one job.
+        FakeCar sportCar = new FakeCar();
+        sportCar.values.put(String.valueOf(Signal.DRIVE_MODE.id), Signal.DRIVE_MODE_COMFORT);
+        sportCar.set(CarMoves.FUNC_STEERING_FEEL, ALL, CarMoves.STEERING_STANDARD);
+        sportCar.set(CarMoves.FUNC_DAMPING_MODE, ALL, 1);
+        assertEquals(CarMoves.Result.DONE, run(sportCar, CarMoves.applyDriveProfile("sport")));
+        assertEquals(Integer.valueOf(Signal.DRIVE_MODE_SPORT), sportCar.read(Signal.DRIVE_MODE.id));
+        assertEquals(Integer.valueOf(CarMoves.STEERING_SPORT), sportCar.get(CarMoves.FUNC_STEERING_FEEL, ALL));
+        assertEquals(Integer.valueOf(2), sportCar.get(CarMoves.FUNC_DAMPING_MODE, ALL));
+
+        // CarConfigStore.DriveProfile built-in defaults and JSON override parsing.
+        com.kooo.evcam.automation.CarConfigStore.DriveProfile def =
+                com.kooo.evcam.automation.CarConfigStore.DriveProfile.builtInDefault("default");
+        assertEquals("comfort", def.accel);
+        assertEquals("standard", def.steer);
+        assertEquals("standard", def.damp);
+        assertEquals("standard", def.brake);
+
+        String json = "{\"default\":{\"accel\":\"standard\",\"steer\":\"sport\",\"damp\":\"comfort\",\"brake\":\"sport\"}}";
+        com.kooo.evcam.automation.CarConfigStore.DriveProfile custom =
+                com.kooo.evcam.automation.CarConfigStore.parseDriveProfile(json, "default");
+        assertEquals("standard", custom.accel);
+        assertEquals("sport", custom.steer);
+        assertEquals("comfort", custom.damp);
+        assertEquals("sport", custom.brake);
+    }
 }

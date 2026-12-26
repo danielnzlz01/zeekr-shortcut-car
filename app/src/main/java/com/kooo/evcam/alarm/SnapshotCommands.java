@@ -206,7 +206,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
         HUD_CFG("hud_cfg"),
         DIAG_JSON("diag_json"),
         DIAG_STATE("diag_state"),
-        PARK_PHOTO("park_photo");
+        PARK_PHOTO("park_photo"),
+        VOICE_AUDIO_FETCH("voice_audio_fetch"),
+        VOICE_STATE("voice_state");
 
         public final String wire;
 
@@ -244,6 +246,8 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 case "diag_json": return DIAG_JSON;
                 case "diag_state": return DIAG_STATE;
                 case "park_photo": return PARK_PHOTO;
+                case "voice_audio_fetch": return VOICE_AUDIO_FETCH;
+                case "voice_state": return VOICE_STATE;
                 default: return null;
             }
         }
@@ -1997,7 +2001,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 || kind == CommandKind.USB_VIDEO_FIND
                 || kind == CommandKind.USB_VIDEO_THUMB
                 || kind == CommandKind.USB_VIDEO_CLIP
-                || kind == CommandKind.USB_VIDEO_CHUNK;
+                || kind == CommandKind.USB_VIDEO_CHUNK
+                || kind == CommandKind.VOICE_AUDIO_FETCH
+                || kind == CommandKind.VOICE_STATE;
     }
 
     /** True for commands that may ONLY execute over local Bluetooth RFCOMM (never over ntfy). */
@@ -2006,7 +2012,9 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 || kind == CommandKind.USB_VIDEO_FIND
                 || kind == CommandKind.USB_VIDEO_THUMB
                 || kind == CommandKind.USB_VIDEO_CLIP
-                || kind == CommandKind.USB_VIDEO_CHUNK;
+                || kind == CommandKind.USB_VIDEO_CHUNK
+                || kind == CommandKind.VOICE_AUDIO_FETCH
+                || kind == CommandKind.VOICE_STATE;
     }
 
     /** Dispatches a validated command received over the local Classic Bluetooth RFCOMM bridge. */
@@ -2531,6 +2539,10 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
                 handleUsbVideoClipCommand(spec, sink);
             } else if (spec.kind == CommandKind.USB_VIDEO_CHUNK) {
                 handleUsbVideoChunkCommand(spec, sink);
+            } else if (spec.kind == CommandKind.VOICE_AUDIO_FETCH) {
+                handleVoiceAudioFetchCommand(spec, sink);
+            } else if (spec.kind == CommandKind.VOICE_STATE) {
+                handleVoiceStateCommand(spec, sink);
             }
             return;
         }
@@ -4400,6 +4412,55 @@ public final class SnapshotCommands implements Telemetry.Listener, ScreenState.L
     @Override
     public void onRecordingStopped(com.kooo.evcam.camera.ChannelRules.RecordStop reason, long lastedMs, boolean willResume) {
         refresh();
+    }
+
+    private void handleVoiceAudioFetchCommand(CommandSpec spec, ReplySink sink) {
+        if (sink == null) return;
+        long clipId = 0L;
+        if (spec.rawPayload != null && spec.rawPayload.has("clipId")
+                && spec.rawPayload.get("clipId").isJsonPrimitive()) {
+            try {
+                clipId = spec.rawPayload.get("clipId").getAsLong();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        CarBtBridgeServer.StagedVoiceClip clip = CarBtBridgeServer.takeVoiceAudioClip(clipId);
+        if (clip == null || clip.wavBytes == null || clip.wavBytes.length == 0) {
+            sink.onReply(false, spec.reqId, "car,voice_audio,error,req_" + spec.reqId,
+                    "No audio clip", "Voice clip unavailable or expired", 0L, null);
+            return;
+        }
+        sink.onReply(true, spec.reqId, "car,voice_audio,ok,req_" + spec.reqId,
+                clip.isConfirm ? "confirm" : "command",
+                "clip=" + clip.clipId + " bytes=" + clip.wavBytes.length,
+                0L, clip.wavBytes);
+    }
+
+    private void handleVoiceStateCommand(CommandSpec spec, ReplySink sink) {
+        if (sink == null) return;
+        String state = "idle";
+        String text = "";
+        boolean expectConfirm = false;
+        if (spec.rawPayload != null) {
+            JsonElement stEl = spec.rawPayload.get("state");
+            if (stEl != null && stEl.isJsonPrimitive()) {
+                state = stEl.getAsString().trim();
+            }
+            JsonElement txtEl = spec.rawPayload.get("text");
+            if (txtEl != null && txtEl.isJsonPrimitive()) {
+                text = txtEl.getAsString().trim();
+            }
+            JsonElement cfEl = spec.rawPayload.get("expectConfirm");
+            if (cfEl != null && cfEl.isJsonPrimitive()) {
+                try {
+                    expectConfirm = cfEl.getAsBoolean();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        com.kooo.evcam.voice.FloatingVoiceMicOverlay.applyRemoteState(app, state, text, expectConfirm);
+        sink.onReply(true, spec.reqId, "car,voice_state,ok,req_" + spec.reqId,
+                "OK", "state=" + state, 0L, null);
     }
 
     @Override

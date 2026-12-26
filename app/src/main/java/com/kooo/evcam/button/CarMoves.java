@@ -2556,6 +2556,12 @@ public final class CarMoves {
                             || name.contains("HEIGHT")
                             || name.contains("CHASSIS")
                             || name.contains("BRAKE")
+                            || name.contains("BRK")
+                            || name.contains("IBS")
+                            || name.contains("IBO")
+                            || name.contains("DECEL")
+                            || name.contains("EPB")
+                            || name.contains("STOP_MODE")
                             || name.contains("PEDAL")
                             || name.contains("REGEN")
                             || name.contains("CREEP")
@@ -2567,6 +2573,7 @@ public final class CarMoves {
                             || name.contains("CURTAIN")
                             || name.contains("SUNCURT")
                             || name.contains("BLIND")
+                            || ("IBcm".equals(simple) && name.contains("WINDOW"))
                             || name.contains("AMBIEN")
                             || name.contains("ATMOS")
                             || name.contains("EXTERIOR_LIGHT")
@@ -2617,7 +2624,8 @@ public final class CarMoves {
 
     private static boolean isRearShadeCandidate(String qname) {
         return qname.contains("SHADE") || qname.contains("CURTAIN")
-                || qname.contains("SUNCURT") || qname.contains("BLIND");
+                || qname.contains("SUNCURT") || qname.contains("BLIND")
+                || qname.startsWith("IBcm.BCM_FUNC_WINDOW");
     }
 
     private static void sampleChassisDriveModeTick(CarAccess access, int allZone) {
@@ -2727,7 +2735,9 @@ public final class CarMoves {
             if (readable || qname.startsWith("IDriveMode.") || qname.startsWith("IAmbienceLight.")
                     || qname.startsWith("IDisplay.") || qname.contains("SUSP")
                     || qname.contains("HEIGHT") || qname.contains("PEDAL") || qname.contains("REGEN")
-                    || qname.contains("BRAKE") || qname.contains("DAMP") || qname.contains("AMBIEN")
+                    || qname.contains("BRAKE") || qname.contains("BRK") || qname.contains("IBS")
+                    || qname.contains("IBO") || qname.contains("DECEL") || qname.contains("EPB")
+                    || qname.contains("STOP_MODE") || qname.contains("DAMP") || qname.contains("AMBIEN")
                     || qname.contains("CSD_") || qname.contains("SCREEN_") || isRearShadeCandidate(qname)) {
                 funcSb.append("  ").append(qname).append(" = ").append(hex(id));
                 if (raw != null) {
@@ -3073,6 +3083,10 @@ public final class CarMoves {
         switch (action.trim().toLowerCase(Locale.ROOT)) {
             case "camp_toggle":
                 return toggle("IVehicle", "SETTING_FUNC_CAMPING_MOD_SWITCH", CarNames.ALL);
+            case "camp_on":
+                return campMode(true);
+            case "camp_off":
+                return campMode(false);
             case "theater_toggle":
                 return toggle("ISceneMode", "SCENE_FUNC_THEATER_MODE", CarNames.ALL);
             case "mirror_fold":
@@ -3120,6 +3134,52 @@ public final class CarMoves {
                 return driveMode(Signal.DRIVE_MODE_SPORT);
             case "drive_mode_snow":
                 return driveMode(Signal.DRIVE_MODE_SNOW);
+            case "drive_profile_default":
+                return applyDriveProfile("default");
+            case "drive_profile_sport":
+                return applyDriveProfile("sport");
+            case "drive_profile_comfort":
+                return applyDriveProfile("comfort");
+            case "suspension_very_high":
+                return suspensionHeight(SUSPENSION_VERY_HIGH);
+            case "suspension_high":
+                return suspensionHeight(SUSPENSION_HIGH);
+            case "suspension_standard":
+                return suspensionHeight(SUSPENSION_STANDARD);
+            case "suspension_low":
+                return suspensionHeight(SUSPENSION_LOW);
+            case "suspension_very_low":
+                return suspensionHeight(SUSPENSION_VERY_LOW);
+            case "one_pedal_on":
+                return onePedal(true);
+            case "one_pedal_off":
+                return onePedal(false);
+            case "ambient_light_on":
+                return ambientLight(true);
+            case "ambient_light_off":
+                return ambientLight(false);
+            case "headlights_off":
+                return standstill(headlights(HEADLIGHTS_OFF));
+            case "headlights_position":
+                return headlights(HEADLIGHTS_POSITION);
+            case "headlights_low":
+                return headlights(HEADLIGHTS_LOW);
+            case "headlights_auto":
+                return headlights(HEADLIGHTS_AUTO);
+            case "display_off":
+                return displayBlackout(true);
+            case "display_on":
+                return displayBlackout(false);
+            case "volume_up":
+                return volume(2);
+            case "volume_down":
+                return volume(-2);
+            case "media_play_pause":
+                return mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+            case "media_next":
+                return mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT);
+            case "media_previous":
+                return mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS);
             case "defrost_front":
                 return toggle("IHvac", "HVAC_FUNC_DEFROST_FRONT_MAX", CarNames.ALL);
             case "defrost_rear":
@@ -3151,6 +3211,145 @@ public final class CarMoves {
             default:
                 return null;
         }
+    }
+
+    /** Verified Zeekr 7X ECARX constants (confirmed live on 7X AWD). */
+    static final int FUNC_SUSPENSION_HEIGHT = 0x20190100;
+    static final int SUSPENSION_VERY_HIGH = 0x20190101;
+    static final int SUSPENSION_HIGH = 0x20190102;
+    static final int SUSPENSION_STANDARD = 0x20190103;
+    static final int SUSPENSION_LOW = 0x20190104;
+    static final int SUSPENSION_VERY_LOW = 0x20190105;
+
+    static final int FUNC_STEERING_FEEL = 0x22030900;
+    static final int STEERING_COMFORT = 0x22030901;
+    static final int STEERING_STANDARD = 0x22030902;
+    static final int STEERING_SPORT = 0x22030903;
+    static final int FUNC_STEERING_ASSIST_ALT = 0x20070800;
+    static final int STEERING_ALT_SPORT = 0x20070801;
+    static final int STEERING_ALT_STANDARD = 0x20070802;
+    static final int STEERING_ALT_COMFORT = 0x20070803;
+
+    static final int FUNC_DAMPING_MODE = 0x20311F00;
+    static final int FUNC_ONE_PEDAL = 0x20180100;
+
+    static final int FUNC_AMBIENT_ALL = 0x2A080600;
+    static final int FUNC_AMBIENT_BOT = 0x200A0300;
+    static final int FUNC_AMBIENT_TOP = 0x200A0400;
+    static final int FUNC_AMBIENT_MAIN = 0x200A0500;
+
+    static final int FUNC_EXTERIOR_LIGHT = 0x20040E00;
+    static final int HEADLIGHTS_OFF = 0x0;
+    static final int HEADLIGHTS_POSITION = 0x20040E01;
+    static final int HEADLIGHTS_LOW = 0x20040E02;
+    static final int HEADLIGHTS_AUTO = 0x20040E03;
+
+    /** Sets air suspension height on Zeekr 7X (`0x20190100`). */
+    static Job suspensionHeight(int levelCode) {
+        return c -> {
+            int zone = c.zone(CarNames.ALL);
+            return c.set(FUNC_SUSPENSION_HEIGHT, zone, levelCode);
+        };
+    }
+
+    /** Explicitly enables or disables One-Pedal Driving (`IVehicle.SETTING_FUNC_E_PEDAL = 0x20180100`). */
+    static Job onePedal(boolean on) {
+        return c -> c.set(FUNC_ONE_PEDAL, c.zone(CarNames.ALL), on ? 1 : 0);
+    }
+
+    /** Turns cabin ambient lighting ON or OFF across master and zone switches. */
+    static Job ambientLight(boolean on) {
+        return c -> {
+            int val = on ? 1 : 0;
+            int zone = c.zone(CarNames.ALL);
+            Result primary = c.set(FUNC_AMBIENT_ALL, zone, val);
+            // Best-effort mirror to the individual zone switches observed toggling alongside ALL.
+            c.write(FUNC_AMBIENT_BOT, zone, val);
+            c.write(FUNC_AMBIENT_TOP, zone, val);
+            c.write(FUNC_AMBIENT_MAIN, zone, val);
+            return primary;
+        };
+    }
+
+    /** Sets exterior headlights mode (`ILamp.SETTING_FUNC_LAMP_EXTERIOR_LIGHT_CONTROL = 0x20040E00`). */
+    static Job headlights(int modeCode) {
+        return c -> c.set(FUNC_EXTERIOR_LIGHT, c.zone(CarNames.ALL), modeCode);
+    }
+
+    /** Explicitly turns Camp Mode ON or OFF (`IVehicle.SETTING_FUNC_CAMPING_MOD_SWITCH`). */
+    static Job campMode(boolean on) {
+        return c -> {
+            Integer id = c.function("SETTING_FUNC_CAMPING_MOD_SWITCH", "IVehicle");
+            if (id == null) {
+                return Result.UNAVAILABLE;
+            }
+            return c.set(id, c.zone(CarNames.ALL), on ? 1 : 0);
+        };
+    }
+
+    /** Shows or dismisses the pure-black Display 0 OLED blackout curtain (keeps music, Camp Mode, and Jarvis alive). */
+    static Job displayBlackout(boolean blackout) {
+        return c -> {
+            if (c.app == null) {
+                return Result.UNAVAILABLE;
+            }
+            com.kooo.evcam.voice.ScreenBlackoutOverlay.setBlackout(c.app, blackout);
+            c.note("display blackout=" + blackout);
+            return Result.DONE;
+        };
+    }
+
+    /** Dispatches a media control key (play/pause, next, previous) to the active audio session. */
+    static Job mediaKey(int keyCode) {
+        return c -> {
+            AudioManager audio = c.app == null ? null : c.app.getSystemService(AudioManager.class);
+            if (audio == null) {
+                return Result.UNAVAILABLE;
+            }
+            long now = SystemClock.uptimeMillis();
+            audio.dispatchMediaKeyEvent(new android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0));
+            audio.dispatchMediaKeyEvent(new android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, keyCode, 0));
+            c.note("media key dispatched code=" + keyCode);
+            return Result.DONE;
+        };
+    }
+
+    /**
+     * Applies a synced customizable Drive Profile (`"default"`, `"sport"`, or `"comfort"`):
+     * Acceleration (`0x22010100`), Steering (`0x22030900` + `0x20070800` fallback), and Damping (`0x20311F00`).
+     */
+    public static Job applyDriveProfile(String profileKey) {
+        return c -> {
+            com.kooo.evcam.automation.CarConfigStore.DriveProfile prof = c.app != null
+                    ? com.kooo.evcam.automation.CarConfigStore.of(c.app).driveProfile(profileKey)
+                    : com.kooo.evcam.automation.CarConfigStore.DriveProfile.builtInDefault(profileKey);
+            int accelCode = "sport".equals(prof.accel) ? Signal.DRIVE_MODE_SPORT
+                    : ("standard".equals(prof.accel) ? Signal.DRIVE_MODE_STANDARD : Signal.DRIVE_MODE_COMFORT);
+            int steerCode = "sport".equals(prof.steer) ? STEERING_SPORT
+                    : ("comfort".equals(prof.steer) ? STEERING_COMFORT : STEERING_STANDARD);
+            int steerAltCode = "sport".equals(prof.steer) ? STEERING_ALT_SPORT
+                    : ("comfort".equals(prof.steer) ? STEERING_ALT_COMFORT : STEERING_ALT_STANDARD);
+            int dampCode = "sport".equals(prof.damp) ? 2 : ("comfort".equals(prof.damp) ? 0 : 1);
+
+            int zone = c.zone(CarNames.ALL);
+            Result rAccel = c.setPlain(Signal.DRIVE_MODE.id, accelCode);
+            // Brief settle after drive-mode switch so custom sub-settings stick on Zeekr 7X ECU.
+            c.sleeper.sleep(150L);
+            Result rSteer = c.set(FUNC_STEERING_FEEL, zone, steerCode);
+            if (rSteer != Result.DONE) {
+                Result rAlt = c.set(FUNC_STEERING_ASSIST_ALT, zone, steerAltCode);
+                if (rAlt == Result.DONE) {
+                    rSteer = rAlt;
+                }
+            }
+            Result rDamp = c.set(FUNC_DAMPING_MODE, zone, dampCode);
+            c.note("drive_profile[" + profileKey + "] " + prof.summary()
+                    + " -> accel=" + rAccel + " steer=" + rSteer + " damp=" + rDamp);
+            if (rAccel == Result.DONE || rSteer == Result.DONE || rDamp == Result.DONE) {
+                return Result.DONE;
+            }
+            return rAccel;
+        };
     }
 
     /** Explicitly turns driver or passenger seat massage OFF (0) or ON at level 1..3. */

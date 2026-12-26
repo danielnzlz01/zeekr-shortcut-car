@@ -271,6 +271,23 @@ public final class FootageAudio {
         }
     }
 
+    /** Optional live PCM tap so Jarvis car-screen voice capture can share the active ceiling mic without opening a second AudioRecord. */
+    public interface PcmTap {
+        void onPcm16(byte[] pcm, int bytes, int sampleRateHz);
+    }
+
+    private static volatile PcmTap activePcmTap;
+
+    public static void setPcmTap(PcmTap tap) {
+        activePcmTap = tap;
+    }
+
+    public static boolean isMicActive() {
+        return activeInstanceRunning;
+    }
+
+    private static volatile boolean activeInstanceRunning;
+
     /** 读一块、编一块，一直到叫停。时刻按 AudioRecord.getTimestamp 推；拿不到就按读到的那一刻往回推一块的长度。 */
     private void pump(AudioRecord record, MediaCodec codec) {
         byte[] pcm = new byte[CHUNK_FRAMES * 2];
@@ -278,6 +295,8 @@ public final class FootageAudio {
         AudioTimestamp stamp = new AudioTimestamp();
         long framesRead = 0;
         long lastPtsUs = -1L;
+        activeInstanceRunning = true;
+        try {
         while (running) {
             int n = record.read(pcm, 0, pcm.length);
             if (n < 0) {
@@ -286,6 +305,13 @@ public final class FootageAudio {
             }
             if (n < 2) {
                 continue;
+            }
+            PcmTap tap = activePcmTap;
+            if (tap != null) {
+                try {
+                    tap.onPcm16(pcm, n, sampleRate);
+                } catch (Throwable ignored) {
+                }
             }
             int frames = n / 2;
             long captureNs;
@@ -307,6 +333,9 @@ public final class FootageAudio {
             noteLevels(pcm, n, frames);
             feed(codec, pcm, n, ptsUs);
             drain(codec, info, 0L);
+        }
+        } finally {
+            activeInstanceRunning = false;
         }
         // 编码器里还在路上的几块交出去（停录收文件之后才到的，录制器丢掉，不碍事）
         try {

@@ -9,6 +9,9 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.SweepGradient;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,18 +29,35 @@ import com.kooo.evcam.blackbox.BlackBox;
 import com.kooo.evcam.screen.ScreenState;
 
 /**
- * Toggleable (default OFF) draggable floating microphone pill on the car touchscreen.
+ * Toggleable (default OFF) draggable floating Jarvis microphone pill on the car touchscreen.
  *
- * <p>Tapping the pill sends a lightweight {@code voice_trigger} event over the already-open
- * Classic Bluetooth RFCOMM event stream ({@link CarBtBridgeServer}) so OpenZeekr's Jarvis voice
- * assistant immediately starts listening on the phone (zero head-unit mic permission required).</p>
+ * <p>Headless Car-Mic Flow (works even when the phone is locked or in a pocket on Android 14-17):
+ * <ol>
+ *   <li>Tap pill -&gt; pill stays glowing bright blue while {@link CarVoiceRecorder} captures your
+ *       command directly from the Zeekr 7X ceiling microphone (auto-stops on silence, or tap again
+ *       to stop early).</li>
+ *   <li>Pill shifts to violet ("Thinking") -&gt; stages the 16 kHz mono WAV clip in
+ *       {@link CarBtBridgeServer} and pushes {@code voice_audio_ready} over BT to OpenZeekr.</li>
+ *   <li>OpenZeekr's background {@code CarBtEventService} fetches the WAV, runs Gemini + tools +
+ *       TTS reply over car Bluetooth audio, and pushes {@code voice_state} updates back to the pill
+ *       (including automatic amber {@code CONFIRMING} listen for trunk confirmation).</li>
+ * </ol></p>
  */
 public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
+
+    public enum PillState {
+        IDLE,
+        LISTENING,
+        THINKING,
+        CONFIRMING,
+        SPEAKING
+    }
 
     private static final String PREFS_NAME = "jarvis_mic_overlay";
     private static final String KEY_X = "pos_x";
     private static final String KEY_Y = "pos_y";
-    private static final long TRIGGER_DEBOUNCE_MS = 1_500L;
+    private static final long TRIGGER_DEBOUNCE_MS = 500L;
+    private static final long THINKING_TIMEOUT_MS = 25_000L;
 
     private static final FloatingVoiceMicOverlay INSTANCE = new FloatingVoiceMicOverlay();
 
@@ -47,7 +67,14 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
     private MicPillView view;
     private WindowManager.LayoutParams lp;
     private boolean screenListenerRegistered;
-    private long lastTriggerMs;
+    private long lastTapMs;
+    private volatile PillState pillState = PillState.IDLE;
+    private volatile CarVoiceRecorder activeRecorder;
+    private final Runnable thinkingTimeoutTask = () -> {
+        if (pillState == PillState.THINKING || pillState == PillState.SPEAKING) {
+            setStateOnMain(PillState.IDLE);
+        }
+    };
 
     private FloatingVoiceMicOverlay() {
     }
@@ -88,6 +115,46 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
         });
     }
 
+    /**
+     * Applies a remote Jarvis state update pushed from OpenZeekr over BT ({@code voice_state}):
+     * updates the pill color, shows a concise non-blocking Toast caption when provided, and
+     * automatically opens a follow-up confirmation listen when {@code expectConfirm} is true.
+     */
+    public static void applyRemoteState(Context context, String stateRaw, String caption, boolean expectConfirm) {
+        Context appCtx = context != null ? context.getApplicationContext() : INSTANCE.app;
+        INSTANCE.main.post(() -> {
+            if (appCtx != null && INSTANCE.app == null) {
+                INSTANCE.app = appCtx;
+            }
+            String st = stateRaw == null ? "idle" : stateRaw.trim().toLowerCase(java.util.Locale.US);
+            if (caption != null && !caption.trim().isEmpty() && INSTANCE.app != null) {
+                Toast.makeText(INSTANCE.app, caption.trim(), Toast.LENGTH_LONG).show();
+            }
+            if (expectConfirm || "confirming".equals(st)) {
+                INSTANCE.setStateOnMain(PillState.CONFIRMING);
+                INSTANCE.startCarRecording(true, 6_000L);
+                return;
+            }
+            switch (st) {
+                case "thinking":
+                    INSTANCE.setStateOnMain(PillState.THINKING);
+                    INSTANCE.armThinkingTimeout();
+                    break;
+                case "speaking":
+                    INSTANCE.setStateOnMain(PillState.SPEAKING);
+                    INSTANCE.armThinkingTimeout();
+                    break;
+                case "error":
+                case "idle":
+                case "done":
+                default:
+                    INSTANCE.main.removeCallbacks(INSTANCE.thinkingTimeoutTask);
+                    INSTANCE.setStateOnMain(PillState.IDLE);
+                    break;
+            }
+        });
+    }
+
     private void ensureScreenListener() {
         if (!screenListenerRegistered) {
             ScreenState.addListener(this);
@@ -113,7 +180,12 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
 
     @Override
     public void onScreenOff() {
-        main.post(this::hideInternal);
+        main.post(() -> {
+            CarVoiceRecorder rec = activeRecorder;
+            if (rec != null) rec.stopEarly();
+            setStateOnMain(PillState.IDLE);
+            hideInternal();
+        });
     }
 
     private void showInternal() {
@@ -144,6 +216,7 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
         lp.y = savedY;
 
         MicPillView pill = new MicPillView(app);
+        pill.setState(pillState);
         pill.setOnTouchListener(new DragOrTapListener());
         try {
             wm.addView(pill, lp);
@@ -163,30 +236,134 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
         view = null;
     }
 
+    private void setStateOnMain(PillState next) {
+        pillState = next;
+        if (view != null) {
+            view.setState(next);
+        }
+    }
+
+    private void armThinkingTimeout() {
+        main.removeCallbacks(thinkingTimeoutTask);
+        main.postDelayed(thinkingTimeoutTask, THINKING_TIMEOUT_MS);
+    }
+
     private void onPillTapped() {
         long now = System.currentTimeMillis();
-        if (now - lastTriggerMs < TRIGGER_DEBOUNCE_MS) {
+        if (now - lastTapMs < TRIGGER_DEBOUNCE_MS) {
             return;
         }
-        lastTriggerMs = now;
-        if (view != null) {
-            view.pulse();
-        }
-        final Context ctx = app;
-        final long tsSec = now / 1000L;
-        Thread t = new Thread(() -> {
-            boolean sent = CarBtBridgeServer.broadcastEvent("voice_trigger", tsSec);
-            if (sent) {
-                BlackBox.note("Jarvis car mic pill: sent voice_trigger to phone over BT");
-            } else if (ctx != null) {
-                main.post(() -> Toast.makeText(
-                        ctx,
-                        "Open OpenZeekr on phone (BT) to trigger Jarvis",
-                        Toast.LENGTH_SHORT).show());
+        lastTapMs = now;
+
+        // Second tap while listening stops recording immediately and sends audio to Jarvis
+        if (pillState == PillState.LISTENING || pillState == PillState.CONFIRMING) {
+            CarVoiceRecorder rec = activeRecorder;
+            if (rec != null) {
+                rec.stopEarly();
             }
-        }, "JarvisCarMicTrigger");
+            return;
+        }
+        if (pillState == PillState.THINKING) {
+            return;
+        }
+        if (!CarBtBridgeServer.hasEventClient()) {
+            if (app != null) {
+                Toast.makeText(app, "Open OpenZeekr on phone (BT) to trigger Jarvis", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        startCarRecording(false, 9_500L);
+    }
+
+    private void startCarRecording(boolean isConfirm, long maxMs) {
+        final Context ctx = app;
+        if (ctx == null) return;
+        setStateOnMain(isConfirm ? PillState.CONFIRMING : PillState.LISTENING);
+        final CarVoiceRecorder recorder = new CarVoiceRecorder();
+        activeRecorder = recorder;
+
+        Thread t = new Thread(() -> {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            AudioFocusRequest focusReq = requestCarAudioFocus(am);
+            CarVoiceRecorder.ClipResult clip = null;
+            try {
+                clip = recorder.recordCommand(ctx, maxMs);
+            } finally {
+                abandonCarAudioFocus(am, focusReq);
+                if (activeRecorder == recorder) {
+                    activeRecorder = null;
+                }
+            }
+
+            if (clip == null || clip.wavBytes == null || clip.wavBytes.length <= 44) {
+                BlackBox.note("Jarvis car mic: capture failed or empty audio");
+                main.post(() -> {
+                    setStateOnMain(PillState.IDLE);
+                    Toast.makeText(ctx, "Jarvis couldn't hear the car mic", Toast.LENGTH_SHORT).show();
+                });
+                return;
+            }
+            if (!clip.speechDetected && !isConfirm && clip.peakRms < 260) {
+                BlackBox.note("Jarvis car mic: no speech detected (peakRms=" + clip.peakRms + ", src=" + clip.source + ")");
+                main.post(() -> setStateOnMain(PillState.IDLE));
+                return;
+            }
+
+            long clipId = CarBtBridgeServer.stageVoiceAudioClip(clip.wavBytes, isConfirm);
+            main.post(() -> {
+                setStateOnMain(PillState.THINKING);
+                armThinkingTimeout();
+            });
+            boolean sent = CarBtBridgeServer.broadcastEvent("voice_audio_ready", clipId);
+            if (sent) {
+                BlackBox.note("Jarvis car mic: staged clip #" + clipId + " ("
+                        + (clip.wavBytes.length / 1024) + " KB, " + clip.durationMs
+                        + " ms, peak=" + clip.peakRms + ", src=" + clip.source
+                        + (isConfirm ? ", confirm" : "") + ") -> notified phone");
+            } else {
+                BlackBox.note("Jarvis car mic: failed sending voice_audio_ready (BT event disconnected)");
+                main.post(() -> {
+                    main.removeCallbacks(thinkingTimeoutTask);
+                    setStateOnMain(PillState.IDLE);
+                    Toast.makeText(ctx, "Open OpenZeekr on phone (BT) to trigger Jarvis", Toast.LENGTH_SHORT).show();
+                });
+            }
+        }, "JarvisCarMicCapture");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static AudioFocusRequest requestCarAudioFocus(AudioManager am) {
+        if (am == null) return null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build())
+                        .setOnAudioFocusChangeListener(change -> { })
+                        .build();
+                am.requestAudioFocus(req);
+                return req;
+            } else {
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void abandonCarAudioFocus(AudioManager am, AudioFocusRequest req) {
+        if (am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+                am.abandonAudioFocusRequest(req);
+            } else {
+                am.abandonAudioFocus(null);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private final class DragOrTapListener implements View.OnTouchListener {
@@ -247,7 +424,8 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
 
     /**
      * Sleek dark-glass circular pill with Material-proportioned tall microphone glyph, signature
-     * 4-point AI sparkle accent, and live BT-connected Gemini-style gradient ring.
+     * 4-point AI sparkle accent, live BT gradient ring, and persistent state glow:
+     * solid bright blue while LISTENING, violet while THINKING, amber while CONFIRMING, cyan while SPEAKING.
      */
     private static final class MicPillView extends View {
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -258,25 +436,21 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
         private final RectF capsuleRect = new RectF();
         private final Path sparklePath = new Path();
         private SweepGradient connectedRingShader;
-        private boolean pulsing;
+        private PillState state = PillState.IDLE;
 
         MicPillView(Context context) {
             super(context);
             bgPaint.setColor(Color.argb(220, 19, 23, 34));
             ringPaint.setStyle(Paint.Style.STROKE);
-            ringPaint.setStrokeWidth(dp(context, 1.6f));
+            ringPaint.setStrokeWidth(dp(context, 1.8f));
             micPaint.setColor(Color.rgb(244, 247, 252));
             micPaint.setStrokeCap(Paint.Cap.ROUND);
             sparklePaint.setStyle(Paint.Style.FILL);
         }
 
-        void pulse() {
-            pulsing = true;
+        void setState(PillState s) {
+            this.state = s == null ? PillState.IDLE : s;
             invalidate();
-            postDelayed(() -> {
-                pulsing = false;
-                invalidate();
-            }, 650L);
         }
 
         @Override
@@ -286,10 +460,10 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
                     w * 0.5f,
                     h * 0.5f,
                     new int[]{
-                            Color.argb(205, 95, 168, 255),
-                            Color.argb(205, 155, 123, 255),
-                            Color.argb(205, 78, 211, 230),
-                            Color.argb(205, 95, 168, 255)
+                            Color.argb(215, 95, 168, 255),
+                            Color.argb(215, 155, 123, 255),
+                            Color.argb(215, 78, 211, 230),
+                            Color.argb(215, 95, 168, 255)
                     },
                     null);
         }
@@ -301,10 +475,35 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
             float r = Math.min(cx, cy) - ringPaint.getStrokeWidth();
             boolean btLive = CarBtBridgeServer.hasEventClient();
 
-            // Dark-glass pill background + live gradient ring (muted slate when waiting for phone BT)
-            bgPaint.setColor(pulsing ? Color.argb(238, 37, 99, 235) : Color.argb(220, 19, 23, 34));
+            int fillColor;
+            switch (state) {
+                case LISTENING:
+                    fillColor = Color.argb(242, 37, 99, 235); // Bright vibrant blue while actively recording!
+                    break;
+                case THINKING:
+                    fillColor = Color.argb(238, 109, 40, 217); // Deep AI violet while Gemini thinks
+                    break;
+                case CONFIRMING:
+                    fillColor = Color.argb(242, 217, 119, 6); // Warm amber while awaiting "Sí / Yes"
+                    break;
+                case SPEAKING:
+                    fillColor = Color.argb(235, 13, 148, 136); // Crisp teal while Jarvis replies
+                    break;
+                case IDLE:
+                default:
+                    fillColor = Color.argb(220, 19, 23, 34);
+                    break;
+            }
+            bgPaint.setColor(fillColor);
             canvas.drawCircle(cx, cy, r, bgPaint);
-            if (btLive || pulsing) {
+
+            if (state == PillState.LISTENING) {
+                ringPaint.setShader(null);
+                ringPaint.setColor(Color.rgb(147, 197, 253));
+            } else if (state == PillState.CONFIRMING) {
+                ringPaint.setShader(null);
+                ringPaint.setColor(Color.rgb(253, 224, 71));
+            } else if (btLive || state != PillState.IDLE) {
                 ringPaint.setShader(connectedRingShader);
                 ringPaint.setColor(Color.WHITE);
             } else {
@@ -320,7 +519,7 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
             float capBot = cy + s * 0.14f;
             capsuleRect.set(cx - capHalfW, capTop, cx + capHalfW, capBot);
             micPaint.setStyle(Paint.Style.FILL);
-            micPaint.setAlpha(btLive || pulsing ? 248 : 205);
+            micPaint.setAlpha(btLive || state != PillState.IDLE ? 250 : 205);
             canvas.drawRoundRect(capsuleRect, capHalfW, capHalfW, micPaint);
 
             // Tight 180-degree semicircular U-cradle
@@ -332,7 +531,7 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
             arcRect.set(cx - arcR, arcCenterY - arcR, cx + arcR, arcCenterY + arcR);
             canvas.drawArc(arcRect, 0f, 180f, false, micPaint);
 
-            // Clean short stem (no chunky bottom bar)
+            // Clean short stem
             float stemTop = arcRect.bottom;
             float stemBot = stemTop + s * 0.24f;
             canvas.drawLine(cx, stemTop, cx, stemBot, micPaint);
@@ -349,9 +548,9 @@ public final class FloatingVoiceMicOverlay implements ScreenState.Listener {
             sparklePath.quadTo(sx - inner * 0.55f, sy + inner * 0.55f, sx - sr, sy);
             sparklePath.quadTo(sx - inner * 0.55f, sy - inner * 0.55f, sx, sy - sr);
             sparklePath.close();
-            sparklePaint.setColor(btLive || pulsing
-                    ? Color.rgb(124, 196, 255)
-                    : Color.argb(150, 148, 163, 184));
+            sparklePaint.setColor(state == PillState.LISTENING || state == PillState.THINKING
+                    ? Color.WHITE
+                    : btLive ? Color.rgb(124, 196, 255) : Color.argb(150, 148, 163, 184));
             canvas.drawPath(sparklePath, sparklePaint);
         }
     }

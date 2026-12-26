@@ -86,6 +86,51 @@ public final class CarConfigStore {
         }
     }
 
+    /** Customizable drive profile synced from OpenZeekr (Default / Sport / Comfort). */
+    public static final class DriveProfile {
+        /** Acceleration mode: `"comfort"`, `"standard"`, or `"sport"`. */
+        public final String accel;
+        /** Steering feel: `"comfort"`, `"standard"`, or `"sport"`. */
+        public final String steer;
+        /** Suspension damping: `"comfort"`, `"standard"`, or `"sport"`. */
+        public final String damp;
+        /** Brake assistance feel (saved & synced; applied once ECARX ID is mapped): `"comfort"`, `"standard"`, or `"sport"`. */
+        public final String brake;
+
+        public DriveProfile(String accel, String steer, String damp, String brake) {
+            this.accel = sanitizeProfileLevel(accel, "standard");
+            this.steer = sanitizeProfileLevel(steer, "standard");
+            this.damp = sanitizeProfileLevel(damp, "standard");
+            this.brake = sanitizeProfileLevel(brake, "standard");
+        }
+
+        public static String sanitizeProfileLevel(String raw, String fallback) {
+            if (raw == null) return fallback;
+            switch (raw.trim().toLowerCase(Locale.ROOT)) {
+                case "comfort": return "comfort";
+                case "standard": return "standard";
+                case "sport": return "sport";
+                default: return fallback;
+            }
+        }
+
+        public static DriveProfile builtInDefault(String profileName) {
+            String k = profileName == null ? "default" : profileName.trim().toLowerCase(Locale.ROOT);
+            switch (k) {
+                case "sport":
+                    return new DriveProfile("sport", "sport", "sport", "sport");
+                case "comfort":
+                    return new DriveProfile("comfort", "comfort", "comfort", "comfort");
+                default:
+                    return new DriveProfile("comfort", "standard", "standard", "standard");
+            }
+        }
+
+        public String summary() {
+            return "accel=" + accel + " steer=" + steer + " damp=" + damp + " brake=" + brake;
+        }
+    }
+
     private static final String PREFS = "car_bridge_cfg_prefs";
 
     private static final String KEY_CFG_VERSION = "cfg_version";
@@ -94,6 +139,7 @@ public final class CarConfigStore {
     // Smart Ready-to-Drive & Cabin Comfort
     private static final String KEY_COMFORT_DEFAULT = "rtd_comfort_default";
     private static final String KEY_DEFAULT_DRIVE_MODE = "rtd_default_drive_mode";
+    private static final String KEY_DRIVE_PROFILES_JSON = "rtd_drive_profiles_json";
     private static final String KEY_CLIMATE_HANDOFF_ENABLED = "rtd_climate_handoff_enabled";
     private static final String KEY_HANDOFF_TEMP_C = "rtd_handoff_temp_c";
     private static final String KEY_HANDOFF_MODE = "rtd_handoff_mode";
@@ -237,6 +283,52 @@ public final class CarConfigStore {
             case "standard": return com.kooo.evcam.telemetry.Signal.DRIVE_MODE_STANDARD;
             case "sport": return com.kooo.evcam.telemetry.Signal.DRIVE_MODE_SPORT;
             default: return 0;
+        }
+    }
+
+    /** Returns the synced customizable Drive Profile (`"default"`, `"sport"`, or `"comfort"`), falling back to built-in defaults. */
+    public DriveProfile driveProfile(String profileName) {
+        String key = sanitizeProfileKey(profileName);
+        String raw = prefs.getString(KEY_DRIVE_PROFILES_JSON, "");
+        return parseDriveProfile(raw, key);
+    }
+
+    public String driveProfilesJson() {
+        return prefs.getString(KEY_DRIVE_PROFILES_JSON, "");
+    }
+
+    public static String sanitizeProfileKey(String raw) {
+        if (raw == null) return "default";
+        switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "sport": return "sport";
+            case "comfort": return "comfort";
+            default: return "default";
+        }
+    }
+
+    public static DriveProfile parseDriveProfile(String rawJson, String profileName) {
+        String key = sanitizeProfileKey(profileName);
+        DriveProfile fallback = DriveProfile.builtInDefault(key);
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return fallback;
+        }
+        try {
+            JsonElement rootEl = JsonParser.parseString(rawJson.trim());
+            if (!rootEl.isJsonObject()) return fallback;
+            JsonObject prof = optObj(rootEl.getAsJsonObject(), key);
+            if (prof == null) return fallback;
+            String accel = optStr(prof, "accel");
+            String steer = optStr(prof, "steer");
+            String damp = optStr(prof, "damp");
+            String brake = optStr(prof, "brake");
+            return new DriveProfile(
+                    accel.isEmpty() ? fallback.accel : accel,
+                    steer.isEmpty() ? fallback.steer : steer,
+                    damp.isEmpty() ? fallback.damp : damp,
+                    brake.isEmpty() ? fallback.brake : brake
+            );
+        } catch (RuntimeException e) {
+            return fallback;
         }
     }
 
@@ -788,6 +880,15 @@ public final class CarConfigStore {
             }
             Integer massageLevel = optIntObj(rtd, "autoMassageLevel");
             if (massageLevel != null) ed.putInt(KEY_AUTO_MASSAGE_LEVEL, clampInt(massageLevel, 1, 3));
+            String dpJson = optStr(rtd, "driveProfilesJson");
+            if (!dpJson.isEmpty()) {
+                ed.putString(KEY_DRIVE_PROFILES_JSON, dpJson);
+            } else {
+                JsonObject dpObj = optObj(rtd, "driveProfiles");
+                if (dpObj != null) {
+                    ed.putString(KEY_DRIVE_PROFILES_JSON, dpObj.toString());
+                }
+            }
         }
 
         // Sentry Auto-Deterrence
